@@ -1,8 +1,15 @@
 """Unit tests for OMMLEngine: LaTeX compilation, stretchy matrix brackets,
 OpenType Math font injection, macro expansion, and round-trip metadata."""
 
+import pytest
+
 from wordtex.config import DEFAULT_MACROS
-from wordtex.omml_engine import OMMLEngine
+from wordtex.omml_engine import OMMLEngine, find_mml2omml_xsl
+
+requires_office_xsl = pytest.mark.skipif(
+    find_mml2omml_xsl() is None,
+    reason="Microsoft Office MML2OMML.XSL is not installed in this CI environment",
+)
 
 
 def test_macro_expansion_respects_boundaries():
@@ -13,6 +20,7 @@ def test_macro_expansion_respects_boundaries():
     assert r"\Rightarrow" in expanded
 
 
+@requires_office_xsl
 def test_matrix_stretchy_delimiter_with_siblings():
     eng = OMMLEngine()
     tex = r"\mathbf{A} = \begin{bmatrix} \alpha & \beta \\ \gamma & \delta \end{bmatrix} + \mathbf{I}"
@@ -22,6 +30,7 @@ def test_matrix_stretchy_delimiter_with_siblings():
     assert 'w:ascii="Latin Modern Math"' in pkg
 
 
+@requires_office_xsl
 def test_piecewise_cases_and_lossless_roundtrip():
     eng = OMMLEngine()
     tex = r"f(x) = \begin{cases} x^2, & x \geq 0 \\ -x, & x < 0 \end{cases}"
@@ -32,6 +41,7 @@ def test_piecewise_cases_and_lossless_roundtrip():
     assert recovered == tex
 
 
+@requires_office_xsl
 def test_legacy_omml_fallback_decompiler():
     eng = OMMLEngine()
     pkg = eng.build_word_openxml(r"\frac{\alpha + 1}{\sqrt{x^2 + 1}}", embed_metadata=False)
@@ -43,6 +53,7 @@ def test_legacy_omml_fallback_decompiler():
     assert r"\alpha" in decompiled
 
 
+@requires_office_xsl
 def test_restyle_word_openxml_font():
     eng = OMMLEngine()
     pkg = eng.build_word_openxml(r"\sum_{i=1}^n x_i", math_font="Cambria Math")
@@ -51,6 +62,7 @@ def test_restyle_word_openxml_font():
     assert 'w:ascii="Cambria Math"' not in restyled
 
 
+@requires_office_xsl
 def test_zero_phantom_digits_and_full_catalog_compilation():
     import re
     import lxml.etree as ET
@@ -101,6 +113,7 @@ def test_zero_phantom_digits_and_full_catalog_compilation():
                 assert "\\" not in txt, f"Raw backslash leaked for {item.trigger}: {txt!r}"
 
 
+@requires_office_xsl
 def test_stem_domain_sugar_si_units_and_chemistry():
     import lxml.etree as ET
     from wordtex.omml_engine import M_NS
@@ -128,6 +141,7 @@ def test_stem_domain_sugar_si_units_and_chemistry():
             assert tok in joined, f"Expected {tok!r} in compiled OMML text {joined!r} for {tex}"
 
 
+@requires_office_xsl
 def test_native_alt_eq_integral_typography_and_nested_nary_decompile():
     import lxml.etree as ET
     from wordtex.omml_engine import M_NS, W_NS
@@ -202,6 +216,7 @@ def test_native_alt_eq_integral_typography_and_nested_nary_decompile():
     assert 'm:val="∑"' in xml_sumi and "i=1" in "".join(sumi_runs) and "lim" in sumi_runs and "∞" in "".join(sumi_runs)
 
 
+@requires_office_xsl
 def test_mynvim_config_shorthands_compile_zero_collision():
     import lxml.etree as ET
     from wordtex.omml_engine import M_NS

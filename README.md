@@ -45,8 +45,6 @@
   </a>
 </p>
 
-<p align="center"><sub>实机录屏（<strong><code>03:15</code> · 含原创无版权轻音乐</strong>，顶部输入框自动展开标准 LaTeX，底部实时显示实际短按键）：演示行内速写、居中行间、论文右编号、<code>\ref</code> 交叉引用、动态矩阵（<code>\bmat22</code> / <code>\iden3</code>）、学科语法糖（<code>\SI</code> / <code>\ce</code>）、收藏（<code>Ctrl+D</code> / <code>\fav</code>）、历史回溯（<code>Alt+↑</code>），以及<strong>不会 LaTeX 时从 Word 自带功能栏点选插入傅里叶级数与积分展开式</strong>。点击画面打开 <a href="docs/assets/wordtex-demo.mp4">高清 MP4 原片（<code>5.8 MB</code>）</a>。</sub></p>
-
 ## 与常见公式编辑器对比
 
 | 维度 | **WordTeX** | Word 原生 (`Alt + =`) | MathType | AxMath |

@@ -623,8 +623,10 @@ def test_v030_bundled_fonts_dynamic_matrices_draft_guard_favorites_and_instant_a
 
     hk = WordKeyboardHook()
     assert isinstance(hk.is_active, bool)
+    from wordtex.omml_engine import find_mml2omml_xsl
+
     diag = check_word_uipi_and_health(math_font=cfg.math_font, hook_active=hk.is_active)
-    assert diag["xsl_ok"] is True and len(diag["rows"]) == 4
+    assert diag["xsl_ok"] is (find_mml2omml_xsl() is not None) and len(diag["rows"]) == 4
 
     # 6. Zero white-flash dark backing store & instant reopen (`< 25 ms`)
     import ctypes
