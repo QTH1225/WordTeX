@@ -20,7 +20,7 @@ if sys.platform == "win32":
         pass
 
 from PyQt5.QtCore import QBuffer, QIODevice, QPointF, QRectF, Qt
-from PyQt5.QtGui import QColor, QFont, QImage, QPainter, QPainterPath, QPen, QPixmap
+from PyQt5.QtGui import QColor, QImage, QPainter, QPainterPath, QPen, QPixmap
 from PyQt5.QtWidgets import QApplication
 
 QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)

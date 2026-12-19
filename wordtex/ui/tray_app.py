@@ -7,7 +7,7 @@ until the user actually invokes them."""
 from __future__ import annotations
 
 import inspect
-from typing import TYPE_CHECKING, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Optional, Tuple
 
 from PyQt5.QtCore import QTimer
 from PyQt5.QtGui import QCursor
@@ -21,7 +21,6 @@ from wordtex.ui.win11_dwm import trim_process_working_set
 
 if TYPE_CHECKING:
     from wordtex.ui.floating_window import WordTeXPopup
-    from wordtex.ui.settings_dialog import SettingsDialog
     from wordtex.ui.tray_flyout import TrayFlyoutMenu
     from wordtex.word_bridge import EditSessionContext, WordBridge
 
@@ -38,7 +37,7 @@ class WordTeXTrayApp:
         self._bridge: Optional["WordBridge"] = None
         self._popup: Optional["WordTeXPopup"] = None
         self._flyout: Optional["TrayFlyoutMenu"] = None
-        self._settings_dlg: Optional["SettingsDialog"] = None
+        self._settings_dlg: Optional[Any] = None
 
         self.hook = WordKeyboardHook(
             trigger_mode=self.config.trigger_mode,
@@ -261,7 +260,7 @@ class WordTeXTrayApp:
             on_batch_font_cb=self.batch_unify_font,
             on_convert_selection_cb=self.batch_convert_selection_latex,
             on_export_selection_cb=self.export_selection_as_latex,
-            on_diag_cb=lambda: self._run_diagnostics_snapshot(),
+            on_diag_cb=self._run_diagnostics_snapshot,
             on_quit_for_upgrade_cb=self.quit,
             usage_store=self._usage_store,
         )

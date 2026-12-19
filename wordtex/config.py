@@ -298,16 +298,15 @@ def _match_canonical_math_font(token: str) -> Optional[str]:
     return None
 
 
-_INSTALLED_MATH_FONTS_CACHE: Optional[List[str]] = None
-_QT_BUNDLED_FONTS_LOADED: bool = False
-_QT_BUNDLED_FAMILIES: List[str] = []
+_INSTALLED_MATH_FONTS_STATE: Dict[str, Optional[List[str]]] = {"fonts": None}
+_QT_BUNDLED_STATE: Dict[str, object] = {"loaded": False, "families": []}
 
 
 def detect_installed_math_fonts(force_refresh: bool = False) -> List[str]:
     """Scan Windows system/user font folders and HKCU/HKLM font registry keys for OpenType Math fonts."""
-    global _INSTALLED_MATH_FONTS_CACHE
-    if _INSTALLED_MATH_FONTS_CACHE is not None and not force_refresh:
-        return list(_INSTALLED_MATH_FONTS_CACHE)
+    cached = _INSTALLED_MATH_FONTS_STATE["fonts"]
+    if cached is not None and not force_refresh:
+        return list(cached)
 
     found: List[str] = []
 
@@ -350,7 +349,7 @@ def detect_installed_math_fonts(force_refresh: bool = False) -> List[str]:
             ordered.append(f)
     if "Cambria Math" not in ordered:
         ordered.append("Cambria Math")
-    _INSTALLED_MATH_FONTS_CACHE = list(ordered)
+    _INSTALLED_MATH_FONTS_STATE["fonts"] = list(ordered)
     return ordered
 
 
@@ -377,9 +376,8 @@ def list_available_bundled_fonts() -> List[str]:
 def ensure_bundled_fonts_loaded_in_qt() -> List[str]:
     """Load bundled `.otf` math fonts into the current Qt process once so live previews
     always render genuine OpenType TeX glyphs without re-parsing `.otf` files."""
-    global _QT_BUNDLED_FONTS_LOADED, _QT_BUNDLED_FAMILIES
-    if _QT_BUNDLED_FONTS_LOADED:
-        return list(_QT_BUNDLED_FAMILIES)
+    if _QT_BUNDLED_STATE["loaded"]:
+        return list(_QT_BUNDLED_STATE["families"])  # type: ignore[arg-type]
     if "PyQt5.QtGui" not in sys.modules:
         return []
     loaded: List[str] = []
@@ -392,8 +390,8 @@ def ensure_bundled_fonts_loaded_in_qt() -> List[str]:
                 fid = QFontDatabase.addApplicationFont(str(p))
                 if fid >= 0:
                     loaded.extend(QFontDatabase.applicationFontFamilies(fid))
-        _QT_BUNDLED_FONTS_LOADED = True
-        _QT_BUNDLED_FAMILIES = list(loaded)
+        _QT_BUNDLED_STATE["loaded"] = True
+        _QT_BUNDLED_STATE["families"] = list(loaded)
     except Exception:
         pass
     return loaded
@@ -447,8 +445,7 @@ def install_bundled_math_font(
 
             ensure_bundled_fonts_loaded_in_qt()
 
-        global _INSTALLED_MATH_FONTS_CACHE
-        _INSTALLED_MATH_FONTS_CACHE = None
+        _INSTALLED_MATH_FONTS_STATE["fonts"] = None
         return True, f"已为当前用户安装 {font_name}（无需重启 Word，立即生效）"
     except Exception as exc:
         return False, f"安装 {font_name} 失败：{exc}"

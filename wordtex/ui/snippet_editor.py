@@ -470,7 +470,6 @@ class SnippetLineEdit(QLineEdit):
 
         prior_outer: List[TabStopAnchor] = []
         after_outer: List[TabStopAnchor] = []
-        cur_outer_index = 1
         had_outer = self.has_active_tabstops()
 
         if had_outer:
@@ -852,8 +851,6 @@ class SnippetLineEdit(QLineEdit):
                 return
 
             if ch == "/":
-                safe_num = sel_txt.replace("$", r"\$")
-                snippet = rf"\frac{{{safe_num}}}{{$1}}$0".replace(r"\$", "$")
                 # Escape any accidental `$digit` inside numerator before snippet parse, then restore
                 token_guard = "\x01"
                 guarded_num = sel_txt.replace("$", token_guard)

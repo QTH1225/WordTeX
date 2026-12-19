@@ -681,7 +681,7 @@ def get_palette(dark_or_skin: bool | str) -> ThemePalette:
 UI_FONT_CSS = '"Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif'
 CODE_FONT_CSS = '"Cascadia Code", "JetBrains Mono", "Consolas", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", monospace'
 
-_FONT_FALLBACKS_CONFIGURED = False
+_FONT_FALLBACK_STATE: Dict[str, bool] = {"configured": False}
 _CACHED_UI_CHAIN: List[str] | None = None
 _CACHED_CODE_CHAIN: List[str] | None = None
 
@@ -690,10 +690,10 @@ def configure_font_fallbacks() -> None:
     """Register global Qt5 font substitutions so Latin/monospace fonts (`Cascadia Code`,
     `Consolas`, `Segoe UI`) always fall back to `Microsoft YaHei UI` for CJK glyphs
     and NEVER trigger Windows GDI's legacy `SimSun` (`宋体`) fallback."""
-    global _FONT_FALLBACKS_CONFIGURED, _CACHED_UI_CHAIN, _CACHED_CODE_CHAIN
-    if _FONT_FALLBACKS_CONFIGURED:
+    global _CACHED_UI_CHAIN, _CACHED_CODE_CHAIN
+    if _FONT_FALLBACK_STATE["configured"]:
         return
-    _FONT_FALLBACKS_CONFIGURED = True
+    _FONT_FALLBACK_STATE["configured"] = True
     try:
         cjk_fallbacks = ["Microsoft YaHei UI", "Microsoft YaHei"]
         for latin_fam in (

@@ -281,14 +281,14 @@ _NOT_NEGATION_REWRITES: Tuple[Tuple[str, str], ...] = (
 )
 
 
-_CACHED_MML2OMML_XSL: Optional[Path] = None
+_CACHED_MML2OMML_XSL_BOX: list[Optional[Path]] = [None]
 
 
 def find_mml2omml_xsl() -> Optional[Path]:
     """Locate Microsoft Office's built-in MML2OMML.XSL stylesheet (cached after first lookup)."""
-    global _CACHED_MML2OMML_XSL
-    if _CACHED_MML2OMML_XSL is not None and _CACHED_MML2OMML_XSL.exists():
-        return _CACHED_MML2OMML_XSL
+    cached = _CACHED_MML2OMML_XSL_BOX[0]
+    if cached is not None and cached.exists():
+        return cached
 
     candidates = [
         Path(r"C:\Program Files\Microsoft Office\root\Office16\MML2OMML.XSL"),
@@ -299,7 +299,7 @@ def find_mml2omml_xsl() -> Optional[Path]:
     ]
     for p in candidates:
         if p.exists():
-            _CACHED_MML2OMML_XSL = p
+            _CACHED_MML2OMML_XSL_BOX[0] = p
             return p
 
     # Fallback search in Program Files
@@ -310,7 +310,7 @@ def find_mml2omml_xsl() -> Optional[Path]:
         office_dir = Path(base) / "Microsoft Office"
         if office_dir.exists():
             for match in office_dir.rglob("MML2OMML.XSL"):
-                _CACHED_MML2OMML_XSL = match
+                _CACHED_MML2OMML_XSL_BOX[0] = match
                 return match
     return None
 
@@ -772,7 +772,8 @@ class OMMLEngine:
             "<--": r"\longleftarrow",
             "<-": r"\longleftarrow",
         }
-        arrow_re = re.compile(r"^(<-->|<=>|<->|-->|->|<--|<-)(?:\[([^\[\]]*)\])?(?:\[([^\[\]]*)\])?$")
+        arrow_tokens = ("<-->", "<=>", "<->", "-->", "->", "<--", "<-")
+        label_pair_re = re.compile(r"^(?:\[([^\[\]]*)\])?(?:\[([^\[\]]*)\])?$")
 
         rendered: list[str] = []
         for tok in tokens:
@@ -785,11 +786,17 @@ class OMMLEngine:
             elif tok in ("*", "."):
                 rendered.append(r"\cdot")
             else:
-                m_arr = arrow_re.match(tok)
-                if m_arr:
-                    base_arr = arrow_map[m_arr.group(1)]
-                    above = OMMLEngine._format_ce_arrow_label(m_arr.group(2) or "")
-                    below = OMMLEngine._format_ce_arrow_label(m_arr.group(3) or "")
+                matched_arrow = None
+                for arr_key in arrow_tokens:
+                    if tok.startswith(arr_key):
+                        m_lbl = label_pair_re.match(tok[len(arr_key) :])
+                        if m_lbl:
+                            matched_arrow = (arrow_map[arr_key], m_lbl.group(1) or "", m_lbl.group(2) or "")
+                        break
+                if matched_arrow is not None:
+                    base_arr, above_raw, below_raw = matched_arrow
+                    above = OMMLEngine._format_ce_arrow_label(above_raw)
+                    below = OMMLEngine._format_ce_arrow_label(below_raw)
                     expr = base_arr
                     if above:
                         expr = rf"\overset{{{above}}}{{{expr}}}"

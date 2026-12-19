@@ -16,13 +16,11 @@ import pythoncom
 import win32com.client
 import win32gui
 
-from wordtex._focus_tracker import (
-    GUITHREADINFO,
-    get_hwnd_class_name,
-    is_word_canvas_focused,
-)
 import wordtex._focus_tracker as _ft
 from wordtex.omml_engine import M_NS, OMMLEngine, PKG_NS, W15_NS, W_NS, WORDTEX_TAG_PREFIX
+
+GUITHREADINFO = _ft.GUITHREADINFO
+get_hwnd_class_name = _ft.get_hwnd_class_name
 
 # Leading underscore makes Word bookmarks hidden by default in Word's Bookmark dialog UI
 WTX_BOOKMARK_PREFIX = "_WTX_"
@@ -1978,7 +1976,6 @@ class WordBridge:
             return False, "未检测到已打开的 Word / WPS 文档", 0
 
         doc = target_doc if target_doc is not None else app.ActiveDocument
-        is_wps = is_wps_application(app)
         undo = None
         try:
             undo = app.UndoRecord

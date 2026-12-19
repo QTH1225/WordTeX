@@ -11,7 +11,7 @@ import re
 from dataclasses import dataclass
 from typing import Callable, Dict, List, Optional, Tuple
 
-from PyQt5.QtCore import QObject, QPointF, QRectF, Qt, QTimer, pyqtSignal
+from PyQt5.QtCore import QObject, QPointF, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import (
     QColor,
     QFont,
@@ -58,7 +58,6 @@ _BIN_OPS = frozenset({
 })
 _OPEN_DELIMS = frozenset({"(", "[", "{", "⟨", "⌊", "⌈", "⌜", "⌞"})
 _CLOSE_DELIMS = frozenset({")", "]", "}", "⟩", "⌋", "⌉", "⌝", "⌟"})
-_SYM_DELIMS = frozenset({"|", "‖", "\u2016", "/", "\\"})
 _ARROW_DELIMS = frozenset({"↑", "↓", "↕", "⇑", "⇓", "⇕"})
 _STRETCHY_ACCENTS = frozenset({
     "\u00af", "\u0304", "\u0305", "\u2015", "_", "\u0332",
@@ -354,13 +353,13 @@ def format_friendly_preview_error(
 # Pure-Qt OpenType MathML Box Layout & QPainter Renderer (Zero matplotlib/numpy)
 # =============================================================================
 
-_PREVIEW_MATH_CHAIN: Optional[List[str]] = None
+_PREVIEW_MATH_CHAIN_BOX: List[Optional[List[str]]] = [None]
 
 
 def _get_preview_font_chain() -> List[str]:
-    global _PREVIEW_MATH_CHAIN
-    if _PREVIEW_MATH_CHAIN is not None:
-        return _PREVIEW_MATH_CHAIN
+    cached = _PREVIEW_MATH_CHAIN_BOX[0]
+    if cached is not None:
+        return cached
     try:
         installed = set(QFontDatabase().families())
     except Exception:
@@ -377,7 +376,7 @@ def _get_preview_font_chain() -> List[str]:
         if cand in installed or cand in ("Cambria Math", "Microsoft YaHei UI"):
             if cand not in chain:
                 chain.append(cand)
-    _PREVIEW_MATH_CHAIN = chain
+    _PREVIEW_MATH_CHAIN_BOX[0] = chain
     return chain
 
 
