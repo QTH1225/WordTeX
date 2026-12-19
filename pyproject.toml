@@ -1,0 +1,46 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "WordTeX"
+version = "0.3.0"
+description = "Type LaTeX in Microsoft Word with VS Code-style autocomplete, live preview, and native OpenType LaTeX math fonts."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "GPL-3.0-or-later" }
+classifiers = [
+    "License :: OSI Approved :: GNU General Public License v3 or later (GPLv3+)",
+    "Operating System :: Microsoft :: Windows :: Windows 10",
+    "Operating System :: Microsoft :: Windows :: Windows 11",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Text Processing :: Markup :: LaTeX",
+]
+dependencies = [
+    "PyQt5>=5.15.0",
+    "pywin32>=306",
+    "lxml>=5.0.0",
+    "latex2mathml>=3.77.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/QTH1225/WordTeX"
+Repository = "https://github.com/QTH1225/WordTeX"
+Issues = "https://github.com/QTH1225/WordTeX/issues"
+
+[project.scripts]
+WordTeX = "wordtex.__main__:main"
+
+[project.gui-scripts]
+WordTeX-gui = "wordtex.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["wordtex*"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

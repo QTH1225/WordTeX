@@ -1,0 +1,364 @@
+﻿[CmdletBinding()]
+param(
+    [switch]$Uninstall,
+    [switch]$CheckOnly,
+    [string]$InstallDir,
+    [string]$MigrateConfigFrom,
+    [string]$BackupConfigTo,
+    [switch]$PurgeConfig,
+    [switch]$NoShortcuts,
+    [switch]$NoAutostart,
+    [switch]$NoLaunch
+)
+
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = New-Object Text.UTF8Encoding($false)
+
+$RegAppKey = 'HKCU:\Software\WordTeX'
+$RegUninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\WordTeX'
+$RegRunKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+
+function Find-PythonRuntime {
+    param([string]$PreferredRoot)
+    if ($PreferredRoot) {
+        $embPy = Join-Path $PreferredRoot 'runtime\python.exe'
+        $embPyw = Join-Path $PreferredRoot 'runtime\pythonw.exe'
+        if ((Test-Path -LiteralPath $embPy) -or (Test-Path -LiteralPath $embPyw)) {
+            $usePy = if (Test-Path -LiteralPath $embPy) { $embPy } else { $embPyw }
+            $usePyw = if (Test-Path -LiteralPath $embPyw) { $embPyw } else { $embPy }
+            return [PSCustomObject]@{ Python = $usePy; Pythonw = $usePyw; IsEmbedded = $true }
+        }
+    }
+    $candidates = New-Object 'System.Collections.Generic.List[string]'
+    $cmd = Get-Command python.exe -ErrorAction SilentlyContinue
+    if ($cmd -and $cmd.Source -notlike '*WindowsApps*') {
+        $candidates.Add($cmd.Source)
+    }
+
+    $localPyRoot = Join-Path $env:LOCALAPPDATA 'Programs\Python'
+    if (Test-Path -LiteralPath $localPyRoot) {
+        Get-ChildItem -LiteralPath $localPyRoot -Directory -Filter 'Python3*' | Sort-Object Name -Descending | ForEach-Object {
+            $p = Join-Path $_.FullName 'python.exe'
+            if (Test-Path -LiteralPath $p) { $candidates.Add($p) }
+        }
+    }
+
+    foreach ($drv in @('C:\', 'D:\', 'E:\')) {
+        foreach ($rel in @('001Softwares\A02IDEs\Anaconda', 'Anaconda3', 'Miniconda3', 'ProgramData\anaconda3', 'ProgramData\miniconda3')) {
+            $p = Join-Path $drv "$rel\python.exe"
+            if (Test-Path -LiteralPath $p) { $candidates.Add($p) }
+        }
+    }
+
+    foreach ($py in ($candidates | Select-Object -Unique)) {
+        & $py -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)" 2>$null
+        if ($LASTEXITCODE -eq 0) {
+            $pyw = Join-Path (Split-Path -Parent $py) 'pythonw.exe'
+            if (-not (Test-Path -LiteralPath $pyw)) { $pyw = $py }
+            return [PSCustomObject]@{ Python = $py; Pythonw = $pyw; IsEmbedded = $false }
+        }
+    }
+    throw '未找到 Python 3.10 或更高版本。请先安装 Python 3.10+。'
+}
+
+function Find-WordExecutable {
+    foreach ($hive in @('HKLM:', 'HKCU:')) {
+        $key = "$hive\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\WINWORD.EXE"
+        if (Test-Path -LiteralPath $key) {
+            $val = (Get-ItemProperty -LiteralPath $key).'(default)'
+            if ($val) {
+                $clean = $val.Trim('"')
+                if (Test-Path -LiteralPath $clean) { return $clean }
+            }
+        }
+    }
+    return $null
+}
+
+function Stop-RunningWordTeX {
+    Get-Process -Name 'WordTeX' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
+        ($_.Name -eq 'python.exe' -or $_.Name -eq 'pythonw.exe') -and $_.CommandLine -like '*WordTeX.pyw*'
+    } | ForEach-Object {
+        Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Install-BundledMathFonts {
+    param([string]$AppRoot)
+    $fontsMap = @(
+        @{ File = 'latinmodern-math.otf'; RegName = 'Latin Modern Math (OpenType)'; Label = 'Latin Modern Math' },
+        @{ File = 'STIXTwoMath-Regular.otf'; RegName = 'STIX Two Math Regular (OpenType)'; Label = 'STIX Two Math' }
+    )
+    $sysFonts = Join-Path $env:WINDIR 'Fonts'
+    $userFonts = Join-Path $env:LOCALAPPDATA 'Microsoft\Windows\Fonts'
+    $regFonts = 'HKCU:\Software\Microsoft\Windows NT\CurrentVersion\Fonts'
+
+    foreach ($item in $fontsMap) {
+        $src = Join-Path $AppRoot ("wordtex\assets\fonts\" + $item.File)
+        if (-not (Test-Path -LiteralPath $src)) { continue }
+        if (Test-Path -LiteralPath (Join-Path $sysFonts $item.File)) { continue }
+        try {
+            New-Item -ItemType Directory -Path $userFonts -Force | Out-Null
+            $dst = Join-Path $userFonts $item.File
+            Copy-Item -LiteralPath $src -Destination $dst -Force
+            New-Item -Path $regFonts -Force | Out-Null
+            Set-ItemProperty -LiteralPath $regFonts -Name $item.RegName -Value $dst
+            Write-Output "已为当前用户配置开源数学字体：$($item.Label)"
+        } catch {
+            Write-Output "提示：跳过自动安装字体 $($item.Label)：$_"
+        }
+    }
+}
+
+$sourceRoot = if (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'WordTeX.pyw')) {
+    $PSScriptRoot
+} else {
+    Split-Path -Parent $PSScriptRoot
+}
+
+if ($CheckOnly) {
+    $rt = Find-PythonRuntime
+    $word = Find-WordExecutable
+    [PSCustomObject]@{
+        WordPath   = $word
+        PythonExe  = $rt.Python
+        PythonwExe = $rt.Pythonw
+        SourceRoot = $sourceRoot
+    }
+    return
+}
+
+if ($Uninstall) {
+    $targetDir = $InstallDir
+    if (-not $targetDir -and (Test-Path -LiteralPath $RegAppKey)) {
+        $targetDir = (Get-ItemProperty -LiteralPath $RegAppKey -ErrorAction SilentlyContinue).InstallDir
+    }
+    if (-not $targetDir) {
+        $targetDir = Join-Path $env:LOCALAPPDATA 'Programs\WordTeX'
+    }
+    $targetDir = [IO.Path]::GetFullPath($targetDir)
+    Write-Output "正在卸载 WordTeX：$targetDir"
+    Stop-RunningWordTeX
+
+    $cfgDir = Join-Path $targetDir 'config'
+    $ptrFile = Join-Path $targetDir 'data_location.json'
+    if (Test-Path -LiteralPath $ptrFile) {
+        try {
+            $ptrObj = Get-Content -LiteralPath $ptrFile -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($ptrObj.data_dir -and (Test-Path -LiteralPath $ptrObj.data_dir)) {
+                $cfgDir = [IO.Path]::GetFullPath($ptrObj.data_dir)
+            }
+        } catch { }
+    }
+
+    if ($BackupConfigTo -and (Test-Path -LiteralPath $cfgDir)) {
+        $destBak = [IO.Path]::GetFullPath($BackupConfigTo)
+        New-Item -ItemType Directory -Path $destBak -Force | Out-Null
+        Get-ChildItem -LiteralPath $cfgDir -Filter '*.json' -File -ErrorAction SilentlyContinue | ForEach-Object {
+            Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $destBak $_.Name) -Force
+        }
+        Write-Output "已备份配置数据至：$destBak"
+    }
+
+    $deskLnk = Join-Path ([Environment]::GetFolderPath('Desktop')) 'WordTeX.lnk'
+    if (Test-Path -LiteralPath $deskLnk) { Remove-Item -LiteralPath $deskLnk -Force }
+    $startFolder = Join-Path ([Environment]::GetFolderPath('Programs')) 'WordTeX'
+    if (Test-Path -LiteralPath $startFolder) { Remove-Item -LiteralPath $startFolder -Recurse -Force }
+
+    if (Test-Path -LiteralPath $RegRunKey) {
+        Remove-ItemProperty -LiteralPath $RegRunKey -Name 'WordTeX' -ErrorAction SilentlyContinue
+        Remove-ItemProperty -LiteralPath $RegRunKey -Name 'WordTex' -ErrorAction SilentlyContinue
+    }
+    if (Test-Path -LiteralPath $RegUninstallKey) { Remove-Item -LiteralPath $RegUninstallKey -Recurse -Force }
+    if (Test-Path -LiteralPath $RegAppKey) { Remove-Item -LiteralPath $RegAppKey -Recurse -Force }
+
+    if (Test-Path -LiteralPath $targetDir) {
+        # Never wipe the git source repository if someone ran -Uninstall without -InstallDir pointing elsewhere
+        if (-not (Test-Path -LiteralPath (Join-Path $targetDir '.git'))) {
+            if ($PurgeConfig) {
+                Remove-Item -LiteralPath $targetDir -Recurse -Force -ErrorAction SilentlyContinue
+                if (Test-Path -LiteralPath $cfgDir) {
+                    Remove-Item -LiteralPath $cfgDir -Recurse -Force -ErrorAction SilentlyContinue
+                }
+            } else {
+                Get-ChildItem -LiteralPath $targetDir -Force | Where-Object { $_.Name -ne 'config' } | ForEach-Object {
+                    Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
+                }
+            }
+        }
+    }
+    Write-Output "WordTeX 卸载完成。"
+    return
+}
+
+# --- Install / Upgrade Flow ---
+$rt = Find-PythonRuntime -PreferredRoot $sourceRoot
+if (-not $InstallDir) {
+    if (Test-Path -LiteralPath $RegAppKey) {
+        $InstallDir = (Get-ItemProperty -LiteralPath $RegAppKey -ErrorAction SilentlyContinue).InstallDir
+    }
+    if (-not $InstallDir) {
+        $InstallDir = Join-Path $env:LOCALAPPDATA 'Programs\WordTeX'
+    }
+}
+$targetDir = [IO.Path]::GetFullPath($InstallDir)
+$configDir = Join-Path $targetDir 'config'
+
+Write-Output "安装目录：$targetDir"
+Write-Output "配置目录：$configDir"
+Stop-RunningWordTeX
+
+New-Item -ItemType Directory -Path $targetDir, $configDir -Force | Out-Null
+
+# Copy core release files if sourceRoot != targetDir
+if (-not $sourceRoot.TrimEnd('\').Equals($targetDir.TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase)) {
+    foreach ($file in @('WordTeX.pyw', 'run_WordTeX.bat', 'requirements.txt', 'README.md', 'pyproject.toml')) {
+        $src = Join-Path $sourceRoot $file
+        if (Test-Path -LiteralPath $src) {
+            Copy-Item -LiteralPath $src -Destination (Join-Path $targetDir $file) -Force
+        }
+    }
+    foreach ($folder in @('wordtex', 'docs')) {
+        $srcFolder = Join-Path $sourceRoot $folder
+        if (Test-Path -LiteralPath $srcFolder) {
+            $dstFolder = Join-Path $targetDir $folder
+            if (Test-Path -LiteralPath $dstFolder) { Remove-Item -LiteralPath $dstFolder -Recurse -Force }
+            Copy-Item -LiteralPath $srcFolder -Destination $dstFolder -Recurse -Force
+            Get-ChildItem -LiteralPath $dstFolder -Directory -Recurse -Filter '__pycache__' -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force
+        }
+    }
+}
+
+# Remove external pointer so config resides directly under <InstallDir>\config
+$ptrToRemove = Join-Path $targetDir 'data_location.json'
+if (Test-Path -LiteralPath $ptrToRemove) { Remove-Item -LiteralPath $ptrToRemove -Force }
+
+# Migrate existing config if requested or upgrading from a previous install directory
+if (-not $MigrateConfigFrom -and (Test-Path -LiteralPath $RegAppKey)) {
+    $oldInst = (Get-ItemProperty -LiteralPath $RegAppKey -ErrorAction SilentlyContinue).InstallDir
+    if ($oldInst -and (-not $oldInst.TrimEnd('\').Equals($targetDir.TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase))) {
+        $oldCfg = Join-Path $oldInst 'config'
+        if (Test-Path -LiteralPath (Join-Path $oldCfg 'config.json')) {
+            $MigrateConfigFrom = $oldCfg
+        }
+    }
+}
+if ($MigrateConfigFrom) {
+    $migPath = [IO.Path]::GetFullPath($MigrateConfigFrom)
+    if ((Test-Path -LiteralPath $migPath -PathType Leaf) -and $migPath.EndsWith('.json')) {
+        $migPath = Split-Path -Parent $migPath
+    }
+    if ((Test-Path -LiteralPath $migPath -PathType Container) -and (-not $migPath.TrimEnd('\').Equals($configDir.TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase))) {
+        Get-ChildItem -LiteralPath $migPath -Filter '*.json' -File | Where-Object { $_.Name -ne 'data_location.json' } | ForEach-Object {
+            Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $configDir $_.Name) -Force
+        }
+        Write-Output "已从 $migPath 迁移配置数据至 $configDir"
+    }
+}
+
+# Compile lightweight native WordTeX.exe launcher & Uninstall.exe if csc.exe is available
+$fwDir = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
+if (-not (Test-Path -LiteralPath $fwDir)) { $fwDir = Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319' }
+$csc = Join-Path $fwDir 'csc.exe'
+$icoPath = Join-Path $sourceRoot 'docs\assets\wordtex-logo.ico'
+$launcherSrc = Join-Path $sourceRoot 'installer\Launcher.cs'
+$setupSrc = Join-Path $sourceRoot 'installer\Setup.cs'
+$manifestSrc = Join-Path $sourceRoot 'installer\setup.manifest'
+
+$launcherExe = Join-Path $targetDir 'WordTeX.exe'
+$uninstExe = Join-Path $targetDir 'Uninstall.exe'
+
+if ((Test-Path -LiteralPath $csc) -and (Test-Path -LiteralPath $launcherSrc)) {
+    $cscArgs = @('/nologo', '/codepage:65001', '/optimize+', '/target:winexe', '/reference:System.Windows.Forms.dll', '/reference:System.Web.Extensions.dll')
+    if (Test-Path -LiteralPath $icoPath) { $cscArgs += "/win32icon:$icoPath" }
+    if (Test-Path -LiteralPath $manifestSrc) { $cscArgs += "/win32manifest:$manifestSrc" }
+    & $csc @cscArgs "/out:$launcherExe" $launcherSrc | Out-Null
+}
+if ((Test-Path -LiteralPath $csc) -and (Test-Path -LiteralPath $setupSrc)) {
+    $uArgs = @('/nologo', '/codepage:65001', '/optimize+', '/target:winexe', '/reference:System.Windows.Forms.dll', '/reference:System.Drawing.dll', '/reference:System.Web.Extensions.dll')
+    if (Test-Path -LiteralPath $icoPath) { $uArgs += "/win32icon:$icoPath" }
+    if (Test-Path -LiteralPath $manifestSrc) { $uArgs += "/win32manifest:$manifestSrc" }
+    & $csc @uArgs "/out:$uninstExe" $setupSrc | Out-Null
+}
+
+# Write runtime.json
+$rtPayload = @{ python = $rt.Python; pythonw = $rt.Pythonw } | ConvertTo-Json
+[IO.File]::WriteAllText((Join-Path $targetDir 'runtime.json'), $rtPayload, (New-Object Text.UTF8Encoding($false)))
+
+# Silently install bundled OpenType TeX math font (Latin Modern Math) per-user
+Install-BundledMathFonts -AppRoot $targetDir
+
+# Ensure lightweight Python packages
+if (-not $rt.IsEmbedded) {
+    & $rt.Python -c "import PyQt5, win32com.client, lxml, latex2mathml" 2>$null
+    if ($LASTEXITCODE -ne 0) {
+        Write-Output "正在安装轻量 Python 依赖..."
+        & $rt.Python -m pip install -r (Join-Path $targetDir 'requirements.txt') -i https://pypi.tuna.tsinghua.edu.cn/simple
+    }
+}
+
+# Read version from wordtex/__init__.py
+$initContent = [IO.File]::ReadAllText((Join-Path $targetDir 'wordtex\__init__.py'))
+$version = if ($initContent -match '__version__\s*=\s*"([^"]+)"') { $Matches[1] } else { '0.3.0' }
+
+if (-not $NoShortcuts) {
+    $wsh = New-Object -ComObject WScript.Shell
+    $targetBin = if (Test-Path -LiteralPath $launcherExe) { $launcherExe } else { Join-Path $targetDir 'run_WordTeX.bat' }
+    $iconLoc = if (Test-Path -LiteralPath $icoPath) { (Join-Path $targetDir 'docs\assets\wordtex-logo.ico') } else { $targetBin }
+
+    $deskLnk = $wsh.CreateShortcut((Join-Path ([Environment]::GetFolderPath('Desktop')) 'WordTeX.lnk'))
+    $deskLnk.TargetPath = $targetBin
+    $deskLnk.WorkingDirectory = $targetDir
+    if (Test-Path -LiteralPath $iconLoc) { $deskLnk.IconLocation = $iconLoc }
+    $deskLnk.Description = 'WordTeX — Word LaTeX 公式输入助手'
+    $deskLnk.Save()
+
+    $progDir = Join-Path ([Environment]::GetFolderPath('Programs')) 'WordTeX'
+    New-Item -ItemType Directory -Path $progDir -Force | Out-Null
+    $menuLnk = $wsh.CreateShortcut((Join-Path $progDir 'WordTeX.lnk'))
+    $menuLnk.TargetPath = $targetBin
+    $menuLnk.WorkingDirectory = $targetDir
+    if (Test-Path -LiteralPath $iconLoc) { $menuLnk.IconLocation = $iconLoc }
+    $menuLnk.Save()
+
+    if (Test-Path -LiteralPath $uninstExe) {
+        $uLnk = $wsh.CreateShortcut((Join-Path $progDir '卸载 WordTeX.lnk'))
+        $uLnk.TargetPath = $uninstExe
+        $uLnk.WorkingDirectory = $targetDir
+        $uLnk.Save()
+    }
+}
+
+New-Item -Path $RegAppKey -Force | Out-Null
+Set-ItemProperty -LiteralPath $RegAppKey -Name 'InstallDir' -Value $targetDir
+Set-ItemProperty -LiteralPath $RegAppKey -Name 'ConfigDir' -Value $configDir
+Set-ItemProperty -LiteralPath $RegAppKey -Name 'Version' -Value $version
+
+New-Item -Path $RegUninstallKey -Force | Out-Null
+Set-ItemProperty -LiteralPath $RegUninstallKey -Name 'DisplayName' -Value 'WordTeX'
+Set-ItemProperty -LiteralPath $RegUninstallKey -Name 'DisplayVersion' -Value $version
+Set-ItemProperty -LiteralPath $RegUninstallKey -Name 'Publisher' -Value 'WordTeX'
+Set-ItemProperty -LiteralPath $RegUninstallKey -Name 'InstallLocation' -Value $targetDir
+if (Test-Path -LiteralPath $launcherExe) {
+    Set-ItemProperty -LiteralPath $RegUninstallKey -Name 'DisplayIcon' -Value $launcherExe
+}
+if (Test-Path -LiteralPath $uninstExe) {
+    Set-ItemProperty -LiteralPath $RegUninstallKey -Name 'UninstallString' -Value "`"$uninstExe`" --uninstall"
+    Set-ItemProperty -LiteralPath $RegUninstallKey -Name 'QuietUninstallString' -Value "`"$uninstExe`" --uninstall --silent"
+}
+
+if (-not $NoAutostart) {
+    $runCmd = if (Test-Path -LiteralPath $launcherExe) { "`"$launcherExe`"" } else { "`"$($rt.Pythonw)`" `"$(Join-Path $targetDir 'WordTeX.pyw')`"" }
+    Set-ItemProperty -LiteralPath $RegRunKey -Name 'WordTeX' -Value $runCmd
+}
+
+if (-not $NoLaunch) {
+    if (Test-Path -LiteralPath $launcherExe) {
+        Start-Process -FilePath $launcherExe -WorkingDirectory $targetDir
+    } else {
+        Start-Process -FilePath $rt.Pythonw -ArgumentList "`"$(Join-Path $targetDir 'WordTeX.pyw')`"" -WorkingDirectory $targetDir
+    }
+}
+
+Write-Output "WordTeX v$version 已成功安装至：$targetDir"

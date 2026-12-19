@@ -1,0 +1,480 @@
+"""Lightweight, zero-dependency GitHub Releases update checker & in-place upgrader for WordTeX.
+
+Uses only Python standard library (`urllib.request`, `json`, `hashlib`, `subprocess`, `tempfile`)
+to keep idle memory untouched. Downloads the matching Windows `Setup.exe` asset, verifies its
+SHA-256 digest against `SHA256SUMS.txt` when available, validates the PE header, and launches a
+detached silent in-place upgrade (`--silent --install-dir <dir> --keep-data-location --no-shortcuts`)
+that preserves all user configuration, custom macros, and migrated data paths."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import subprocess
+import tempfile
+import urllib.error
+import urllib.request
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable, Dict, List, Optional, Tuple
+
+from wordtex import __version__
+from wordtex.config import WordTeXConfig
+
+GITHUB_REPO = "QTH1225/WordTeX"
+GITHUB_REPO_URL = f"https://github.com/{GITHUB_REPO}"
+GITHUB_RELEASES_URL = f"{GITHUB_REPO_URL}/releases"
+GITHUB_RELEASES_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
+GITHUB_ISSUES_URL = f"{GITHUB_REPO_URL}/issues"
+
+COPYRIGHT_NOTICE = "Copyright (C) 2026 QTH1225"
+LICENSE_SPDX = "GPL-3.0-or-later"
+LICENSE_FULL_NAME = "GNU General Public License v3.0 or later"
+
+_DETACHED_PROCESS = 0x00000008
+_CREATE_NEW_PROCESS_GROUP = 0x00000200
+_CHUNK_SIZE = 65536
+
+
+@dataclass(frozen=True)
+class ReleaseInfo:
+    version: str
+    tag_name: str
+    name: str
+    body: str
+    html_url: str
+    published_at: str
+    installer_name: str = ""
+    installer_url: str = ""
+    installer_size: int = 0
+    sha256_url: str = ""
+
+
+@dataclass(frozen=True)
+class UpdateCheckResult:
+    ok: bool
+    has_update: bool
+    current_version: str
+    release: Optional[ReleaseInfo] = None
+    message: str = ""
+    error: str = ""
+
+
+def parse_semver(version_text: str) -> Tuple[int, ...]:
+    """Parse version strings like `'v0.3.1'`, `'0.4.0'`, or `'1.2.3-beta.1'` into numeric tuples."""
+    raw = (version_text or "").strip().lstrip("vV")
+    core = re.split(r"[-+]", raw, maxsplit=1)[0]
+    nums = [int(p) for p in re.findall(r"\d+", core)]
+    return tuple(nums) if nums else (0,)
+
+
+def is_newer_version(remote: str, current: str) -> bool:
+    """Return True iff `remote` represents a strictly newer numeric version than `current`."""
+    r_tup = parse_semver(remote)
+    c_tup = parse_semver(current)
+    max_len = max(len(r_tup), len(c_tup))
+    r_pad = r_tup + (0,) * (max_len - len(r_tup))
+    c_pad = c_tup + (0,) * (max_len - len(c_tup))
+    if r_pad != c_pad:
+        return r_pad > c_pad
+    # Pre-release tag (e.g. 0.4.0-rc1) is older than final release (0.4.0)
+    r_pre = "-" in (remote or "").strip().lstrip("vV")
+    c_pre = "-" in (current or "").strip().lstrip("vV")
+    return c_pre and not r_pre
+
+
+def format_bytes_human(num_bytes: int) -> str:
+    n = max(0, int(num_bytes or 0))
+    if n < 1024:
+        return f"{n} B"
+    if n < 1024 * 1024:
+        return f"{n / 1024:.1f} KB"
+    return f"{n / (1024 * 1024):.1f} MB"
+
+
+def is_source_checkout(app_root: Optional[Path] = None) -> bool:
+    root = (app_root or WordTeXConfig.app_root()).resolve()
+    return (root / ".git").exists()
+
+
+def is_standalone_runtime(app_root: Optional[Path] = None) -> bool:
+    root = (app_root or WordTeXConfig.app_root()).resolve()
+    return (root / "runtime" / "pythonw.exe").exists() or (root / "runtime" / "python.exe").exists()
+
+
+def detect_runtime_edition(app_root: Optional[Path] = None) -> str:
+    root = (app_root or WordTeXConfig.app_root()).resolve()
+    if is_standalone_runtime(root):
+        return "独立运行时版"
+    if is_source_checkout(root):
+        return "源码开发版"
+    if (root / "Uninstall.exe").exists():
+        return "已安装桌面版"
+    return "便携目录版"
+
+
+def recorded_install_dir() -> Optional[Path]:
+    """Read `HKCU\\Software\\WordTeX\\InstallDir` if WordTeX was installed via Setup.exe."""
+    try:
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\WordTeX", 0, winreg.KEY_READ) as key:
+            val, _ = winreg.QueryValueEx(key, "InstallDir")
+            p = Path(str(val).strip())
+            if str(val).strip() and p.exists():
+                return p.resolve()
+    except OSError:
+        pass
+    return None
+
+
+def resolve_upgrade_target_dir(app_root: Optional[Path] = None) -> Tuple[Path, bool]:
+    """Return `(target_install_dir, is_source_repo)`.
+    When running from a Git checkout, avoids returning the repo root directly as target."""
+    root = (app_root or WordTeXConfig.app_root()).resolve()
+    if is_source_checkout(root):
+        rec = recorded_install_dir()
+        if rec is not None and not is_source_checkout(rec):
+            return rec, True
+        local_app = os.environ.get("LOCALAPPDATA", "").strip()
+        fallback = Path(local_app) / "Programs" / "WordTeX" if local_app else (Path.home() / "WordTeX")
+        return fallback, True
+    return root, False
+
+
+def select_release_assets(
+    assets: List[Dict[str, object]],
+    prefer_standalone: bool = False,
+) -> Tuple[Optional[Dict[str, object]], str]:
+    """Pick the best Windows `Setup.exe` asset plus optional `SHA256SUMS.txt` download URL."""
+    std_setup: Optional[Dict[str, object]] = None
+    standalone_setup: Optional[Dict[str, object]] = None
+    any_setup: Optional[Dict[str, object]] = None
+    sha_url = ""
+
+    for asset in assets or []:
+        if not isinstance(asset, dict):
+            continue
+        name = str(asset.get("name") or "").strip()
+        dl_url = str(asset.get("browser_download_url") or "").strip()
+        if not name or not dl_url.lower().startswith("https://"):
+            continue
+        low = name.lower()
+        if low == "sha256sums.txt":
+            sha_url = dl_url
+        elif low.endswith(".exe") and "setup" in low:
+            any_setup = any_setup or asset
+            if "standalone" in low:
+                standalone_setup = standalone_setup or asset
+            else:
+                std_setup = std_setup or asset
+
+    if prefer_standalone:
+        chosen = standalone_setup or std_setup or any_setup
+    else:
+        chosen = std_setup or standalone_setup or any_setup
+    return chosen, sha_url
+
+
+def parse_sha256_sums(sums_text: str, target_filename: str) -> Optional[str]:
+    """Extract the expected lowercase 64-hex SHA-256 digest for `target_filename`."""
+    target_low = (target_filename or "").strip().lower()
+    if not target_low or not sums_text:
+        return None
+    for line in sums_text.splitlines():
+        m = re.match(r"^\s*([A-Fa-f0-9]{64})\s+\*?(.+?)\s*$", line)
+        if not m:
+            continue
+        digest, fname = m.group(1).lower(), Path(m.group(2).strip()).name.lower()
+        if fname == target_low:
+            return digest
+    return None
+
+
+def _http_get_bytes(url: str, timeout: float = 10.0, accept: str = "*/*") -> bytes:
+    req = urllib.request.Request(
+        url,
+        headers={
+            "Accept": accept,
+            "User-Agent": f"WordTeX/{__version__}",
+        },
+        method="GET",
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read()
+
+
+def check_latest_release(
+    current_version: str = __version__,
+    timeout: float = 8.0,
+    prefer_standalone: Optional[bool] = None,
+    api_url: str = GITHUB_RELEASES_API,
+) -> UpdateCheckResult:
+    """Query GitHub Releases API for the latest published WordTeX version."""
+    if prefer_standalone is None:
+        prefer_standalone = is_standalone_runtime()
+
+    try:
+        raw_bytes = _http_get_bytes(
+            api_url,
+            timeout=timeout,
+            accept="application/vnd.github+json",
+        )
+        data = json.loads(raw_bytes.decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return UpdateCheckResult(
+                ok=False,
+                has_update=False,
+                current_version=current_version,
+                error="仓库尚未发布正式 Release 版本，您可前往 GitHub 查看。",
+            )
+        if exc.code in (403, 429):
+            return UpdateCheckResult(
+                ok=False,
+                has_update=False,
+                current_version=current_version,
+                error="GitHub API 访问频率暂时受限，请稍后再试或手动前往 Releases 下载。",
+            )
+        return UpdateCheckResult(
+            ok=False,
+            has_update=False,
+            current_version=current_version,
+            error=f"检查更新失败（HTTP {exc.code}），请稍后重试。",
+        )
+    except urllib.error.URLError:
+        return UpdateCheckResult(
+            ok=False,
+            has_update=False,
+            current_version=current_version,
+            error="无法连接到 GitHub 服务器，请检查网络连接或系统代理。",
+        )
+    except TimeoutError:
+        return UpdateCheckResult(
+            ok=False,
+            has_update=False,
+            current_version=current_version,
+            error="检查更新超时，请检查网络连接后重试。",
+        )
+    except Exception as exc:
+        return UpdateCheckResult(
+            ok=False,
+            has_update=False,
+            current_version=current_version,
+            error=f"解析版本信息失败：{exc}",
+        )
+
+    if not isinstance(data, dict):
+        return UpdateCheckResult(
+            ok=False,
+            has_update=False,
+            current_version=current_version,
+            error="服务器返回的版本数据格式无效。",
+        )
+
+    tag_name = str(data.get("tag_name") or "").strip()
+    if not tag_name:
+        return UpdateCheckResult(
+            ok=False,
+            has_update=False,
+            current_version=current_version,
+            error="未检测到有效的发布版本号。",
+        )
+
+    remote_ver = tag_name.lstrip("vV")
+    assets = data.get("assets") if isinstance(data.get("assets"), list) else []
+    chosen_asset, sha_url = select_release_assets(assets, prefer_standalone=prefer_standalone)
+
+    inst_name = str(chosen_asset.get("name") or "").strip() if chosen_asset else ""
+    inst_url = str(chosen_asset.get("browser_download_url") or "").strip() if chosen_asset else ""
+    inst_size = int(chosen_asset.get("size") or 0) if chosen_asset else 0
+    pub_raw = str(data.get("published_at") or "").strip()
+    pub_date = pub_raw[:10] if len(pub_raw) >= 10 else pub_raw
+
+    rel = ReleaseInfo(
+        version=remote_ver,
+        tag_name=tag_name,
+        name=str(data.get("name") or f"WordTeX {tag_name}").strip(),
+        body=str(data.get("body") or "").strip(),
+        html_url=str(data.get("html_url") or GITHUB_RELEASES_URL).strip(),
+        published_at=pub_date,
+        installer_name=inst_name,
+        installer_url=inst_url,
+        installer_size=inst_size,
+        sha256_url=sha_url,
+    )
+
+    if is_newer_version(remote_ver, current_version):
+        size_hint = f" · {format_bytes_human(inst_size)}" if inst_size > 0 else ""
+        return UpdateCheckResult(
+            ok=True,
+            has_update=True,
+            current_version=current_version,
+            release=rel,
+            message=f"发现新版本 v{remote_ver}{size_hint}",
+        )
+    return UpdateCheckResult(
+        ok=True,
+        has_update=False,
+        current_version=current_version,
+        release=rel,
+        message=f"当前已是最新版本 (v{current_version})",
+    )
+
+
+def download_update_installer(
+    release: ReleaseInfo,
+    dest_dir: Optional[Path] = None,
+    progress_cb: Optional[Callable[[int, int], None]] = None,
+    status_cb: Optional[Callable[[str], None]] = None,
+    cancel_check: Optional[Callable[[], bool]] = None,
+    timeout: float = 30.0,
+) -> Tuple[bool, str, Optional[Path]]:
+    """Stream-download `release.installer_url` to a temporary directory and verify SHA-256."""
+    if not release.installer_url or not release.installer_url.lower().startswith("https://"):
+        return False, "该版本未附带可用的 HTTPS 安装包，请前往 Releases 页面手动下载。", None
+
+    safe_name = Path(release.installer_name or f"WordTeX-{release.version}-Setup.exe").name
+    if not safe_name.lower().endswith(".exe"):
+        return False, "下载资源不是有效的 Windows 安装程序 (.exe)。", None
+
+    target_dir = Path(dest_dir) if dest_dir is not None else (Path(tempfile.gettempdir()) / "WordTeX-update")
+    try:
+        target_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        return False, f"无法创建临时下载目录：{exc}", None
+
+    final_path = target_dir / safe_name
+    part_path = target_dir / (safe_name + ".part")
+
+    req = urllib.request.Request(
+        release.installer_url,
+        headers={"User-Agent": f"WordTeX/{__version__}"},
+        method="GET",
+    )
+
+    hasher = hashlib.sha256()
+    downloaded = 0
+    total = int(release.installer_size or 0)
+
+    try:
+        if status_cb:
+            status_cb(f"正在下载 {safe_name} ...")
+        with urllib.request.urlopen(req, timeout=timeout) as resp, open(part_path, "wb") as out_f:
+            cl_header = resp.headers.get("Content-Length")
+            if cl_header and cl_header.isdigit():
+                total = int(cl_header)
+            while True:
+                if cancel_check and cancel_check():
+                    raise InterruptedError("用户已取消下载")
+                chunk = resp.read(_CHUNK_SIZE)
+                if not chunk:
+                    break
+                out_f.write(chunk)
+                hasher.update(chunk)
+                downloaded += len(chunk)
+                if progress_cb:
+                    progress_cb(downloaded, total)
+    except InterruptedError:
+        part_path.unlink(missing_ok=True)
+        return False, "已取消下载更新。", None
+    except Exception as exc:
+        part_path.unlink(missing_ok=True)
+        return False, f"下载安装包失败：{exc}", None
+
+    if downloaded < 1024:
+        part_path.unlink(missing_ok=True)
+        return False, "下载的安装包文件不完整，请重试。", None
+
+    try:
+        with open(part_path, "rb") as check_f:
+            magic = check_f.read(2)
+        if magic != b"MZ":
+            part_path.unlink(missing_ok=True)
+            return False, "下载内容不是有效的 Windows 可执行安装程序。", None
+    except OSError as exc:
+        part_path.unlink(missing_ok=True)
+        return False, f"校验安装文件失败：{exc}", None
+
+    actual_sha = hasher.hexdigest().lower()
+    if release.sha256_url and release.sha256_url.lower().startswith("https://"):
+        if status_cb:
+            status_cb("正在校验安装包 SHA-256 完整性...")
+        try:
+            sums_bytes = _http_get_bytes(release.sha256_url, timeout=10.0)
+            expected_sha = parse_sha256_sums(sums_bytes.decode("utf-8", errors="ignore"), safe_name)
+            if expected_sha and actual_sha != expected_sha:
+                part_path.unlink(missing_ok=True)
+                return False, "安装包 SHA-256 校验未通过，已自动丢弃以保障安全。", None
+        except Exception:
+            # Non-fatal if only SHA256SUMS.txt failed transiently while PE file is intact
+            pass
+
+    try:
+        if final_path.exists():
+            final_path.unlink()
+        part_path.replace(final_path)
+    except OSError as exc:
+        return False, f"保存安装包失败：{exc}", None
+
+    return True, f"已下载并验证 {safe_name}", final_path
+
+
+def launch_silent_upgrade(
+    installer_path: Path,
+    install_dir: Optional[Path] = None,
+    keep_autostart: bool = True,
+    relaunch: bool = True,
+) -> Tuple[bool, str]:
+    """Launch the downloaded `WordTeX-Setup.exe` detached in silent in-place upgrade mode."""
+    exe = Path(installer_path)
+    if not exe.exists() or not exe.is_file():
+        return False, "未找到已下载的安装程序文件。"
+
+    target_dir = Path(install_dir) if install_dir is not None else resolve_upgrade_target_dir()[0]
+    cmd = [
+        str(exe),
+        "--silent",
+        "--install-dir",
+        str(target_dir),
+        "--keep-data-location",
+        "--no-shortcuts",
+    ]
+    if not keep_autostart:
+        cmd.append("--no-autostart")
+    if not relaunch:
+        cmd.append("--no-launch")
+
+    try:
+        subprocess.Popen(
+            cmd,
+            cwd=str(exe.parent),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            close_fds=True,
+            creationflags=_DETACHED_PROCESS | _CREATE_NEW_PROCESS_GROUP,
+        )
+        return True, f"正在升级 WordTeX 至 {target_dir} ..."
+    except OSError as exc:
+        return False, f"启动升级程序失败：{exc}"
+
+
+def read_license_document(filename: str = "LICENSE") -> str:
+    """Load verbatim `LICENSE` or bundled font license text from the application directory."""
+    root = WordTeXConfig.app_root()
+    candidates = [
+        root / filename,
+        root / "wordtex" / "assets" / "fonts" / filename,
+        Path(__file__).resolve().parent.parent / filename,
+        Path(__file__).resolve().parent / "assets" / "fonts" / filename,
+    ]
+    for p in candidates:
+        if p.exists() and p.is_file():
+            try:
+                return p.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+    return "未找到许可证文本文件，请访问 GitHub 仓库查看完整授权条款：\n" + GITHUB_REPO_URL

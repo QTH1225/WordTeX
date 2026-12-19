@@ -1,0 +1,4 @@
+Latin Modern Math (latinmodern-math.otf)
+Copyright (C) Boguslaw Jackowski, Piotr Strzelczyk, and Piotr Pianowski (GUST e-foundry).
+Licensed under the GUST Font License (GFL), equivalent to the LaTeX Project Public License (LPPL 1.3c+).
+Freely redistributable with software distributions.
