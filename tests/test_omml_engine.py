@@ -244,3 +244,72 @@ def test_mynvim_config_shorthands_compile_zero_collision():
     # Verify `\nabl`, `\EE`, `\2int`, `\3int` (`∬` & `∭` live in `<m:naryPr><m:chr m:val="..."/></m:naryPr>`)
     xml_nary = eng.build_word_openxml(r"\nabl \cdot \EE + \2int f + \3int g", macros=DEFAULT_MACROS)
     assert 'm:val="∬"' in xml_nary and 'm:val="∭"' in xml_nary and "∇" in xml_nary and "𝐄" in xml_nary
+
+
+@requires_office_xsl
+def test_wps_strip_nary_height_strut_preserves_word_default():
+    import lxml.etree as ET
+    from wordtex.omml_engine import M_NS
+
+    eng = OMMLEngine()
+    tex = r"\mathcal{L}(\theta) = \frac{1}{n}\sum_{i=1}^{n}(y_i - \hat{y}_i)^2 + \int_{0}^{1} x\,\mathrm{d}x"
+
+    # Default (Microsoft Word) keeps the 3-row invisible `<m:eqArr>` height strut
+    xml_word = eng.build_word_openxml(tex, display=False, display_math_style=True)
+    root_word = ET.fromstring(xml_word.encode("utf-8"))
+    word_struts = [
+        el for el in root_word.iter(f"{{{M_NS}}}eqArr")
+        if OMMLEngine._is_invisible_height_strut_eqarr(el)
+    ]
+    assert len(word_struts) == 2
+
+    # WPS Writer mode strips `<m:eqArr>` struts while keeping `<m:limLow>` / `<m:limUpp>` stacked limits
+    xml_wps = eng.build_word_openxml(
+        tex, display=False, display_math_style=True, strip_nary_height_strut=True
+    )
+    root_wps = ET.fromstring(xml_wps.encode("utf-8"))
+    wps_struts = [
+        el for el in root_wps.iter(f"{{{M_NS}}}eqArr")
+        if OMMLEngine._is_invisible_height_strut_eqarr(el)
+    ]
+    assert wps_struts == []
+    assert len(list(root_wps.iter(f"{{{M_NS}}}limLow"))) >= 1
+    assert len(list(root_wps.iter(f"{{{M_NS}}}limUpp"))) >= 1
+    assert len(list(root_wps.iter(f"{{{M_NS}}}nary"))) >= 2
+
+
+def test_builtin_python_mml2omml_fallback_works_without_office():
+    import lxml.etree as ET
+    from wordtex.omml_engine import M_NS
+
+    eng = OMMLEngine(use_fallback_only=True)
+    assert eng.engine_mode == "builtin_python" and eng.xsl_path is None
+
+    # Stretchy `\begin{cases}` left brace with no closing fence + left-aligned columns
+    xml_cases = eng.build_word_openxml(
+        r"f(x) = \begin{cases} \sqrt[3]{x^2+1}, & x \ge 0 \\ \binom{n}{k}, & x < 0 \end{cases}",
+        macros=DEFAULT_MACROS,
+        display=True,
+    )
+    root_cases = ET.fromstring(xml_cases.encode("utf-8"))
+    delims = list(root_cases.iter(f"{{{M_NS}}}d"))
+    assert any(
+        (d.find(f"{{{M_NS}}}dPr/{{{M_NS}}}begChr") is not None
+         and d.find(f"{{{M_NS}}}dPr/{{{M_NS}}}begChr").get(f"{{{M_NS}}}val") == "{"
+         and d.find(f"{{{M_NS}}}dPr/{{{M_NS}}}endChr").get(f"{{{M_NS}}}val") == "")
+        for d in delims
+    )
+    mc_jc = [el.get(f"{{{M_NS}}}val") for el in root_cases.iter(f"{{{M_NS}}}mcJc")]
+    assert mc_jc and mc_jc[0] == "left"
+
+    # Stretchy matrix, fractions, n-ary operators, accents, and STEM macros without Office XSL
+    for tex in (
+        r"\mathbf{A} = \begin{bmatrix} \alpha & \beta \\ 0 & 1 \end{bmatrix}",
+        r"\mathcal{L}(\theta) = \frac{1}{n}\sum_{i=1}^{n}(y_i - \hat{y}_i)^2 + \int_{0}^{1} x\,\mathrm{d}x",
+        r"\SI{9.8}{m/s^2}, \; \ce{H2O + SO3 -> H2SO4}",
+    ):
+        xml = eng.build_word_openxml(tex, macros=DEFAULT_MACROS, strip_nary_height_strut=True)
+        root = ET.fromstring(xml.encode("utf-8"))
+        assert len(list(root.iter(f"{{{M_NS}}}phant"))) == 0
+        joined = "".join((mt.text or "") for mt in root.iter(f"{{{M_NS}}}t"))
+        assert "\\" not in joined

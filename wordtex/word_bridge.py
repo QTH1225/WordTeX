@@ -280,12 +280,70 @@ def _is_pid_elevated(pid: int) -> Optional[bool]:
         kernel32.CloseHandle(h_proc)
 
 
+def _get_pid_process_name(pid: int) -> str:
+    """Return lowercase executable basename (e.g. `'winword.exe'` or `'wps.exe'`) for `pid`."""
+    if not pid:
+        return ""
+    kernel32 = ctypes.windll.kernel32
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    h_proc = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, wintypes.DWORD(pid))
+    if not h_proc:
+        return ""
+    try:
+        size = wintypes.DWORD(512)
+        buf = ctypes.create_unicode_buffer(size.value)
+        if kernel32.QueryFullProcessImageNameW(h_proc, 0, buf, ctypes.byref(size)):
+            return os.path.basename(buf.value).lower()
+    except Exception:
+        pass
+    finally:
+        kernel32.CloseHandle(h_proc)
+    return ""
+
+
+def is_wps_application(app) -> bool:
+    """Detect WPS Writer COM instance accurately (WPS reports `app.Name == 'Microsoft Word'`,
+    so we inspect `app.Path` for Kingsoft/WPS Office install markers)."""
+    if app is None:
+        return False
+    try:
+        app_path = str(getattr(app, "Path", "") or "").lower().replace("/", "\\")
+        if any(marker in app_path for marker in ("wpsoffice", "kingsoft", "\\wps office", "\\wps\\")):
+            return True
+    except Exception:
+        pass
+    try:
+        win = getattr(app, "ActiveWindow", None)
+        hwnd = int(getattr(win, "Hwnd", 0) or 0) if win is not None else 0
+        if hwnd:
+            pid = wintypes.DWORD(0)
+            user32.GetWindowThreadProcessId(wintypes.HWND(hwnd), ctypes.byref(pid))
+            return _get_pid_process_name(int(pid.value)) == "wps.exe"
+    except Exception:
+        pass
+    return False
+
+
+def detect_host_app_name(opus_hwnd: int) -> str:
+    """Return human-friendly host label (`'WPS 文字'`, `'Microsoft Word'`, or `''`)."""
+    if not (opus_hwnd and user32.IsWindow(opus_hwnd)):
+        return ""
+    pid = wintypes.DWORD(0)
+    user32.GetWindowThreadProcessId(wintypes.HWND(opus_hwnd), ctypes.byref(pid))
+    exe = _get_pid_process_name(int(pid.value))
+    if exe == "wps.exe":
+        return "WPS 文字"
+    if exe == "winword.exe":
+        return "Microsoft Word"
+    return "Word / WPS"
+
+
 def check_word_uipi_and_health(
     math_font: str = "Latin Modern Math",
     hook_active: bool = True,
 ) -> Dict[str, object]:
     """Run lightweight runtime diagnostics checking keyboard hook state, Office `MML2OMML.XSL`,
-    Word process detection, Windows UIPI elevation parity, and OpenType Math font installation."""
+    Word / WPS process detection, Windows UIPI elevation parity, and OpenType Math font installation."""
     from wordtex.config import bundled_font_path, detect_installed_math_fonts
     from wordtex.omml_engine import find_mml2omml_xsl
 
@@ -299,6 +357,8 @@ def check_word_uipi_and_health(
         opus_hwnd = int(win32gui.FindWindow("OpusApp", None) or 0)
 
     word_running = bool(opus_hwnd and user32.IsWindow(opus_hwnd))
+    host_name = detect_host_app_name(opus_hwnd) if word_running else ""
+    is_wps = host_name == "WPS 文字"
     word_pid = wintypes.DWORD(0)
     if word_running:
         user32.GetWindowThreadProcessId(wintypes.HWND(opus_hwnd), ctypes.byref(word_pid))
@@ -306,6 +366,7 @@ def check_word_uipi_and_health(
     self_elev = _is_pid_elevated(os.getpid())
     word_elev = _is_pid_elevated(int(word_pid.value)) if word_pid.value else None
     uipi_mismatch = bool(word_elev is True and self_elev is False)
+    host_label = host_name or "Word / WPS"
 
     rows: List[Tuple[str, str, bool]] = [
         (
@@ -314,15 +375,17 @@ def check_word_uipi_and_health(
             bool(hook_active),
         ),
         (
-            "Office 公式转换组件 (MML2OMML.XSL)",
-            f"已就绪 ({xsl_path.parent.name})" if xsl_path is not None else "未检测到桌面版 Office XSLT 组件",
-            xsl_path is not None,
+            "公式转换引擎 (Word / WPS 通用)",
+            f"Office 原生 XSLT 已就绪 ({xsl_path.parent.name})"
+            if xsl_path is not None
+            else "内置纯 Python 引擎已就绪（无需安装 Office）",
+            True,
         ),
         (
             "Windows 权限隔离匹配 (UIPI)",
-            "警告：Word 以管理员运行，快捷键将被系统拦截"
+            f"警告：{host_label} 以管理员运行，快捷键将被系统拦截"
             if uipi_mismatch
-            else ("权限一致（标准通信正常）" if word_running else "正常（待打开 Word 文档）"),
+            else (f"权限一致（{host_label} 通信正常）" if word_running else "正常（待打开 Word / WPS 文档）"),
             not uipi_mismatch,
         ),
         (
@@ -338,6 +401,8 @@ def check_word_uipi_and_health(
         "hook_ok": bool(hook_active),
         "xsl_ok": xsl_path is not None,
         "word_running": word_running,
+        "host_name": host_name,
+        "is_wps": is_wps,
         "self_elevated": self_elev,
         "word_elevated": word_elev,
         "uipi_mismatch": uipi_mismatch,
@@ -369,12 +434,14 @@ class WordBridge:
                     return win.Application, win
                 except Exception:
                     pass
-        try:
-            app = win32com.client.GetActiveObject("Word.Application")
-            win = app.ActiveWindow if app.Documents.Count > 0 else None
-            return app, win
-        except Exception:
-            return None, None
+        for prog_id in ("Word.Application", "KWPS.Application"):
+            try:
+                app = win32com.client.GetActiveObject(prog_id)
+                win = app.ActiveWindow if app.Documents.Count > 0 else None
+                return app, win
+            except Exception:
+                continue
+        return None, None
 
     @classmethod
     def _get_active_word(cls):
@@ -757,10 +824,11 @@ class WordBridge:
 
         app = target_doc.Application if target_doc is not None else self._get_active_word()
         if app is None or app.Documents.Count == 0:
-            return False, "未检测到正在运行并打开文档的 Microsoft Word"
+            return False, "未检测到正在运行并打开文档的 Microsoft Word / WPS 文字"
 
         doc = target_doc if target_doc is not None else app.ActiveDocument
         raw_clean = self.engine.strip_delimiters(latex)
+        is_wps = is_wps_application(app)
 
         try:
             if mode == "display":
@@ -780,6 +848,7 @@ class WordBridge:
                     font_size_pt=font_size_pt,
                     display_math_style=True,
                     use_sdt_wrapper=False,
+                    strip_nary_height_strut=is_wps,
                 )
             else:
                 pkg_xml = self.engine.build_word_openxml(
@@ -791,6 +860,7 @@ class WordBridge:
                     font_size_pt=font_size_pt,
                     display_math_style=display_math_style,
                     use_sdt_wrapper=False,
+                    strip_nary_height_strut=is_wps,
                 )
         except Exception as exc:
             return False, f"LaTeX 解析失败: {exc}"
@@ -1613,9 +1683,10 @@ class WordBridge:
         native Word OMML equations with lossless `_WTX_*` metadata and single-step `Ctrl+Z` undo."""
         app = target_doc.Application if target_doc is not None else self._get_active_word()
         if app is None or app.Documents.Count == 0:
-            return False, "未检测到已打开的 Word 文档", 0
+            return False, "未检测到已打开的 Word / WPS 文档", 0
 
         doc = target_doc if target_doc is not None else app.ActiveDocument
+        is_wps = is_wps_application(app)
         sel = app.Selection
         has_selection = int(sel.Range.End) > int(sel.Range.Start) + 1
         scan_start = int(sel.Range.Start) if has_selection else 0
@@ -1691,6 +1762,7 @@ class WordBridge:
                             font_size_pt=font_size_pt,
                             display_math_style=(True if span_mode == "display" else display_math_style),
                             use_sdt_wrapper=False,
+                            strip_nary_height_strut=is_wps,
                         )
                 except Exception:
                     skipped += 1
@@ -1903,9 +1975,10 @@ class WordBridge:
         """Batch-convert every equation in the active Word document to `math_font`."""
         app = target_doc.Application if target_doc is not None else self._get_active_word()
         if app is None or app.Documents.Count == 0:
-            return False, "未检测到已打开的 Word 文档", 0
+            return False, "未检测到已打开的 Word / WPS 文档", 0
 
         doc = target_doc if target_doc is not None else app.ActiveDocument
+        is_wps = is_wps_application(app)
         undo = None
         try:
             undo = app.UndoRecord

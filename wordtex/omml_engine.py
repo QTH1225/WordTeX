@@ -318,14 +318,18 @@ def find_mml2omml_xsl() -> Optional[Path]:
 class OMMLEngine:
     """Compiles LaTeX math strings into Word OpenXML packages with font & round-trip tags."""
 
-    def __init__(self, xsl_path: Path | None = None) -> None:
-        resolved = xsl_path or find_mml2omml_xsl()
-        if not resolved or not resolved.exists():
-            raise FileNotFoundError(
-                "未找到 Microsoft Office 的 MML2OMML.XSL 转换文件，请确认已安装桌面版 Microsoft Word。"
-            )
-        self.xsl_path = resolved
-        self._xslt = ET.XSLT(ET.parse(str(self.xsl_path)))
+    def __init__(self, xsl_path: Path | None = None, *, use_fallback_only: bool = False) -> None:
+        self.xsl_path: Optional[Path] = None
+        self._xslt: Optional[ET.XSLT] = None
+        if not use_fallback_only:
+            resolved = xsl_path or find_mml2omml_xsl()
+            if resolved is not None and resolved.exists():
+                self.xsl_path = resolved
+                self._xslt = ET.XSLT(ET.parse(str(self.xsl_path)))
+
+    @property
+    def engine_mode(self) -> str:
+        return "office_xsl" if self._xslt is not None else "builtin_python"
 
     @staticmethod
     def strip_delimiters(latex: str) -> str:
@@ -1708,6 +1712,7 @@ class OMMLEngine:
     def _promote_inline_display_style(
         cls,
         omml_root: ET._Element,
+        strip_nary_height_strut: bool = False,
     ) -> Tuple[Set[ET._Element], Set[ET._Element], Set[ET._Element]]:
         """Promote top-level inline `<m:oMath>` structures to LaTeX `\\displaystyle`
         with ZERO `<m:phant>` struts (so `¶` ShowAll mode never shows extra phantom digits!):
@@ -1716,6 +1721,8 @@ class OMMLEngine:
         - Integrals (`\\int`, `\\oint`, ...) scale `<m:naryPr>/<m:ctrlPr>` while keeping
           `subSup` side limits and leaving `<m:e>` (`xdx`) 100% untouched.
         - Top-level fractions (`\\frac`) scale `<m:num>`/`<m:den>` for `\\dfrac` proportions.
+        - When `strip_nary_height_strut=True` (WPS Writer), omits the 3-row invisible
+          `<m:eqArr>` (`U+2061`) strut that WPS expands as full blank vertical lines.
         """
         script_containers = {"sub", "sup", "lim", "deg", "num", "den"}
         parent_map = {child: parent for parent in omml_root.iter() for child in parent}
@@ -1753,7 +1760,8 @@ class OMMLEngine:
                 tall_integral_narys.add(nary)
                 if cls._is_omml_arg_empty(e_el):
                     e_el.append(cls._make_invisible_operand_run())
-                e_el.append(cls._make_invisible_display_height_strut(rows=3))
+                if not strip_nary_height_strut:
+                    e_el.append(cls._make_invisible_display_height_strut(rows=3))
                 continue
 
             parent = parent_map.get(nary)
@@ -1776,7 +1784,8 @@ class OMMLEngine:
             for ch in list(e_el):
                 e_el.remove(ch)
             e_el.append(cls._make_invisible_operand_run())
-            e_el.append(cls._make_invisible_display_height_strut(rows=3))
+            if not strip_nary_height_strut:
+                e_el.append(cls._make_invisible_display_height_strut(rows=3))
 
             sub_children = list(sub_el) if (has_sub and sub_el is not None) else []
             sup_children = list(sup_el) if (has_sup and sup_el is not None) else []
@@ -1854,6 +1863,7 @@ class OMMLEngine:
         font_size_pt: float | None = 12.0,
         display_math_style: bool = False,
         axmath_display_style: Optional[bool] = None,
+        strip_nary_height_strut: bool = False,
     ) -> ET._Element:
         """Compile a LaTeX expression into an `<m:oMath>` or `<m:oMathPara>` element."""
         if axmath_display_style is not None:
@@ -1878,10 +1888,15 @@ class OMMLEngine:
         mml_root = ET.fromstring(mml_str.encode("utf-8"))
         self._postprocess_mathml(mml_root, upright_tokens, display_style=use_display_style)
 
-        omml_doc = self._xslt(mml_root)
-        omml_root = omml_doc.getroot()
+        if self._xslt is not None:
+            omml_doc = self._xslt(mml_root)
+            omml_root = omml_doc.getroot()
+        else:
+            from wordtex.mml2omml_fallback import mathml_to_omml_fallback
+
+            omml_root = mathml_to_omml_fallback(mml_root)
         if omml_root is None:
-            raise RuntimeError("MML2OMML.XSL 未生成有效的 OMML 节点")
+            raise RuntimeError("MathML → OMML 转换器未生成有效的 OMML 节点")
 
         # Post-fix: MML2OMML sometimes ignores mathvariant="normal" on <mi> of length > 1
         upright_words = {
@@ -1909,7 +1924,10 @@ class OMMLEngine:
         tall_sum_narys: Optional[Set[ET._Element]] = None
         grow_narys: Optional[Set[ET._Element]] = None
         if not display and effective_display_style:
-            scaled_nodes, tall_int_narys, tall_sum_narys = self._promote_inline_display_style(omml_root)
+            scaled_nodes, tall_int_narys, tall_sum_narys = self._promote_inline_display_style(
+                omml_root,
+                strip_nary_height_strut=strip_nary_height_strut,
+            )
             grow_narys = (tall_int_narys or set()) | (tall_sum_narys or set())
         elif tag_dfrac:
             scaled_nodes = set()
@@ -1973,6 +1991,7 @@ class OMMLEngine:
         display_math_style: bool = False,
         use_sdt_wrapper: bool = False,
         axmath_display_style: Optional[bool] = None,
+        strip_nary_height_strut: bool = False,
     ) -> str:
         """Build a complete Word `pkg:package` XML string ready for `Range.InsertXML()`.
 
@@ -1992,6 +2011,7 @@ class OMMLEngine:
             macros=macros,
             font_size_pt=font_size_pt,
             display_math_style=display_math_style,
+            strip_nary_height_strut=strip_nary_height_strut,
         )
         if display:
             inner_omath = (

@@ -627,6 +627,7 @@ def test_v030_bundled_fonts_dynamic_matrices_draft_guard_favorites_and_instant_a
 
     diag = check_word_uipi_and_health(math_font=cfg.math_font, hook_active=hk.is_active)
     assert diag["xsl_ok"] is (find_mml2omml_xsl() is not None) and len(diag["rows"]) == 4
+    assert diag["rows"][1][2] is True  # Always ready via Office XSLT OR built-in pure-Python engine
 
     # 6. Zero white-flash dark backing store & instant reopen (`< 25 ms`)
     import ctypes
@@ -869,3 +870,20 @@ def test_digit_tokens_bmat22_iden3_and_categorized_mynvim_macros():
     dlg.close()
     popup.hide()
     popup.shutdown()
+
+
+def test_wps_application_detection_helper():
+    from types import SimpleNamespace
+    from wordtex.word_bridge import is_wps_application
+
+    wps_app = SimpleNamespace(
+        Name="Microsoft Word",
+        Path=r"D:\Program Files\WPSOffice\WPS Office\12.1.0.29690\office6",
+    )
+    word_app = SimpleNamespace(
+        Name="Microsoft Word",
+        Path=r"C:\Program Files\Microsoft Office\root\Office16",
+    )
+    assert is_wps_application(wps_app) is True
+    assert is_wps_application(word_app) is False
+    assert is_wps_application(None) is False
