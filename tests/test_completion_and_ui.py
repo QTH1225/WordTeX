@@ -1003,3 +1003,65 @@ def test_p0_zero_macro_builtin_collision_and_direct_enter_template_expansion():
         assert submitted == [], f"{trig} unexpectedly submitted raw text directly!"
     popup.hide()
     popup.shutdown()
+
+
+def test_config_overwrite_protections_and_corrupt_backup(tmp_path):
+    import json
+    from wordtex.config import WordTeXConfig, WordTeXUsageStore
+
+    # 1. Upgrading v7 -> v8 preserves user hotkeys, typography, skins, custom macros, AND user-modified `\lll`
+    cfg_file = tmp_path / "config.json"
+    cfg_file.write_text(
+        json.dumps(
+            {
+                "config_version": 7,
+                "trigger_mode": "dollar",
+                "edit_hotkey": "Ctrl+;",
+                "math_font": "STIX Two Math",
+                "font_size_pt": 11.0,
+                "numbering_style": "bracket",
+                "theme": "dark",
+                "popup_skin": "oxford_navy",
+                "macro_expand_mode": "on_tab",
+                "custom_macros": {
+                    r"\lll": r"\ll",  # User customized `\lll` -> must NOT be removed!
+                    r"\myop": r"\operatorname{myop}",
+                },
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    loaded = WordTeXConfig.load(cfg_file)
+    assert loaded.config_version == 8
+    assert loaded.trigger_mode == "dollar"
+    assert loaded.edit_hotkey == "Ctrl+;"
+    assert loaded.math_font == "STIX Two Math"
+    assert loaded.font_size_pt == 11.0
+    assert loaded.numbering_style == "bracket"
+    assert loaded.theme == "dark"
+    assert loaded.popup_skin == "oxford_navy"
+    assert loaded.macro_expand_mode == "on_tab"
+    assert loaded.custom_macros[r"\lll"] == r"\ll"
+    assert loaded.custom_macros[r"\myop"] == r"\operatorname{myop}"
+    assert loaded.custom_macros[r"\lscr"] == r"\ell"
+
+    # 2. Corrupted config.json & usage.json are backed up to `.bak` before returning defaults,
+    #    and a subsequent save() leaves the original corrupted bytes intact inside `.bak`
+    corrupt_cfg = tmp_path / "corrupt_config.json"
+    corrupt_bytes = b'{"edit_hotkey": "Ctrl+;",'
+    corrupt_cfg.write_bytes(corrupt_bytes)
+    fallback_cfg = WordTeXConfig.load(corrupt_cfg)
+    bak_cfg = tmp_path / "corrupt_config.json.bak"
+    assert bak_cfg.exists() and bak_cfg.read_bytes() == corrupt_bytes
+    fallback_cfg.save(corrupt_cfg)
+    assert bak_cfg.read_bytes() == corrupt_bytes
+
+    corrupt_usage = tmp_path / "corrupt_usage.json"
+    corrupt_u_bytes = b"{broken json"
+    corrupt_usage.write_bytes(corrupt_u_bytes)
+    fallback_u = WordTeXUsageStore.load(corrupt_usage)
+    bak_usage = tmp_path / "corrupt_usage.json.bak"
+    assert bak_usage.exists() and bak_usage.read_bytes() == corrupt_u_bytes
+    fallback_u.save(corrupt_usage)
+    assert bak_usage.read_bytes() == corrupt_u_bytes

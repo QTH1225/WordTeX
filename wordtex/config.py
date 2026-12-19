@@ -714,6 +714,15 @@ class WordTeXConfig:
                     pass
             return cfg
         except Exception:
+            # Preserve a corrupted config.json before falling back to defaults so manual fixes remain possible
+            try:
+                raw_bytes = target.read_bytes()
+                if raw_bytes:
+                    bak_path = target.with_name(target.name + ".bak")
+                    if not bak_path.exists() or bak_path.read_bytes() != raw_bytes:
+                        shutil.copy2(target, bak_path)
+            except OSError:
+                pass
             return cls()
 
     def save(self, path: Path | None = None) -> None:
@@ -837,6 +846,15 @@ class WordTeXUsageStore:
                 last_unsaved_draft=draft,
             )
         except Exception:
+            # Preserve a corrupted config.json before falling back to defaults so manual fixes remain possible
+            try:
+                raw_bytes = target.read_bytes()
+                if raw_bytes:
+                    bak_path = target.with_name(target.name + ".bak")
+                    if not bak_path.exists() or bak_path.read_bytes() != raw_bytes:
+                        shutil.copy2(target, bak_path)
+            except OSError:
+                pass
             return cls()
 
     def save(self, path: Path | None = None) -> None:

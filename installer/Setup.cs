@@ -166,8 +166,50 @@ namespace WordTeXSetup
             return null;
         }
 
+        internal static bool HasActiveExternalDataLocation(string targetInstallDir)
+        {
+            if (string.IsNullOrWhiteSpace(targetInstallDir)) return false;
+            try
+            {
+                string ptrFile = Path.Combine(targetInstallDir, "data_location.json");
+                if (!File.Exists(ptrFile)) return false;
+                var ser = new JavaScriptSerializer();
+                var dict = ser.Deserialize<Dictionary<string, object>>(File.ReadAllText(ptrFile, Encoding.UTF8));
+                if (dict == null || !dict.ContainsKey("data_dir")) return false;
+                string rawTarget = Convert.ToString(dict["data_dir"]).Trim();
+                if (string.IsNullOrEmpty(rawTarget)) return false;
+                string resolved = Path.IsPathRooted(rawTarget)
+                    ? Path.GetFullPath(rawTarget)
+                    : Path.GetFullPath(Path.Combine(targetInstallDir, rawTarget));
+                return Directory.Exists(resolved);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        internal static bool HasExistingConfig(string targetInstallDir)
+        {
+            if (string.IsNullOrWhiteSpace(targetInstallDir)) return false;
+            try
+            {
+                if (File.Exists(Path.Combine(targetInstallDir, "config", "config.json")))
+                    return true;
+                return HasActiveExternalDataLocation(targetInstallDir);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         internal static string DetectLegacyConfigSource(string targetInstallDir)
         {
+            // Never pre-fill a legacy source (e.g. stale %APPDATA%) over an already configured installation
+            if (HasExistingConfig(targetInstallDir))
+                return "";
+
             string prevInstall = GetRecordedInstallDir();
             if (!string.IsNullOrEmpty(prevInstall))
             {
@@ -559,10 +601,10 @@ namespace WordTeXSetup
                 File.Copy(selfExe, uninstExe, true);
             }
 
-            // Remove stale external data_location.json on fresh installs / migrations,
-            // while preserving it during silent in-place upgrades (`--keep-data-location`).
+            // Preserve existing external data_location.json on in-place upgrades (both silent and manual GUI);
+            // only remove it when the user explicitly migrates config into `<InstallDir>\config`.
             string ptrFile = Path.Combine(fullInstall, "data_location.json");
-            if (!keepDataLocation && File.Exists(ptrFile))
+            if (!keepDataLocation && !string.IsNullOrWhiteSpace(migrateFromDir) && File.Exists(ptrFile))
             {
                 try { File.Delete(ptrFile); } catch { }
             }
@@ -583,7 +625,12 @@ namespace WordTeXSetup
                     {
                         string fn = Path.GetFileName(jf);
                         if (string.Equals(fn, "data_location.json", StringComparison.OrdinalIgnoreCase)) continue;
-                        File.Copy(jf, Path.Combine(configDir, fn), true);
+                        string dstCfgFile = Path.Combine(configDir, fn);
+                        if (File.Exists(dstCfgFile) && string.Equals(fn, "config.json", StringComparison.OrdinalIgnoreCase))
+                        {
+                            try { File.Copy(dstCfgFile, dstCfgFile + ".bak", true); } catch { }
+                        }
+                        File.Copy(jf, dstCfgFile, true);
                         migratedCount++;
                     }
                     if (migratedCount > 0)

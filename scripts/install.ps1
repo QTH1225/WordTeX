@@ -236,12 +236,29 @@ if (-not $sourceRoot.TrimEnd('\').Equals($targetDir.TrimEnd('\'), [StringCompari
     }
 }
 
-# Remove external pointer so config resides directly under <InstallDir>\config
-$ptrToRemove = Join-Path $targetDir 'data_location.json'
-if (Test-Path -LiteralPath $ptrToRemove) { Remove-Item -LiteralPath $ptrToRemove -Force }
+# Preserve existing external data_location.json unless user explicitly migrates config into <InstallDir>\config
+$ptrPath = Join-Path $targetDir 'data_location.json'
+$hasActiveExternalPtr = $false
+if (Test-Path -LiteralPath $ptrPath) {
+    try {
+        $ptrObj = Get-Content -LiteralPath $ptrPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($ptrObj.data_dir) {
+            $rawPtr = [string]$ptrObj.data_dir
+            $resolvedPtr = if ([IO.Path]::IsPathRooted($rawPtr)) { [IO.Path]::GetFullPath($rawPtr) } else { [IO.Path]::GetFullPath((Join-Path $targetDir $rawPtr)) }
+            if (Test-Path -LiteralPath $resolvedPtr -PathType Container) {
+                $hasActiveExternalPtr = $true
+            }
+        }
+    } catch { }
+}
+$hasExistingTargetCfg = (Test-Path -LiteralPath (Join-Path $configDir 'config.json')) -or $hasActiveExternalPtr
 
-# Migrate existing config if requested or upgrading from a previous install directory
-if (-not $MigrateConfigFrom -and (Test-Path -LiteralPath $RegAppKey)) {
+if ($MigrateConfigFrom -and (Test-Path -LiteralPath $ptrPath)) {
+    Remove-Item -LiteralPath $ptrPath -Force
+}
+
+# Only auto-migrate from a previous install directory when target has no existing config yet
+if (-not $MigrateConfigFrom -and -not $hasExistingTargetCfg -and (Test-Path -LiteralPath $RegAppKey)) {
     $oldInst = (Get-ItemProperty -LiteralPath $RegAppKey -ErrorAction SilentlyContinue).InstallDir
     if ($oldInst -and (-not $oldInst.TrimEnd('\').Equals($targetDir.TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase))) {
         $oldCfg = Join-Path $oldInst 'config'
@@ -257,7 +274,11 @@ if ($MigrateConfigFrom) {
     }
     if ((Test-Path -LiteralPath $migPath -PathType Container) -and (-not $migPath.TrimEnd('\').Equals($configDir.TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase))) {
         Get-ChildItem -LiteralPath $migPath -Filter '*.json' -File | Where-Object { $_.Name -ne 'data_location.json' } | ForEach-Object {
-            Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $configDir $_.Name) -Force
+            $dstCfgFile = Join-Path $configDir $_.Name
+            if ((Test-Path -LiteralPath $dstCfgFile) -and ($_.Name -ieq 'config.json')) {
+                Copy-Item -LiteralPath $dstCfgFile -Destination ($dstCfgFile + '.bak') -Force
+            }
+            Copy-Item -LiteralPath $_.FullName -Destination $dstCfgFile -Force
         }
         Write-Output "已从 $migPath 迁移配置数据至 $configDir"
     }
