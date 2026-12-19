@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from importlib import import_module
 import json
 import os
 import sys
@@ -75,7 +76,7 @@ def test_semver_and_asset_selection():
 
 
 def test_check_latest_release_handles_update_uptodate_and_404(monkeypatch):
-    import wordtex.updater as upd
+    upd = import_module("wordtex.updater")
 
     payload = {
         "tag_name": "v0.4.0",

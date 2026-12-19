@@ -98,7 +98,6 @@ from wordtex.updater import (
     GITHUB_REPO,
     GITHUB_REPO_URL,
     GITHUB_RELEASES_URL,
-    LICENSE_FULL_NAME,
     LICENSE_SPDX,
     ReleaseInfo,
     UpdateCheckResult,
@@ -113,7 +112,6 @@ from wordtex.updater import (
 from wordtex.ui.win11_dwm import (
     CODE_FONT_CSS,
     DARK_PALETTE,
-    LIGHT_PALETTE,
     SKIN_PRESETS,
     UI_FONT_CSS,
     ThemePalette,
