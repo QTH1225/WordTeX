@@ -5,14 +5,14 @@ from __future__ import annotations
 import winreg
 
 from PyQt5.QtCore import QPoint, QRectF, QTimer, Qt, pyqtSignal
-from PyQt5.QtGui import QColor, QFont, QGuiApplication, QPainter, QPen
+from PyQt5.QtGui import QColor, QFont, QGuiApplication, QKeyEvent, QPainter, QPen
 from PyQt5.QtWidgets import (
     QPushButton,
     QVBoxLayout,
     QWidget,
 )
 
-from wordtex.config import WordTeXConfig
+from wordtex.config import WordTeXConfig, format_hotkey_display
 from wordtex.ui.win11_dwm import (
     DARK_PALETTE,
     UI_FONT_CSS,
@@ -36,15 +36,19 @@ def _is_taskbar_dark() -> bool:
 
 
 class MinimalMenuRow(QPushButton):
-    """Pure minimalist text-only menu item with clean rounded hover highlight."""
+    """Pure minimalist text-only menu item with rounded hover/keyboard focus highlight
+    and optional right-aligned shortcut hint."""
 
-    def __init__(self, title: str, parent: QWidget | None = None) -> None:
+    def __init__(self, title: str, shortcut_hint: str = "", parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.row_title = title
+        self.shortcut_hint = shortcut_hint
         self._hovered = False
+        self._kb_active = False
         self._pal: ThemePalette = DARK_PALETTE
 
         self.setCursor(Qt.PointingHandCursor)
+        self.setFocusPolicy(Qt.NoFocus)
         self.setFixedHeight(35)
         self.setFlat(True)
 
@@ -55,6 +59,15 @@ class MinimalMenuRow(QPushButton):
     def set_title(self, title: str) -> None:
         self.row_title = title
         self.update()
+
+    def set_shortcut_hint(self, hint: str) -> None:
+        self.shortcut_hint = hint
+        self.update()
+
+    def set_kb_active(self, active: bool) -> None:
+        if self._kb_active != active:
+            self._kb_active = active
+            self.update()
 
     def enterEvent(self, event) -> None:
         self._hovered = True
@@ -72,15 +85,24 @@ class MinimalMenuRow(QPushButton):
         p.setRenderHint(QPainter.TextAntialiasing, True)
 
         r = QRectF(2, 1, self.width() - 4, self.height() - 2)
-        if self._hovered:
+        if self._hovered or self._kb_active:
             p.setPen(Qt.NoPen)
             p.setBrush(QColor(self._pal.bg_hover))
             p.drawRoundedRect(r, 6.0, 6.0)
 
+        right_pad = 12.0
+        if self.shortcut_hint:
+            p.setFont(make_ui_font(10, QFont.Normal))
+            p.setPen(QColor(self._pal.text_muted))
+            hint_w = p.fontMetrics().horizontalAdvance(self.shortcut_hint) + 2.0
+            hint_rect = QRectF(self.width() - right_pad - hint_w, 0, hint_w, self.height())
+            p.drawText(hint_rect, Qt.AlignVCenter | Qt.AlignRight, self.shortcut_hint)
+            right_pad += hint_w + 8.0
+
         p.setFont(make_ui_font(13, QFont.Normal))
         p.setPen(QColor(self._pal.text_primary))
 
-        text_rect = QRectF(15, 0, self.width() - 26, self.height())
+        text_rect = QRectF(15, 0, max(10.0, self.width() - 15.0 - right_pad), self.height())
         elided = p.fontMetrics().elidedText(self.row_title, Qt.ElideRight, int(text_rect.width()))
         p.drawText(text_rect, Qt.AlignVCenter | Qt.AlignLeft, elided)
         p.end()
@@ -105,6 +127,8 @@ class TrayFlyoutMenu(QWidget):
         self.config = config
         self._paused = False
         self._pal: ThemePalette = DARK_PALETTE
+        self._rows: list[MinimalMenuRow] = []
+        self._kb_index: int = -1
 
         self._build_ui()
         self.apply_config(config, paused=False)
@@ -119,7 +143,11 @@ class TrayFlyoutMenu(QWidget):
         self.row_settings.clicked.connect(self._trigger_and_close(self.settings_requested))
         root.addWidget(self.row_settings)
 
-        self.row_summon = MinimalMenuRow("新建 / 编辑公式", parent=self)
+        self.row_summon = MinimalMenuRow(
+            "新建 / 编辑公式",
+            shortcut_hint=format_hotkey_display(self.config.edit_hotkey, spaced=False),
+            parent=self,
+        )
         self.row_summon.clicked.connect(self._trigger_and_close(self.summon_requested))
         root.addWidget(self.row_summon)
 
@@ -142,6 +170,52 @@ class TrayFlyoutMenu(QWidget):
         self.row_quit = MinimalMenuRow("退出", parent=self)
         self.row_quit.clicked.connect(self._trigger_and_close(self.quit_requested))
         root.addWidget(self.row_quit)
+
+        self._rows = [
+            self.row_settings,
+            self.row_summon,
+            self.row_convert,
+            self.row_export,
+            self.row_unify,
+            self.row_pause,
+            self.row_quit,
+        ]
+
+    def _set_kb_index(self, idx: int) -> None:
+        self._kb_index = idx
+        for i, row in enumerate(self._rows):
+            row.set_kb_active(i == idx)
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        key = event.key()
+        count = len(self._rows)
+        if key == Qt.Key_Escape:
+            self.hide()
+            event.accept()
+            return
+        if count and key == Qt.Key_Down:
+            nxt = 0 if self._kb_index < 0 else (self._kb_index + 1) % count
+            self._set_kb_index(nxt)
+            event.accept()
+            return
+        if count and key == Qt.Key_Up:
+            nxt = count - 1 if self._kb_index < 0 else (self._kb_index - 1) % count
+            self._set_kb_index(nxt)
+            event.accept()
+            return
+        if count and key == Qt.Key_Home:
+            self._set_kb_index(0)
+            event.accept()
+            return
+        if count and key == Qt.Key_End:
+            self._set_kb_index(count - 1)
+            event.accept()
+            return
+        if key in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space) and 0 <= self._kb_index < count:
+            self._rows[self._kb_index].click()
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
     def paintEvent(self, _event) -> None:
         p = QPainter(self)
@@ -189,22 +263,16 @@ class TrayFlyoutMenu(QWidget):
             f"TrayFlyoutMenu {{ background-color: {pal.bg_card}; font-family: {UI_FONT_CSS}; }}"
         )
 
-        for row in (
-            self.row_settings,
-            self.row_summon,
-            self.row_convert,
-            self.row_export,
-            self.row_unify,
-            self.row_pause,
-            self.row_quit,
-        ):
+        for row in self._rows:
             row.set_palette(pal)
+        self.row_summon.set_shortcut_hint(format_hotkey_display(config.edit_hotkey, spaced=False))
 
         apply_win11_window_frame(self, dark=pal.dark, small_corners=False, border_hex=pal.border)
         self.update()
 
     def popup_at_cursor(self, global_pos: QPoint) -> None:
         self.apply_config(self.config, paused=self._paused)
+        self._set_kb_index(-1)
         self.adjustSize()
         w = self.width()
         h = self.sizeHint().height()

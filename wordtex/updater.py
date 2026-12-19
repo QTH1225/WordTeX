@@ -15,10 +15,11 @@ import re
 import subprocess
 import tempfile
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Collection, Dict, List, Optional, Tuple
 
 from wordtex import __version__
 from wordtex.config import WordTeXConfig
@@ -36,6 +37,28 @@ LICENSE_FULL_NAME = "GNU General Public License v3.0 or later"
 _DETACHED_PROCESS = 0x00000008
 _CREATE_NEW_PROCESS_GROUP = 0x00000200
 _CHUNK_SIZE = 65536
+_ALLOWED_DOWNLOAD_HOSTS = frozenset({
+    "github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+    "raw.githubusercontent.com",
+})
+
+
+def _is_trusted_https_url(
+    url: str,
+    allowed_hosts: Optional[Collection[str]] = _ALLOWED_DOWNLOAD_HOSTS,
+) -> bool:
+    raw = (url or "").strip()
+    if not raw:
+        return False
+    parsed = urllib.parse.urlparse(raw)
+    if parsed.scheme.lower() != "https" or not parsed.hostname:
+        return False
+    if allowed_hosts is None:
+        return True
+    host = parsed.hostname.lower()
+    return any(host == h.lower() for h in allowed_hosts)
 
 
 @dataclass(frozen=True)
@@ -274,6 +297,14 @@ def check_latest_release(
             error="服务器返回的版本数据格式无效。",
         )
 
+    if bool(data.get("draft")):
+        return UpdateCheckResult(
+            ok=False,
+            has_update=False,
+            current_version=current_version,
+            error="未检测到已正式发布的 Release 版本。",
+        )
+
     tag_name = str(data.get("tag_name") or "").strip()
     if not tag_name:
         return UpdateCheckResult(
@@ -292,13 +323,15 @@ def check_latest_release(
     inst_size = int(chosen_asset.get("size") or 0) if chosen_asset else 0
     pub_raw = str(data.get("published_at") or "").strip()
     pub_date = pub_raw[:10] if len(pub_raw) >= 10 else pub_raw
+    raw_html_url = str(data.get("html_url") or GITHUB_RELEASES_URL).strip()
+    safe_html_url = raw_html_url if _is_trusted_https_url(raw_html_url, allowed_hosts={"github.com"}) else GITHUB_RELEASES_URL
 
     rel = ReleaseInfo(
         version=remote_ver,
         tag_name=tag_name,
         name=str(data.get("name") or f"WordTeX {tag_name}").strip(),
         body=str(data.get("body") or "").strip(),
-        html_url=str(data.get("html_url") or GITHUB_RELEASES_URL).strip(),
+        html_url=safe_html_url,
         published_at=pub_date,
         installer_name=inst_name,
         installer_url=inst_url,
@@ -331,20 +364,36 @@ def download_update_installer(
     status_cb: Optional[Callable[[str], None]] = None,
     cancel_check: Optional[Callable[[], bool]] = None,
     timeout: float = 30.0,
+    allowed_hosts: Optional[Collection[str]] = _ALLOWED_DOWNLOAD_HOSTS,
 ) -> Tuple[bool, str, Optional[Path]]:
     """Stream-download `release.installer_url` to a temporary directory and verify SHA-256."""
-    if not release.installer_url or not release.installer_url.lower().startswith("https://"):
-        return False, "该版本未附带可用的 HTTPS 安装包，请前往 Releases 页面手动下载。", None
+    if not _is_trusted_https_url(release.installer_url, allowed_hosts=allowed_hosts):
+        return False, "该版本未附带受信任的 HTTPS 安装包地址，请前往 Releases 页面手动下载。", None
 
     safe_name = Path(release.installer_name or f"WordTeX-{release.version}-Setup.exe").name
     if not safe_name.lower().endswith(".exe"):
         return False, "下载资源不是有效的 Windows 安装程序 (.exe)。", None
 
-    target_dir = Path(dest_dir) if dest_dir is not None else (Path(tempfile.gettempdir()) / "WordTeX-update")
-    try:
-        target_dir.mkdir(parents=True, exist_ok=True)
-    except OSError as exc:
-        return False, f"无法创建临时下载目录：{exc}", None
+    created_temp_dir = False
+    if dest_dir is not None:
+        target_dir = Path(dest_dir)
+        try:
+            target_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            return False, f"无法创建临时下载目录：{exc}", None
+    else:
+        try:
+            target_dir = Path(tempfile.mkdtemp(prefix="WordTeX-update-"))
+            created_temp_dir = True
+        except OSError as exc:
+            return False, f"无法创建临时下载目录：{exc}", None
+
+    def _cleanup_empty_temp() -> None:
+        if created_temp_dir:
+            try:
+                target_dir.rmdir()
+            except OSError:
+                pass
 
     final_path = target_dir / safe_name
     part_path = target_dir / (safe_name + ".part")
@@ -363,6 +412,8 @@ def download_update_installer(
         if status_cb:
             status_cb(f"正在下载 {safe_name} ...")
         with urllib.request.urlopen(req, timeout=timeout) as resp, open(part_path, "wb") as out_f:
+            if not _is_trusted_https_url(resp.geturl(), allowed_hosts=allowed_hosts):
+                raise ValueError("下载重定向到了不受信任的地址")
             cl_header = resp.headers.get("Content-Length")
             if cl_header and cl_header.isdigit():
                 total = int(cl_header)
@@ -379,13 +430,16 @@ def download_update_installer(
                     progress_cb(downloaded, total)
     except InterruptedError:
         part_path.unlink(missing_ok=True)
+        _cleanup_empty_temp()
         return False, "已取消下载更新。", None
     except Exception as exc:
         part_path.unlink(missing_ok=True)
+        _cleanup_empty_temp()
         return False, f"下载安装包失败：{exc}", None
 
     if downloaded < 1024:
         part_path.unlink(missing_ok=True)
+        _cleanup_empty_temp()
         return False, "下载的安装包文件不完整，请重试。", None
 
     try:
@@ -393,33 +447,51 @@ def download_update_installer(
             magic = check_f.read(2)
         if magic != b"MZ":
             part_path.unlink(missing_ok=True)
+            _cleanup_empty_temp()
             return False, "下载内容不是有效的 Windows 可执行安装程序。", None
     except OSError as exc:
         part_path.unlink(missing_ok=True)
+        _cleanup_empty_temp()
         return False, f"校验安装文件失败：{exc}", None
 
     actual_sha = hasher.hexdigest().lower()
-    if release.sha256_url and release.sha256_url.lower().startswith("https://"):
+    sha_verified = False
+    if release.sha256_url:
+        if not _is_trusted_https_url(release.sha256_url, allowed_hosts=allowed_hosts):
+            part_path.unlink(missing_ok=True)
+            _cleanup_empty_temp()
+            return False, "校验文件 SHA256SUMS.txt 地址不受信任，已中止升级。", None
         if status_cb:
             status_cb("正在校验安装包 SHA-256 完整性...")
         try:
             sums_bytes = _http_get_bytes(release.sha256_url, timeout=10.0)
             expected_sha = parse_sha256_sums(sums_bytes.decode("utf-8", errors="ignore"), safe_name)
-            if expected_sha and actual_sha != expected_sha:
-                part_path.unlink(missing_ok=True)
-                return False, "安装包 SHA-256 校验未通过，已自动丢弃以保障安全。", None
-        except Exception:
-            # Non-fatal if only SHA256SUMS.txt failed transiently while PE file is intact
-            pass
+        except Exception as exc:
+            part_path.unlink(missing_ok=True)
+            _cleanup_empty_temp()
+            return False, f"无法获取 SHA-256 校验文件，已中止升级以保障安全：{exc}", None
+        if not expected_sha:
+            part_path.unlink(missing_ok=True)
+            _cleanup_empty_temp()
+            return False, "校验文件 SHA256SUMS.txt 中未找到该安装包记录，已中止升级。", None
+        if actual_sha != expected_sha:
+            part_path.unlink(missing_ok=True)
+            _cleanup_empty_temp()
+            return False, "安装包 SHA-256 校验未通过，已自动丢弃以保障安全。", None
+        sha_verified = True
 
     try:
         if final_path.exists():
             final_path.unlink()
         part_path.replace(final_path)
     except OSError as exc:
+        part_path.unlink(missing_ok=True)
+        _cleanup_empty_temp()
         return False, f"保存安装包失败：{exc}", None
 
-    return True, f"已下载并验证 {safe_name}", final_path
+    if sha_verified:
+        return True, f"已下载并通过 SHA-256 校验：{safe_name}", final_path
+    return True, f"已下载 {safe_name}（该版本未附带 SHA-256 校验文件）", final_path
 
 
 def launch_silent_upgrade(

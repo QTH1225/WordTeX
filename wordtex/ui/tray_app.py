@@ -122,7 +122,7 @@ class WordTeXTrayApp:
         if ok:
             self.tray.showMessage(
                 "WordTeX 已就绪",
-                f"在 Word 正文中{trig_desc}即可输入 LaTeX 公式（字体：{self.config.math_font}）。",
+                f"在 Word / WPS 正文中{trig_desc}即可输入 LaTeX 公式（字体：{self.config.math_font}）。",
                 QSystemTrayIcon.Information,
                 2200,
             )
@@ -146,9 +146,10 @@ class WordTeXTrayApp:
                 hook_active=self.hook.is_active,
             )
             if diag.get("uipi_mismatch"):
+                host_label = str(diag.get("host_name") or "Word / WPS")
                 self.tray.showMessage(
                     "WordTeX 权限隔离提示 (UIPI)",
-                    "检测到 Microsoft Word 以管理员身份运行，Windows 安全隔离会拦截普通权限进程的快捷键；建议以相同权限启动 WordTeX。",
+                    f"检测到 {host_label} 以管理员身份运行，Windows 安全隔离会拦截普通权限进程的快捷键；建议以相同权限启动 WordTeX。",
                     QSystemTrayIcon.Warning,
                     4500,
                 )

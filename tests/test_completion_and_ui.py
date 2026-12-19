@@ -836,7 +836,7 @@ def test_digit_tokens_bmat22_iden3_and_categorized_mynvim_macros():
     assert p_auto.editor.text() == r"\theta + \nabla"
 
     # Verify new blog macros render cleanly in live preview
-    for b_tex in (r"\:i \ox \:j = \:k", r"\ddt f = \nabl \cdot \EE", r"\lll \para \:z, \; \@m + \@r + \opl"):
+    for b_tex in (r"\:i \ox \:j = \:k", r"\ddt f = \nabl \cdot \EE", r"\lscr \para \:z, \; \@m + \@r + \opl"):
         b_img, b_err = render_latex_preview_image(b_tex, macros=DEFAULT_MACROS, dpr=1.5)
         assert b_err is None and b_img is not None and b_img.width() > 16, f"Failed {b_tex}: {b_err}"
     p_auto.hide()
@@ -887,3 +887,119 @@ def test_wps_application_detection_helper():
     assert is_wps_application(wps_app) is True
     assert is_wps_application(word_app) is False
     assert is_wps_application(None) is False
+
+
+def test_p2_sparse_matrix_atomic_config_mathvariant_and_flyout_keys(tmp_path):
+    import json
+    import lxml.etree as ET
+    from PyQt5.QtGui import QColor
+    from wordtex.config import WordTeXConfig, WordTeXUsageStore, import_macros_bundle_from_path
+    from wordtex.preview_renderer import _MathMLTypesetter, _apply_mathvariant
+    from wordtex.ui.snippet_editor import format_tabular_clipboard_as_bmatrix
+    from wordtex.ui.tray_flyout import TrayFlyoutMenu
+
+    # 1. Sparse TSV matrices preserve both interior and trailing empty cells
+    assert format_tabular_clipboard_as_bmatrix("1\t\t3\n4\t5\t") == r"\begin{bmatrix} 1 &  & 3 \\ 4 & 5 &  \end{bmatrix}"
+
+    # 2. Atomic config/usage save, invalid macro_expand_mode fallback, & v7->v8 `\lll`->`\lscr` migration
+    cfg_file = tmp_path / "config.json"
+    cfg_file.write_text(
+        json.dumps(
+            {
+                "config_version": 7,
+                "macro_expand_mode": "invalid_val",
+                "custom_macros": {r"\lll": r"\ell", r"\myk": r"\kappa"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    loaded = WordTeXConfig.load(cfg_file)
+    assert loaded.macro_expand_mode == "auto"
+    assert loaded.config_version == 8
+    assert r"\lll" not in loaded.custom_macros
+    assert loaded.custom_macros[r"\lscr"] == r"\ell"
+    assert loaded.custom_macros[r"\myk"] == r"\kappa"
+    loaded.save(cfg_file)
+    usage_file = tmp_path / "usage.json"
+    WordTeXUsageStore(formula_history=[r"\alpha"]).save(usage_file)
+    assert not list(tmp_path.glob("*.tmp"))
+
+    # 3. Macro bundle import preserves macro_categories
+    bundle = tmp_path / "macros.json"
+    bundle.write_text(
+        json.dumps(
+            {
+                "custom_macros": {r"\myv": r"\mathbf{v}"},
+                "macro_categories": {r"\myv": "数集与字体"},
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    m_map, c_map, cnt = import_macros_bundle_from_path(bundle)
+    assert cnt == 1 and m_map[r"\myv"] == r"\mathbf{v}" and c_map[r"\myv"] == "数集与字体"
+
+    # 4. Preview mathvariant maps double-struck/script/fraktur/sans-serif/monospace & <semantics> strips <annotation>
+    assert _apply_mathvariant("RN", "double-struck")[0] == "ℝℕ"
+    assert _apply_mathvariant("LH", "script")[0] == "ℒℋ"
+    assert _apply_mathvariant("g", "fraktur")[0] == "𝔤"
+    assert _apply_mathvariant("AB", "monospace")[0] == "𝙰𝙱"
+    assert _apply_mathvariant("xy", "sans-serif")[0] == "𝗑𝗒"
+
+    sem_xml = ET.fromstring(
+        '<math xmlns="http://www.w3.org/1998/Math/MathML">'
+        '<semantics><mi>x</mi><annotation encoding="TeX">SHOULD_NOT_SHOW</annotation></semantics>'
+        "</math>"
+    )
+    ts = _MathMLTypesetter(base_px=18.0, color=QColor("#111111"))
+    x_only = ET.fromstring('<math xmlns="http://www.w3.org/1998/Math/MathML"><mi>x</mi></math>')
+    assert abs(ts.layout(sem_xml).width - ts.layout(x_only).width) < 1.0
+
+    # 5. TrayFlyoutMenu displays edit hotkey hint and supports arrow-key navigation
+    flyout = TrayFlyoutMenu(WordTeXConfig(edit_hotkey="Ctrl+Shift+L"))
+    assert flyout.row_summon.shortcut_hint == "Ctrl+Shift+L"
+    _send_key(flyout, Qt.Key_Down)
+    assert flyout._kb_index == 0
+    _send_key(flyout, Qt.Key_End)
+    assert flyout._kb_index == len(flyout._rows) - 1
+    _send_key(flyout, Qt.Key_Up)
+    assert flyout._kb_index == len(flyout._rows) - 2
+    _send_key(flyout, Qt.Key_Home)
+    assert flyout._kb_index == 0
+    flyout.close()
+
+
+def test_p0_zero_macro_builtin_collision_and_direct_enter_template_expansion():
+    from wordtex.config import DEFAULT_MACROS
+    from wordtex.latex_catalog import BUILTIN_ITEMS
+
+    # 1. Default macros must NEVER shadow any built-in LaTeX/amssymb trigger (e.g. `\lll` ⋘)
+    builtin_triggers = {it.trigger for it in BUILTIN_ITEMS}
+    collisions = [k for k in DEFAULT_MACROS if k in builtin_triggers]
+    assert collisions == [], f"Macro/builtin collisions found: {collisions}"
+    assert r"\lscr" in DEFAULT_MACROS and DEFAULT_MACROS[r"\lscr"] == r"\ell"
+
+    # 2. Snippet/template triggers with `$1` holes MUST expand into editor on Enter instead of crashing/leaking
+    popup = WordTeXPopup(WordTeXConfig(theme="light", popup_skin="mono_light"))
+    submitted = []
+    popup.formula_submitted.connect(lambda tex, mode, _ctx: submitted.append((tex, mode)))
+    for trig, must_contain in (
+        (r"\dint", r"\int_{"),
+        (r"\pder", r"\frac{\partial "),
+        (r"\bra", r"\langle "),
+        (r"\ket", r"\rangle"),
+        (r"\xrightarrow", r"\xrightarrow{"),
+        (r"\bf", r"\mathbf{"),
+        (r"\rm", r"\mathrm{"),
+        (r"\pu", r"\unit{"),
+        (r"\iso", r"{}^{"),
+    ):
+        submitted.clear()
+        popup.summon(200, 180, initial_text="\\", opened_via_backslash=True)
+        _type_chars(popup.editor, trig.lstrip("\\"))
+        _send_key(popup.editor, Qt.Key_Return, "\r", Qt.NoModifier)
+        _app.processEvents()
+        assert must_contain in popup.editor.text(), f"{trig} did not expand on Enter: {popup.editor.text()!r}"
+        assert submitted == [], f"{trig} unexpectedly submitted raw text directly!"
+    popup.hide()
+    popup.shutdown()

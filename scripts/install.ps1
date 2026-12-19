@@ -44,7 +44,7 @@ function Find-PythonRuntime {
     }
 
     foreach ($drv in @('C:\', 'D:\', 'E:\')) {
-        foreach ($rel in @('001Softwares\A02IDEs\Anaconda', 'Anaconda3', 'Miniconda3', 'ProgramData\anaconda3', 'ProgramData\miniconda3')) {
+        foreach ($rel in @('Anaconda3', 'Miniconda3', 'ProgramData\anaconda3', 'ProgramData\miniconda3')) {
             $p = Join-Path $drv "$rel\python.exe"
             if (Test-Path -LiteralPath $p) { $candidates.Add($p) }
         }
@@ -219,13 +219,19 @@ if (-not $sourceRoot.TrimEnd('\').Equals($targetDir.TrimEnd('\'), [StringCompari
             Copy-Item -LiteralPath $src -Destination (Join-Path $targetDir $file) -Force
         }
     }
-    foreach ($folder in @('wordtex', 'docs')) {
-        $srcFolder = Join-Path $sourceRoot $folder
-        if (Test-Path -LiteralPath $srcFolder) {
-            $dstFolder = Join-Path $targetDir $folder
-            if (Test-Path -LiteralPath $dstFolder) { Remove-Item -LiteralPath $dstFolder -Recurse -Force }
-            Copy-Item -LiteralPath $srcFolder -Destination $dstFolder -Recurse -Force
-            Get-ChildItem -LiteralPath $dstFolder -Directory -Recurse -Filter '__pycache__' -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force
+    $wordtexDst = Join-Path $targetDir 'wordtex'
+    $wordtexSrc = Join-Path $sourceRoot 'wordtex'
+    if (Test-Path -LiteralPath $wordtexSrc) {
+        if (Test-Path -LiteralPath $wordtexDst) { Remove-Item -LiteralPath $wordtexDst -Recurse -Force }
+        Copy-Item -LiteralPath $wordtexSrc -Destination $wordtexDst -Recurse -Force
+        Get-ChildItem -LiteralPath $wordtexDst -Directory -Recurse -Filter '__pycache__' -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force
+    }
+    $assetsDst = Join-Path $targetDir 'docs\assets'
+    New-Item -ItemType Directory -Path $assetsDst -Force | Out-Null
+    foreach ($assetName in @('wordtex-logo.ico', 'sponsor-qr.jpg')) {
+        $assetSrc = Join-Path $sourceRoot ("docs\assets\" + $assetName)
+        if (Test-Path -LiteralPath $assetSrc) {
+            Copy-Item -LiteralPath $assetSrc -Destination (Join-Path $assetsDst $assetName) -Force
         }
     }
 }
@@ -265,6 +271,7 @@ $icoPath = Join-Path $sourceRoot 'docs\assets\wordtex-logo.ico'
 $launcherSrc = Join-Path $sourceRoot 'installer\Launcher.cs'
 $setupSrc = Join-Path $sourceRoot 'installer\Setup.cs'
 $manifestSrc = Join-Path $sourceRoot 'installer\setup.manifest'
+$launcherManifestSrc = Join-Path $sourceRoot 'installer\launcher.manifest'
 
 $launcherExe = Join-Path $targetDir 'WordTeX.exe'
 $uninstExe = Join-Path $targetDir 'Uninstall.exe'
@@ -272,11 +279,12 @@ $uninstExe = Join-Path $targetDir 'Uninstall.exe'
 if ((Test-Path -LiteralPath $csc) -and (Test-Path -LiteralPath $launcherSrc)) {
     $cscArgs = @('/nologo', '/codepage:65001', '/optimize+', '/target:winexe', '/reference:System.Windows.Forms.dll', '/reference:System.Web.Extensions.dll')
     if (Test-Path -LiteralPath $icoPath) { $cscArgs += "/win32icon:$icoPath" }
-    if (Test-Path -LiteralPath $manifestSrc) { $cscArgs += "/win32manifest:$manifestSrc" }
+    if (Test-Path -LiteralPath $launcherManifestSrc) { $cscArgs += "/win32manifest:$launcherManifestSrc" }
+    elseif (Test-Path -LiteralPath $manifestSrc) { $cscArgs += "/win32manifest:$manifestSrc" }
     & $csc @cscArgs "/out:$launcherExe" $launcherSrc | Out-Null
 }
 if ((Test-Path -LiteralPath $csc) -and (Test-Path -LiteralPath $setupSrc)) {
-    $uArgs = @('/nologo', '/codepage:65001', '/optimize+', '/target:winexe', '/reference:System.Windows.Forms.dll', '/reference:System.Drawing.dll', '/reference:System.Web.Extensions.dll')
+    $uArgs = @('/nologo', '/codepage:65001', '/optimize+', '/target:winexe', '/reference:System.Windows.Forms.dll', '/reference:System.Drawing.dll', '/reference:System.Web.Extensions.dll', '/reference:System.IO.Compression.dll', '/reference:System.IO.Compression.FileSystem.dll')
     if (Test-Path -LiteralPath $icoPath) { $uArgs += "/win32icon:$icoPath" }
     if (Test-Path -LiteralPath $manifestSrc) { $uArgs += "/win32manifest:$manifestSrc" }
     & $csc @uArgs "/out:$uninstExe" $setupSrc | Out-Null
@@ -293,8 +301,16 @@ Install-BundledMathFonts -AppRoot $targetDir
 if (-not $rt.IsEmbedded) {
     & $rt.Python -c "import PyQt5, win32com.client, lxml, latex2mathml" 2>$null
     if ($LASTEXITCODE -ne 0) {
+        $reqFile = Join-Path $targetDir 'requirements.txt'
         Write-Output "正在安装轻量 Python 依赖..."
-        & $rt.Python -m pip install -r (Join-Path $targetDir 'requirements.txt') -i https://pypi.tuna.tsinghua.edu.cn/simple
+        & $rt.Python -m pip install --disable-pip-version-check --timeout 15 --retries 1 -r $reqFile -i https://pypi.tuna.tsinghua.edu.cn/simple
+        if ($LASTEXITCODE -ne 0) {
+            Write-Output "镜像源安装未成功，正在回退至官方 PyPI..."
+            & $rt.Python -m pip install --disable-pip-version-check --timeout 30 --retries 2 -r $reqFile -i https://pypi.org/simple
+            if ($LASTEXITCODE -ne 0) {
+                throw 'Python 依赖安装失败，请检查网络连接后重试或手动执行 pip install -r requirements.txt。'
+            }
+        }
     }
 }
 

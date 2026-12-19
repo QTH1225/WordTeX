@@ -80,6 +80,7 @@ from wordtex.config import (
     detect_installed_math_fonts,
     ensure_bundled_fonts_loaded_in_qt,
     format_hotkey_display,
+    import_macros_bundle_from_path,
     infer_macro_category,
     install_bundled_math_font,
     is_autostart_enabled,
@@ -738,6 +739,7 @@ class SettingsDialog(QDialog):
         self._update_state: str = "idle"  # idle | checking | up_to_date | available | downloading | ready
         self._latest_release: Optional[ReleaseInfo] = None
         self._downloaded_installer: Optional[Path] = None
+        self._last_download_verified: bool = False
         self._cancel_download_flag: bool = False
 
         self._sync_native_backing_palette(self._pal)
@@ -2049,6 +2051,7 @@ class SettingsDialog(QDialog):
 
         installer_path = Path(str(path_obj))
         self._downloaded_installer = installer_path
+        self._last_download_verified = ("未附带" not in msg) and ("校验" in msg or "验证" in msg)
         self._update_state = "ready"
         self.update_progress.setValue(100)
         self._set_update_button_mode("立即安装升级", primary=True, enabled=True)
@@ -2059,15 +2062,20 @@ class SettingsDialog(QDialog):
     def _confirm_and_launch_upgrade(self, installer_path: Path) -> None:
         target_dir, is_src = resolve_upgrade_target_dir()
         rel_ver = f"v{self._latest_release.version}" if self._latest_release else "最新版本"
+        verify_note = (
+            "已下载并通过 SHA-256 完整性校验。"
+            if getattr(self, "_last_download_verified", False)
+            else "已下载（注意：该版本未附带 SHA-256 校验文件，请确认来源可信）。"
+        )
         if is_src:
             prompt_msg = (
-                f"安装包（{rel_ver}）已下载并校验完成。\n\n"
+                f"安装包（{rel_ver}）{verify_note}\n\n"
                 f"检测到当前运行于源码仓库目录，为避免覆盖开发代码，升级将安装至：\n{target_dir}\n\n"
                 "是否立即安装并重启 WordTeX？"
             )
         else:
             prompt_msg = (
-                f"WordTeX {rel_ver} 已下载并校验完成。\n\n"
+                f"WordTeX {rel_ver} {verify_note}\n\n"
                 f"目标目录：{target_dir}\n"
                 "升级过程将保留全部个人配置、皮肤、自定义宏与迁移目录。\n\n"
                 "是否立即退出当前版本并完成原地升级？"
@@ -2799,23 +2807,12 @@ class SettingsDialog(QDialog):
         if not path_str:
             return
         try:
-            raw = json.loads(Path(path_str).read_text(encoding="utf-8"))
-            data = raw.get("custom_macros", raw) if isinstance(raw, dict) else None
-            raw_cats = raw.get("macro_categories", {}) if isinstance(raw, dict) else {}
-            if not isinstance(data, dict):
-                raise ValueError("JSON 顶层结构应为字典映射")
             current, cur_cats, _err = self._collect_table_macros_with_categories()
-            merged = dict(current or {})
-            merged_cats = dict(cur_cats or {})
-            added = 0
-            for k, v in data.items():
-                ks = str(k).strip()
-                vs = str(v).strip()
-                if ks.startswith("\\") and vs:
-                    merged[ks] = vs
-                    c_val = str(raw_cats.get(ks, "")).strip() if isinstance(raw_cats, dict) else ""
-                    merged_cats[ks] = c_val if c_val in MACRO_CATEGORIES else infer_macro_category(ks, vs)
-                    added += 1
+            merged, merged_cats, added = import_macros_bundle_from_path(
+                Path(path_str),
+                base_macros=current or {},
+                base_categories=cur_cats or {},
+            )
             self.macro_search.clear()
             self._loading_ui = True
             self._populate_macros_table(merged, merged_cats)

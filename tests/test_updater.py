@@ -204,3 +204,118 @@ def test_settings_about_page_and_in_app_upgrade_flow(tmp_path, monkeypatch):
     assert viewer.windowTitle() == "GPL-3.0"
     viewer.close()
     dlg.close()
+
+
+def test_download_update_installer_sha256_fail_closed_and_host_check(tmp_path, monkeypatch):
+    import hashlib
+    import io
+    from wordtex.updater import download_update_installer
+
+    upd = import_module("wordtex.updater")
+    payload_bytes = b"MZ" + b"X" * 2048
+    good_sha = hashlib.sha256(payload_bytes).hexdigest()
+
+    class _FakeResp(io.BytesIO):
+        def __init__(self, data: bytes, final_url: str) -> None:
+            super().__init__(data)
+            self._url = final_url
+            self.headers = {"Content-Length": str(len(data))}
+
+        def geturl(self) -> str:
+            return self._url
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            self.close()
+
+    def _make_rel(url: str, sha_url: str = "") -> ReleaseInfo:
+        return ReleaseInfo(
+            version="0.4.0",
+            tag_name="v0.4.0",
+            name="WordTeX v0.4.0",
+            body="",
+            html_url="https://github.com/QTH1225/WordTeX/releases/tag/v0.4.0",
+            published_at="2026-12-20",
+            installer_name="WordTeX-0.4.0-Setup.exe",
+            installer_url=url,
+            installer_size=len(payload_bytes),
+            sha256_url=sha_url,
+        )
+
+    gh_exe = "https://github.com/QTH1225/WordTeX/releases/download/v0.4.0/WordTeX-0.4.0-Setup.exe"
+    gh_sha = "https://github.com/QTH1225/WordTeX/releases/download/v0.4.0/SHA256SUMS.txt"
+
+    # 1. Untrusted host rejected
+    ok_host, msg_host, p_host = download_update_installer(
+        _make_rel("https://evil.example.com/setup.exe"), dest_dir=tmp_path / "h"
+    )
+    assert not ok_host and p_host is None and "受信任" in msg_host
+
+    monkeypatch.setattr(
+        upd.urllib.request,
+        "urlopen",
+        lambda *_a, **_kw: _FakeResp(payload_bytes, gh_exe),
+    )
+
+    # 2. Missing SHA256SUMS.txt URL succeeds but MUST NOT falsely claim verified
+    ok_nosha, msg_nosha, p_nosha = download_update_installer(
+        _make_rel(gh_exe, ""), dest_dir=tmp_path / "nosha"
+    )
+    assert ok_nosha and p_nosha is not None and p_nosha.exists()
+    assert "未附带 SHA-256 校验文件" in msg_nosha
+
+    # 3. SHA256SUMS.txt fetch failure fails closed
+    def _fail_sums(*_a, **_kw):
+        raise OSError("network timeout")
+
+    monkeypatch.setattr(upd, "_http_get_bytes", _fail_sums)
+    ok_fail, msg_fail, p_fail = download_update_installer(
+        _make_rel(gh_exe, gh_sha), dest_dir=tmp_path / "fail"
+    )
+    assert not ok_fail and p_fail is None and "无法获取 SHA-256" in msg_fail
+
+    # 4. SHA256SUMS.txt missing target filename fails closed
+    monkeypatch.setattr(upd, "_http_get_bytes", lambda *_a, **_kw: (good_sha + "  other.exe\n").encode("utf-8"))
+    ok_miss, msg_miss, p_miss = download_update_installer(
+        _make_rel(gh_exe, gh_sha), dest_dir=tmp_path / "miss"
+    )
+    assert not ok_miss and p_miss is None and "未找到该安装包记录" in msg_miss
+
+    # 5. Hash mismatch fails closed
+    monkeypatch.setattr(upd, "_http_get_bytes", lambda *_a, **_kw: ("0" * 64 + "  WordTeX-0.4.0-Setup.exe\n").encode("utf-8"))
+    ok_bad, msg_bad, p_bad = download_update_installer(
+        _make_rel(gh_exe, gh_sha), dest_dir=tmp_path / "bad"
+    )
+    assert not ok_bad and p_bad is None and "校验未通过" in msg_bad
+
+    # 6. Matching SHA-256 succeeds and explicitly confirms verification
+    monkeypatch.setattr(upd, "_http_get_bytes", lambda *_a, **_kw: (good_sha + "  WordTeX-0.4.0-Setup.exe\n").encode("utf-8"))
+    ok_ok, msg_ok, p_ok = download_update_installer(
+        _make_rel(gh_exe, gh_sha), dest_dir=tmp_path / "ok"
+    )
+    assert ok_ok and p_ok is not None and p_ok.exists()
+    assert "通过 SHA-256 校验" in msg_ok
+
+    # 7. Draft release rejected and untrusted html_url sanitized
+    monkeypatch.setattr(
+        upd,
+        "_http_get_bytes",
+        lambda *_a, **_kw: json.dumps({"tag_name": "v0.9.0", "draft": True}).encode("utf-8"),
+    )
+    res_draft = check_latest_release(current_version="0.3.0")
+    assert not res_draft.ok
+
+    monkeypatch.setattr(
+        upd,
+        "_http_get_bytes",
+        lambda *_a, **_kw: json.dumps({
+            "tag_name": "v0.5.0",
+            "html_url": "javascript:alert(1)",
+            "assets": [],
+        }).encode("utf-8"),
+    )
+    res_san = check_latest_release(current_version="0.3.0")
+    assert res_san.ok and res_san.release is not None
+    assert res_san.release.html_url.startswith("https://github.com/")

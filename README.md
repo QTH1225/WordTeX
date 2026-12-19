@@ -27,7 +27,7 @@
   <a href="#star-history">Star History</a>
 </p>
 
-在桌面版 Microsoft Word 正文中直接按 `\`，即可在光标旁唤出极简公式框，通过 540+ 命令补全、`Tab` 空位跳格与实时预览编写 LaTeX，回车直接写入绑定 OpenType 数学字体的 Word 原生公式（OMML）。
+在桌面版 Microsoft Word 或 WPS 文字正文中直接按 `\`，即可在光标旁唤出极简公式框，通过 560+ 命令补全、`Tab` 空位跳格与实时预览编写 LaTeX，回车直接写入绑定 OpenType 数学字体的原生公式（OMML）；无 Microsoft Office 环境时自动启用内置纯 Python MathML→OMML 引擎。
 
 - **原生 TeX 出版级排版**：行内（`Enter`）默认采用紧凑 `\textstyle`，行间/编号公式（`Ctrl + Enter` / `Ctrl + Shift + Enter`）采用展式 `\displaystyle`；内置开源 `Latin Modern Math` 字体，可切换 `STIX Two Math` 等。
 - **高效键盘流与学科语法糖**：竖向输入法式光标跟随、自动切换输入法英文模式；内置 104 个分类速写宏（支持无前缀冲突宏**即打即展开**、矩阵内免 `Tab` 展开，与实时符号预览）、`\bmat34` / `\iden3` 动态矩阵、`\SI` 单位与 `\ce` 化学式。
@@ -97,7 +97,7 @@
 | **`WordTeX-0.3.0-windows.zip`** | 便携压缩包 | 解压后运行 `WordTeX.Setup.exe` 或 `Install.cmd` |
 | **`WordTeX-Fonts-LatinModernMath.zip`** | **独立数学字体包**（约 `476 KB`，免装主程序） | 解压后双击 **`Install-Font.cmd`** 即可免管理员一键安装（供协作者或仅需字体的电脑使用）；也可直接下载单个字体文件 [`latinmodern-math.otf`](wordtex/assets/fonts/latinmodern-math.otf) 右键安装（[GFL 许可](wordtex/assets/fonts/FONT-LICENSE.txt)） |
 
-- **环境要求**：Windows 10 / 11 x64（仅写 `HKCU` 用户目录，免管理员） · 桌面版 Microsoft Word 2016–365 · Python 3.10+（仅需 `PyQt5`、`pywin32`、`lxml`、`latex2mathml` 四个轻量包；亦可打包内置运行时的离线独立版）。
+- **环境要求**：Windows 10 / 11 x64（仅写 `HKCU` 用户目录，免管理员） · 桌面版 Microsoft Word 2016–365 或 WPS 文字（无 Office 时自动切换内置纯 Python MathML→OMML 引擎） · Python 3.10+（仅需 `PyQt5`、`pywin32`、`lxml`、`latex2mathml` 四个轻量包；亦可打包内置运行时的离线独立版）。
 - **配置与迁移**：配置默认存放在 **`<安装路径>\config\`**；可在安装向导换路径时自动迁移，也可在 **设置中心 → 快捷键与诊断** 一键迁至 OneDrive 等目录或随时迁回。
 - **停用与卸载**：右键托盘 `∑` 图标可随时**暂停监听**；通过 **Windows 设置 → 应用** 或运行 `<安装路径>\Uninstall.exe` 卸载，支持卸载前备份配置或彻底清除 `config` 目录。
 
@@ -147,6 +147,7 @@ WordTeX/
 │  ├─ config.py             便携配置读写、目录迁移、104 个分类速写宏与词频历史
 │  ├─ keyboard_hook.py      64 位 Win32 低级键盘钩子（限定 _WwG 画布）
 │  ├─ latex_catalog.py      540+ LaTeX 补全库、动态矩阵速写与词频排序
+│  ├─ mml2omml_fallback.py  零依赖纯 Python MathML → OMML 转换引擎（WPS / 无 Office 通用）
 │  ├─ omml_engine.py        LaTeX -> MathML -> Word OMML 编译器与字体注入
 │  ├─ preview_renderer.py   纯原生 QPainter OpenType 数学盒模型预览引擎
 │  ├─ updater.py            GitHub Releases 检查、SHA-256 校验与原地升级

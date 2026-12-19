@@ -122,7 +122,7 @@ namespace WordTeXLauncher
 
             foreach (string drive in new[] { "C:\\", "D:\\", "E:\\" })
             {
-                foreach (string rel in new[] { "Anaconda3", "Miniconda3", "001Softwares\\A02IDEs\\Anaconda", "ProgramData\\anaconda3", "ProgramData\\miniconda3" })
+                foreach (string rel in new[] { "Anaconda3", "Miniconda3", "ProgramData\\anaconda3", "ProgramData\\miniconda3" })
                 {
                     string p = Path.Combine(drive, rel, "pythonw.exe");
                     if (File.Exists(p)) candidates.Add(p);
