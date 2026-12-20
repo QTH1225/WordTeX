@@ -80,6 +80,7 @@ from wordtex.config import (
     detect_installed_math_fonts,
     ensure_bundled_fonts_loaded_in_qt,
     format_hotkey_display,
+    import_macros_bundle_from_path,
     infer_macro_category,
     install_bundled_math_font,
     is_autostart_enabled,
@@ -87,6 +88,7 @@ from wordtex.config import (
     set_autostart_enabled,
     split_hotkey_tokens,
 )
+from wordtex.logger import format_diagnostic_report, get_log_path
 from wordtex.ui.icons import (
     FluentToggleSwitch,
     create_wordtex_icon,
@@ -738,6 +740,7 @@ class SettingsDialog(QDialog):
         self._update_state: str = "idle"  # idle | checking | up_to_date | available | downloading | ready
         self._latest_release: Optional[ReleaseInfo] = None
         self._downloaded_installer: Optional[Path] = None
+        self._last_download_verified: bool = False
         self._cancel_download_flag: bool = False
 
         self._sync_native_backing_palette(self._pal)
@@ -1546,6 +1549,24 @@ class SettingsDialog(QDialog):
         cd_title.setFont(make_ui_font(13, QFont.Normal))
         cd_hdr.addWidget(cd_title, 1)
 
+        self._last_diag: dict = {}
+
+        self.btn_open_log = QPushButton("打开日志")
+        self.btn_open_log.setProperty("secondaryBtn", "true")
+        self.btn_open_log.setFont(make_ui_font(12, QFont.Normal))
+        self.btn_open_log.setCursor(Qt.PointingHandCursor)
+        self.btn_open_log.setFixedHeight(28)
+        self.btn_open_log.clicked.connect(self._on_open_log_clicked)
+        cd_hdr.addWidget(self.btn_open_log)
+
+        self.btn_copy_diag = QPushButton("复制诊断报告")
+        self.btn_copy_diag.setProperty("secondaryBtn", "true")
+        self.btn_copy_diag.setFont(make_ui_font(12, QFont.Normal))
+        self.btn_copy_diag.setCursor(Qt.PointingHandCursor)
+        self.btn_copy_diag.setFixedHeight(28)
+        self.btn_copy_diag.clicked.connect(self._on_copy_diag_clicked)
+        cd_hdr.addWidget(self.btn_copy_diag)
+
         self.btn_refresh_diag = QPushButton("重新检测")
         self.btn_refresh_diag.setProperty("secondaryBtn", "true")
         self.btn_refresh_diag.setFont(make_ui_font(12, QFont.Normal))
@@ -1559,6 +1580,12 @@ class SettingsDialog(QDialog):
         self._diag_rows_box.setContentsMargins(0, 2, 0, 0)
         self._diag_rows_box.setSpacing(4)
         cd_v.addLayout(self._diag_rows_box)
+
+        self._diag_feedback_lbl = QLabel("")
+        self._diag_feedback_lbl.setProperty("role", "rowSub")
+        self._diag_feedback_lbl.setFont(make_ui_font(11, QFont.Normal))
+        self._diag_feedback_lbl.hide()
+        cd_v.addWidget(self._diag_feedback_lbl)
 
         return self._wrap_scroll_page(
             "快捷键与诊断",
@@ -2049,6 +2076,7 @@ class SettingsDialog(QDialog):
 
         installer_path = Path(str(path_obj))
         self._downloaded_installer = installer_path
+        self._last_download_verified = ("未附带" not in msg) and ("校验" in msg or "验证" in msg)
         self._update_state = "ready"
         self.update_progress.setValue(100)
         self._set_update_button_mode("立即安装升级", primary=True, enabled=True)
@@ -2059,15 +2087,20 @@ class SettingsDialog(QDialog):
     def _confirm_and_launch_upgrade(self, installer_path: Path) -> None:
         target_dir, is_src = resolve_upgrade_target_dir()
         rel_ver = f"v{self._latest_release.version}" if self._latest_release else "最新版本"
+        verify_note = (
+            "已下载并通过 SHA-256 完整性校验。"
+            if getattr(self, "_last_download_verified", False)
+            else "已下载（注意：该版本未附带 SHA-256 校验文件，请确认来源可信）。"
+        )
         if is_src:
             prompt_msg = (
-                f"安装包（{rel_ver}）已下载并校验完成。\n\n"
+                f"安装包（{rel_ver}）{verify_note}\n\n"
                 f"检测到当前运行于源码仓库目录，为避免覆盖开发代码，升级将安装至：\n{target_dir}\n\n"
                 "是否立即安装并重启 WordTeX？"
             )
         else:
             prompt_msg = (
-                f"WordTeX {rel_ver} 已下载并校验完成。\n\n"
+                f"WordTeX {rel_ver} {verify_note}\n\n"
                 f"目标目录：{target_dir}\n"
                 "升级过程将保留全部个人配置、皮肤、自定义宏与迁移目录。\n\n"
                 "是否立即退出当前版本并完成原地升级？"
@@ -2799,23 +2832,12 @@ class SettingsDialog(QDialog):
         if not path_str:
             return
         try:
-            raw = json.loads(Path(path_str).read_text(encoding="utf-8"))
-            data = raw.get("custom_macros", raw) if isinstance(raw, dict) else None
-            raw_cats = raw.get("macro_categories", {}) if isinstance(raw, dict) else {}
-            if not isinstance(data, dict):
-                raise ValueError("JSON 顶层结构应为字典映射")
             current, cur_cats, _err = self._collect_table_macros_with_categories()
-            merged = dict(current or {})
-            merged_cats = dict(cur_cats or {})
-            added = 0
-            for k, v in data.items():
-                ks = str(k).strip()
-                vs = str(v).strip()
-                if ks.startswith("\\") and vs:
-                    merged[ks] = vs
-                    c_val = str(raw_cats.get(ks, "")).strip() if isinstance(raw_cats, dict) else ""
-                    merged_cats[ks] = c_val if c_val in MACRO_CATEGORIES else infer_macro_category(ks, vs)
-                    added += 1
+            merged, merged_cats, added = import_macros_bundle_from_path(
+                Path(path_str),
+                base_macros=current or {},
+                base_categories=cur_cats or {},
+            )
             self.macro_search.clear()
             self._loading_ui = True
             self._populate_macros_table(merged, merged_cats)
@@ -2967,7 +2989,8 @@ class SettingsDialog(QDialog):
         except Exception as exc:
             diag = {"rows": [("运行诊断", f"检测异常：{exc}", False)]}
 
-        rows = diag.get("rows", []) if isinstance(diag, dict) else []
+        self._last_diag = diag if isinstance(diag, dict) else {}
+        rows = self._last_diag.get("rows", [])
         for label, status_txt, is_ok in rows:
             row_w = QWidget()
             rh = QHBoxLayout(row_w)
@@ -2984,6 +3007,37 @@ class SettingsDialog(QDialog):
             rh.addWidget(k_lbl, 1)
             rh.addWidget(v_lbl, 0, Qt.AlignRight)
             self._diag_rows_box.addWidget(row_w)
+
+    def _on_open_log_clicked(self) -> None:
+        log_path = get_log_path()
+        try:
+            if log_path.exists():
+                os.startfile(str(log_path))
+                self._diag_feedback_lbl.setText(f"已打开日志：{log_path.name}")
+            elif log_path.parent.exists():
+                os.startfile(str(log_path.parent))
+                self._diag_feedback_lbl.setText("日志文件尚未生成（当前尚无记录），已打开所在目录。")
+            else:
+                log_path.parent.mkdir(parents=True, exist_ok=True)
+                os.startfile(str(log_path.parent))
+                self._diag_feedback_lbl.setText("日志文件尚未生成，已打开配置目录。")
+        except OSError as exc:
+            self._diag_feedback_lbl.setText(f"无法打开日志：{exc}")
+        self._diag_feedback_lbl.show()
+
+    def _on_copy_diag_clicked(self) -> None:
+        report = format_diagnostic_report(
+            self._last_diag,
+            math_font=self._selected_font_name(),
+            config_dir=WordTeXConfig.data_dir(),
+        )
+        clip = QApplication.clipboard()
+        if clip is not None:
+            clip.setText(report)
+        msg = "✓ 已复制诊断报告到剪贴板（可用于提交 Issue）。"
+        self._diag_feedback_lbl.setText(msg)
+        self._diag_feedback_lbl.show()
+        self.status_hint.setText(msg)
 
     def _on_reset_all_defaults(self) -> None:
         ans = QMessageBox.question(

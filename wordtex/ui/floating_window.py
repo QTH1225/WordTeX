@@ -85,7 +85,6 @@ class WordTeXPopup(QWidget):
             config.macro_categories,
             expand_macros_in_snippet=(config.macro_expand_mode in ("on_tab", "auto")),
         )
-        self._instant_auto_macros = self._compute_instant_auto_macros(config.custom_macros)
         self._edit_ctx: Optional[EditSessionContext] = None
         self._active_token_start: int = -1
         self._drag_offset: Optional[QPoint] = None
@@ -804,7 +803,12 @@ class WordTeXPopup(QWidget):
         if clip is not None:
             clip.setText(wrapped)
         self.hint_lbl.setText("已复制 LaTeX ✓")
-        QTimer.singleShot(1400, lambda: self.hint_lbl.setText(self._default_hint_text))
+        self._hint_reset_token += 1
+        tok = self._hint_reset_token
+        QTimer.singleShot(
+            1400,
+            lambda t=tok: self.hint_lbl.setText(self._default_hint_text) if t == self._hint_reset_token else None,
+        )
         return True
 
     @staticmethod
@@ -1175,21 +1179,16 @@ class WordTeXPopup(QWidget):
             self.tabstop_lbl.setText("")
             self.tabstop_lbl.hide()
 
-    _TEMPLATE_ONLY_TRIGGERS = frozenset({
-        r"\frac", r"\dfrac", r"\tfrac", r"\cfrac", r"\sqrt", r"\sqrtn",
-        r"\pfrac", r"\dfrac_d", r"\inti", r"\binom",
-        r"\overline", r"\underline", r"\widehat", r"\widetilde",
-        r"\overrightarrow", r"\overleftarrow", r"\overbrace", r"\underbrace",
-        r"\overset", r"\underset",
-        r"\array", r"\bmatrix", r"\pmatrix", r"\vmatrix", r"\Vmatrix", r"\Bmatrix",
-        r"\matrix", r"\cases", r"\aligned", r"\begin",
-        r"\lr()", r"\lr[]", r"\lr{}", r"\lr||", r"\norm", r"\ang",
-        r"\hat", r"\bar", r"\vec", r"\tilde", r"\dot", r"\ddot",
-        r"\acute", r"\grave", r"\breve", r"\check",
-        r"\text", r"\mbox", r"\mathrm", r"\mathbf", r"\mathit", r"\mathsf", r"\mathtt",
-        r"\mathcal", r"\mathbb", r"\mathfrak", r"\mathscr", r"\bm", r"\boldsymbol",
-        r"\operatorname", r"\displaystyle", r"\textstyle",
-        r"\SI", r"\qty", r"\unit", r"\num", r"\ce",
+    # Valid standalone LaTeX operators that accept direct Enter submission even though
+    # their completion snippet includes optional `$1`/`$2` limit placeholders.
+    # Every other snippet with `$1` holes expands into the editor on Enter so raw/partial
+    # triggers (like `\dint`, `\pder`, `\bra`, `\xrightarrow`) never crash or leak.
+    _BARE_VALID_OPERATORS = frozenset({
+        r"\sum", r"\prod", r"\coprod",
+        r"\int", r"\oint", r"\iint", r"\iiint", r"\iiiint",
+        r"\bigcap", r"\bigcup", r"\bigsqcup", r"\bigvee", r"\bigwedge",
+        r"\bigodot", r"\bigotimes", r"\bigoplus", r"\biguplus",
+        r"\lim", r"\liminf", r"\limsup", r"\max", r"\min", r"\sup", r"\inf",
     })
 
     def _on_editor_submit(self, mode: str) -> None:
@@ -1211,10 +1210,10 @@ class WordTeXPopup(QWidget):
                             self.editor.apply_completion_snippet(start_idx, end_idx, chosen.snippet)
                     elif (
                         token != chosen.trigger
-                        or chosen.trigger in self._TEMPLATE_ONLY_TRIGGERS
+                        or chosen.trigger not in self._BARE_VALID_OPERATORS
                         or re.fullmatch(r"\\(?:[bpvVB]?mat|cases|align)\d*", chosen.trigger)
                     ):
-                        # Unfinished prefix or template command requiring `{}` arguments: expand into editor first!
+                        # Unfinished prefix or template/snippet requiring `{}` arguments: expand into editor first!
                         self._accept_completion(chosen)
                         return
 

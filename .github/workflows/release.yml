@@ -1,0 +1,144 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-lightweight:
+    name: Build Lightweight Windows Packages
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Build lightweight Setup.exe, portable ZIP, and font pack
+        shell: pwsh
+        run: |
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\package.ps1
+          Get-ChildItem -LiteralPath .\dist | Select-Object Name, Length | Format-Table -AutoSize
+
+      - name: Upload lightweight release assets
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-lightweight
+          path: |
+            dist/WordTeX-*-Setup.exe
+            dist/WordTeX-*-windows.zip
+            dist/WordTeX-Fonts-LatinModernMath.zip
+          if-no-files-found: error
+          retention-days: 14
+
+  build-standalone:
+    name: Build Standalone Zero-Python Windows Packages
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Prepare trimmed Python 3.12 embeddable runtime
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pyVer = '3.12.10'
+          $rtDir = Join-Path $PWD 'runtime'
+          $tmpDir = Join-Path $env:RUNNER_TEMP 'wordtex-embed'
+          New-Item -ItemType Directory -Path $rtDir, $tmpDir -Force | Out-Null
+
+          $embedZip = Join-Path $tmpDir "python-$pyVer-embed-amd64.zip"
+          Invoke-WebRequest -Uri "https://www.python.org/ftp/python/$pyVer/python-$pyVer-embed-amd64.zip" -OutFile $embedZip
+          Expand-Archive -LiteralPath $embedZip -DestinationPath $rtDir -Force
+
+          # Enable site-packages in embeddable Python ._pth file
+          $pth = Join-Path $rtDir 'python312._pth'
+          $pthText = Get-Content -LiteralPath $pth -Raw
+          $pthText = $pthText -replace '(?m)^#\s*import site\s*$', 'import site'
+          if ($pthText -notmatch '(?m)^Lib\\site-packages$') {
+            $pthText = $pthText.TrimEnd() + "`r`nLib\site-packages`r`n"
+          }
+          [IO.File]::WriteAllText($pth, $pthText, (New-Object Text.UTF8Encoding($false)))
+
+          # Bootstrap pip and install runtime dependencies only
+          $getPip = Join-Path $tmpDir 'get-pip.py'
+          Invoke-WebRequest -Uri 'https://bootstrap.pypa.io/get-pip.py' -OutFile $getPip
+          & (Join-Path $rtDir 'python.exe') $getPip --no-warn-script-location --no-cache-dir
+          if ($LASTEXITCODE -ne 0) { throw 'get-pip.py failed' }
+          & (Join-Path $rtDir 'python.exe') -m pip install --no-warn-script-location --no-cache-dir -r .\requirements.txt
+          if ($LASTEXITCODE -ne 0) { throw 'pip install requirements.txt failed' }
+
+          # Trim packaging tooling and unused Qt modules while preserving Qt5Network, Qt5Svg, and core plugins
+          $sp = Join-Path $rtDir 'Lib\site-packages'
+          foreach ($dropGlob in @('pip', 'pip-*', 'wheel', 'wheel-*', 'setuptools', 'setuptools-*', 'pkg_resources', 'PyQt5\Qt5\translations', 'PyQt5\Qt5\qml', 'PyQt5\Qt5\resources')) {
+            Get-ChildItem -Path (Join-Path $sp $dropGlob) -Force -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+          }
+          Remove-Item -Path (Join-Path $rtDir 'Scripts') -Recurse -Force -ErrorAction SilentlyContinue
+          Get-ChildItem -LiteralPath $rtDir -Recurse -File -Include '*.pdb', '*.pyi' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+          Get-ChildItem -LiteralPath $rtDir -Recurse -Directory -Filter '__pycache__' -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+
+          # Smoke-test core imports (including PyQt5.QtNetwork for single-instance IPC)
+          & (Join-Path $rtDir 'python.exe') -c "import PyQt5.QtCore, PyQt5.QtGui, PyQt5.QtWidgets, PyQt5.QtNetwork, win32com.client, lxml.etree, latex2mathml; print('EMBED_OK')"
+          if ($LASTEXITCODE -ne 0) { throw 'Embedded runtime import verification failed' }
+
+          $sizeMb = [Math]::Round(((Get-ChildItem -LiteralPath $rtDir -Recurse -File | Measure-Object -Property Length -Sum).Sum / 1MB), 1)
+          Write-Host "Trimmed embedded runtime size: ${sizeMb} MB"
+
+      - name: Build standalone Setup.exe and portable ZIP
+        shell: pwsh
+        run: |
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\package.ps1 -Standalone -EmbedRuntimeDir .\runtime
+          Get-ChildItem -LiteralPath .\dist | Select-Object Name, Length | Format-Table -AutoSize
+
+      - name: Upload standalone release assets
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-standalone
+          path: |
+            dist/WordTeX-*-Standalone-Setup.exe
+            dist/WordTeX-*-Standalone-windows.zip
+          if-no-files-found: error
+          retention-days: 14
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-lightweight, build-standalone]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download lightweight assets
+        uses: actions/download-artifact@v8
+        with:
+          name: release-lightweight
+          path: release-assets
+
+      - name: Download standalone assets
+        uses: actions/download-artifact@v8
+        with:
+          name: release-standalone
+          path: release-assets
+
+      - name: Generate unified SHA256SUMS.txt
+        shell: bash
+        run: |
+          cd release-assets
+          sha256sum *.exe *.zip | sort -k2 > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publish release assets to GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          files: |
+            release-assets/*.exe
+            release-assets/*.zip
+            release-assets/SHA256SUMS.txt
+          generate_release_notes: true

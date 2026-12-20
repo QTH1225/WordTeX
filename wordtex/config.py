@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import sys
+import tempfile
 import uuid
 import winreg
 from dataclasses import asdict, dataclass, field
@@ -14,7 +15,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 
-CURRENT_CONFIG_VERSION = 7
+CURRENT_CONFIG_VERSION = 8
 
 EDIT_HOTKEY_PRESETS: List[Tuple[str, str]] = [
     ("Ctrl+\\", r"Ctrl + \ (推荐，与 Word 零冲突)"),
@@ -185,7 +186,7 @@ DEFAULT_MACRO_GROUPS: Dict[str, Dict[str, str]] = {
         r"\orr": r"\cup",
         r"\Sq": r"\square",
         r"\hba": r"\hbar",
-        r"\lll": r"\ell",
+        r"\lscr": r"\ell",
         r"\para": r"\parallel",
         r"\ox": r"\otimes",
         r"\opl": r"\oplus",
@@ -221,6 +222,19 @@ DEFAULT_MACROS: Dict[str, str] = {
 DEFAULT_MACRO_CATEGORIES: Dict[str, str] = {
     cmd: cat for cat, grp in DEFAULT_MACRO_GROUPS.items() for cmd in grp
 }
+
+
+def merge_new_default_macros(
+    current_macros: Dict[str, str],
+    new_keys: Tuple[str, ...] | List[str],
+) -> Dict[str, str]:
+    """Incrementally add only newly introduced preset keys for a release migration,
+    never resurrecting older default macros that a user deliberately deleted."""
+    merged = dict(current_macros or {})
+    for key in new_keys:
+        if key not in merged and key in DEFAULT_MACROS:
+            merged[key] = DEFAULT_MACROS[key]
+    return merged
 
 _GREEK_EXPANSIONS = frozenset({
     r"\alpha", r"\beta", r"\gamma", r"\delta", r"\epsilon", r"\varepsilon",
@@ -659,6 +673,14 @@ class WordTeXConfig:
                         if k not in cur_macros:
                             cur_macros[k] = v
                     merged["custom_macros"] = cur_macros
+                # Rename colliding default `\lll` -> `\lscr` so built-in `\lll` (⋘) is never shadowed
+                if saved_version < 8:
+                    cur_macros = dict(merged.get("custom_macros") or {})
+                    if cur_macros.get(r"\lll") == r"\ell":
+                        cur_macros.pop(r"\lll", None)
+                    if r"\lscr" not in cur_macros:
+                        cur_macros[r"\lscr"] = r"\ell"
+                    merged["custom_macros"] = cur_macros
                 merged["config_version"] = CURRENT_CONFIG_VERSION
                 needs_save = True
             elif "font_size_pt" not in data or "display_math_style" not in data or "popup_skin" not in data:
@@ -690,9 +712,9 @@ class WordTeXConfig:
             except (TypeError, ValueError):
                 merged["font_size_pt"] = 12.0
             merged["display_math_style"] = bool(merged.get("display_math_style", False))
-            raw_exp_mode = str(merged.get("macro_expand_mode", "keep")).strip()
+            raw_exp_mode = str(merged.get("macro_expand_mode", "auto")).strip()
             if raw_exp_mode not in ("keep", "on_tab", "auto"):
-                merged["macro_expand_mode"] = "keep"
+                merged["macro_expand_mode"] = "auto"
                 needs_save = True
             else:
                 merged["macro_expand_mode"] = raw_exp_mode
@@ -705,12 +727,21 @@ class WordTeXConfig:
                     pass
             return cfg
         except Exception:
+            # Preserve a corrupted config.json before falling back to defaults so manual fixes remain possible
+            try:
+                raw_bytes = target.read_bytes()
+                if raw_bytes:
+                    bak_path = target.with_name(target.name + ".bak")
+                    if not bak_path.exists() or bak_path.read_bytes() != raw_bytes:
+                        shutil.copy2(target, bak_path)
+            except OSError:
+                pass
             return cls()
 
     def save(self, path: Path | None = None) -> None:
         target = path or self.config_path()
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(
+        _atomic_write_text(
+            target,
             json.dumps(asdict(self), ensure_ascii=False, indent=2),
             encoding="utf-8",
         )
@@ -741,24 +772,39 @@ def export_macros_to_path(
     return len(cleaned)
 
 
-def import_macros_from_path(
+def import_macros_bundle_from_path(
     source: Path,
     base_macros: Optional[Dict[str, str]] = None,
-) -> Tuple[Dict[str, str], int]:
-    """Import and merge a JSON macro pack (`{"custom_macros": {...}}` or flat `{...}`).
-    Returns `(merged_macros, imported_count)`."""
+    base_categories: Optional[Dict[str, str]] = None,
+) -> Tuple[Dict[str, str], Dict[str, str], int]:
+    """Import and merge a JSON macro pack (`{"custom_macros": {...}, "macro_categories": {...}}`
+    or flat `{...}`). Returns `(merged_macros, merged_categories, imported_count)`."""
     raw = json.loads(source.read_text(encoding="utf-8"))
     data = raw.get("custom_macros", raw) if isinstance(raw, dict) else None
+    raw_cats = raw.get("macro_categories", {}) if isinstance(raw, dict) else {}
     if not isinstance(data, dict):
         raise ValueError("JSON 顶层结构应为字典映射")
     merged = dict(base_macros or {})
+    merged_cats = dict(base_categories or {})
     imported = 0
     for k, v in data.items():
         ks = str(k).strip()
         vs = str(v).strip()
         if ks.startswith("\\") and vs:
             merged[ks] = vs
+            c_val = str(raw_cats.get(ks, "")).strip() if isinstance(raw_cats, dict) else ""
+            merged_cats[ks] = c_val if c_val in MACRO_CATEGORIES else infer_macro_category(ks, vs)
             imported += 1
+    return merged, merged_cats, imported
+
+
+def import_macros_from_path(
+    source: Path,
+    base_macros: Optional[Dict[str, str]] = None,
+) -> Tuple[Dict[str, str], int]:
+    """Import and merge a JSON macro pack (`{"custom_macros": {...}}` or flat `{...}`).
+    Returns `(merged_macros, imported_count)`."""
+    merged, _cats, imported = import_macros_bundle_from_path(source, base_macros=base_macros)
     return merged, imported
 
 
@@ -813,19 +859,31 @@ class WordTeXUsageStore:
                 last_unsaved_draft=draft,
             )
         except Exception:
+            # Preserve a corrupted config.json before falling back to defaults so manual fixes remain possible
+            try:
+                raw_bytes = target.read_bytes()
+                if raw_bytes:
+                    bak_path = target.with_name(target.name + ".bak")
+                    if not bak_path.exists() or bak_path.read_bytes() != raw_bytes:
+                        shutil.copy2(target, bak_path)
+            except OSError:
+                pass
             return cls()
 
     def save(self, path: Path | None = None) -> None:
         target = path or self.usage_path()
         try:
-            target.parent.mkdir(parents=True, exist_ok=True)
             payload = {
                 "formula_history": self.formula_history[: self.MAX_HISTORY],
                 "command_usage": self.command_usage,
                 "pinned_formulas": self.pinned_formulas[: self.MAX_PINS],
                 "last_unsaved_draft": self.last_unsaved_draft,
             }
-            target.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            _atomic_write_text(
+                target,
+                json.dumps(payload, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
         except OSError:
             pass
 
@@ -885,6 +943,37 @@ class WordTeXUsageStore:
             self.last_unsaved_draft = ""
             if persist:
                 self.save(path)
+
+def _atomic_write_text(target: Path, content: str, encoding: str = "utf-8") -> None:
+    """Atomically write UTF-8 text via same-directory temp file + fsync + `os.replace`
+    so crashes or OneDrive sync conflicts never truncate `config.json` / `usage.json`."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Optional[Path] = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding=encoding,
+            dir=str(target.parent),
+            prefix=f".{target.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as tmp_f:
+            tmp_path = Path(tmp_f.name)
+            tmp_f.write(content)
+            tmp_f.flush()
+            try:
+                os.fsync(tmp_f.fileno())
+            except OSError:
+                pass
+        os.replace(str(tmp_path), str(target))
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
 
 STARTUP_REG_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 STARTUP_APP_NAME = "WordTeX"
@@ -989,11 +1078,10 @@ def set_autostart_enabled(enabled: bool, launch_command: str | None = None) -> b
                     launch_command = resolve_autostart_command()
                 winreg.SetValueEx(key, STARTUP_APP_NAME, 0, winreg.REG_SZ, launch_command)
             else:
-                for name in (STARTUP_APP_NAME, "WordTeX"):
-                    try:
-                        winreg.DeleteValue(key, name)
-                    except FileNotFoundError:
-                        pass
+                try:
+                    winreg.DeleteValue(key, STARTUP_APP_NAME)
+                except FileNotFoundError:
+                    pass
         return True
     except OSError:
         return False

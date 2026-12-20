@@ -194,25 +194,30 @@ def format_tabular_clipboard_as_bmatrix(clip_text: str) -> Optional[str]:
     """If `clip_text` is a 2D tab-separated or whitespace-aligned number/variable grid
     copied from Excel, MATLAB, NumPy, or a paper table, convert it automatically into
     `\\begin{bmatrix} ... \\end{bmatrix}`; return `None` for ordinary text or LaTeX."""
-    raw = (clip_text or "").strip()
+    raw = (clip_text or "").strip("\r\n")
     if not raw or "\\" in raw or "$" in raw or "{" in raw or "}" in raw:
         return None
 
-    lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
+    lines = [ln.rstrip("\r\n") for ln in raw.splitlines() if ln.strip()]
     if not lines:
         return None
 
-    has_tabs = "\t" in raw
+    has_tabs = any("\t" in ln for ln in lines)
     if len(lines) == 1 and not has_tabs:
         return None
 
     parsed_rows: List[List[str]] = []
     expected_cols = -1
     for ln in lines:
-        # Strip optional outer MATLAB/Python brackets `[1 2; 3 4]` row wrappers
-        clean_ln = ln.strip("[]").strip()
+        # Strip optional outer MATLAB/Python brackets `[1 2; 3 4]` row wrappers without dropping trailing `\t`
+        clean_ln = ln.strip(" ")
+        if clean_ln.startswith("[") and clean_ln.endswith("]"):
+            clean_ln = clean_ln[1:-1]
         if "\t" in clean_ln:
-            cells = [c.strip() for c in clean_ln.split("\t") if c.strip() != ""]
+            # Preserve interior and trailing empty cells in sparse Excel/TSV matrices
+            cells = [c.strip() for c in clean_ln.split("\t")]
+            if not any(cells):
+                return None
         elif "," in clean_ln:
             cells = [c.strip() for c in clean_ln.split(",") if c.strip() != ""]
         else:
@@ -225,7 +230,7 @@ def format_tabular_clipboard_as_bmatrix(clip_text: str) -> Optional[str]:
         elif len(cells) != expected_cols:
             return None
 
-        if not all(_MATRIX_CELL_TOKEN_RE.match(c) for c in cells):
+        if not all((c == "" if has_tabs else False) or _MATRIX_CELL_TOKEN_RE.match(c) for c in cells):
             return None
         parsed_rows.append(cells)
 

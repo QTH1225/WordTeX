@@ -43,6 +43,7 @@ if sys.platform == "win32":
             pass
 
 from PyQt5.QtCore import Qt
+from PyQt5.QtNetwork import QLocalSocket
 from PyQt5.QtWidgets import QApplication, QMessageBox
 
 QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
@@ -53,17 +54,34 @@ if hasattr(QApplication, "setHighDpiScaleFactorRoundingPolicy"):
     )
 
 from wordtex.config import ensure_bundled_fonts_loaded_in_qt
+from wordtex.logger import configure_logging, get_logger, install_exception_hook
 from wordtex.ui.icons import create_wordtex_icon
 from wordtex.ui.tray_app import WordTeXTrayApp
 from wordtex.ui.win11_dwm import configure_font_fallbacks, make_ui_font
 
 MUTEX_NAME = "Local\\WordTeX_SingleInstance_Mutex_v1"
+IPC_SERVER_NAME = "WordTeX_IPC_v1"
 ERROR_ALREADY_EXISTS = 183
+
+
+def _notify_existing_instance() -> bool:
+    sock = QLocalSocket()
+    sock.connectToServer(IPC_SERVER_NAME)
+    if not sock.waitForConnected(400):
+        return False
+    sock.write(b"show_settings\n")
+    sock.flush()
+    sock.waitForBytesWritten(400)
+    sock.disconnectFromServer()
+    return True
 
 
 def main() -> int:
     app = QApplication(sys.argv)
     app.setApplicationName("WordTeX")
+    configure_logging()
+    install_exception_hook()
+    log = get_logger("main")
     # Global window icon so taskbar, Alt+Tab, and dialogs always display WordTeX's ∑ emblem
     app.setWindowIcon(create_wordtex_icon(paused=False))
     # Global crisp ClearType UI font + explicit YaHei UI CJK substitutions (zero SimSun fallback!)
@@ -73,14 +91,16 @@ def main() -> int:
 
     mutex = ctypes.windll.kernel32.CreateMutexW(None, False, MUTEX_NAME)
     if ctypes.windll.kernel32.GetLastError() == ERROR_ALREADY_EXISTS:
-        QMessageBox.information(
-            None,
-            "WordTeX 已在运行",
-            "WordTeX 已经在电脑右下角系统托盘运行中！\n"
-            "单击或右键托盘中的蓝色 ∑ 图标即可打开快捷面板。",
-        )
+        if not _notify_existing_instance():
+            QMessageBox.information(
+                None,
+                "WordTeX 已在运行",
+                "WordTeX 已经在电脑右下角系统托盘运行中！\n"
+                "单击或右键托盘中的 ∑ 图标即可打开快捷面板。",
+            )
         return 0
 
+    log.info("Starting WordTeX (python=%s)", sys.executable)
     try:
         controller = WordTeXTrayApp(app)
         controller.start()

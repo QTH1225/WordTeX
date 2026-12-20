@@ -411,13 +411,105 @@ def _to_math_italic(text: str) -> str:
     return text
 
 
+_DOUBLE_STRUCK_EXCEPTIONS: Dict[str, str] = {
+    "C": "ℂ", "H": "ℍ", "N": "ℕ", "P": "ℙ", "Q": "ℚ", "R": "ℝ", "Z": "ℤ",
+}
+_SCRIPT_EXCEPTIONS: Dict[str, str] = {
+    "B": "ℬ", "E": "ℰ", "F": "ℱ", "H": "ℋ", "I": "ℐ", "L": "ℒ", "M": "ℳ", "R": "ℛ",
+    "e": "ℯ", "g": "ℊ", "o": "ℴ",
+}
+_FRAKTUR_EXCEPTIONS: Dict[str, str] = {
+    "C": "ℭ", "H": "ℌ", "I": "ℑ", "R": "ℜ", "Z": "ℨ",
+}
+
+
 def _apply_mathvariant(text: str, variant: str) -> Tuple[str, bool]:
-    """Apply MathML `mathvariant` (`bold`, `italic`, `double-struck`, `script`, `fraktur`, `monospace`, `sans-serif`)."""
+    """Apply MathML `mathvariant` (`bold`, `italic`, `double-struck`, `script`,
+    `fraktur`, `monospace`, `sans-serif`) using Unicode Mathematical Alphanumeric Symbols."""
     v = (variant or "").strip().lower()
     if not v or v == "normal":
         return text, False
     if v == "italic":
         return "".join(_to_math_italic(ch) for ch in text), False
+
+    if v == "double-struck":
+        out = []
+        for ch in text:
+            o = ord(ch)
+            if ch in _DOUBLE_STRUCK_EXCEPTIONS:
+                out.append(_DOUBLE_STRUCK_EXCEPTIONS[ch])
+            elif 0x41 <= o <= 0x5A:
+                out.append(chr(0x1D538 + (o - 0x41)))
+            elif 0x61 <= o <= 0x7A:
+                out.append(chr(0x1D552 + (o - 0x61)))
+            elif 0x30 <= o <= 0x39:
+                out.append(chr(0x1D7D8 + (o - 0x30)))
+            else:
+                out.append(ch)
+        return "".join(out), False
+
+    if v in ("script", "bold-script"):
+        is_bold = v == "bold-script"
+        out = []
+        for ch in text:
+            o = ord(ch)
+            if not is_bold and ch in _SCRIPT_EXCEPTIONS:
+                out.append(_SCRIPT_EXCEPTIONS[ch])
+            elif 0x41 <= o <= 0x5A:
+                out.append(chr((0x1D4D0 if is_bold else 0x1D49C) + (o - 0x41)))
+            elif 0x61 <= o <= 0x7A:
+                out.append(chr((0x1D4EA if is_bold else 0x1D4B6) + (o - 0x61)))
+            else:
+                out.append(ch)
+        return "".join(out), is_bold
+
+    if v in ("fraktur", "bold-fraktur"):
+        is_bold = v == "bold-fraktur"
+        out = []
+        for ch in text:
+            o = ord(ch)
+            if not is_bold and ch in _FRAKTUR_EXCEPTIONS:
+                out.append(_FRAKTUR_EXCEPTIONS[ch])
+            elif 0x41 <= o <= 0x5A:
+                out.append(chr((0x1D56C if is_bold else 0x1D504) + (o - 0x41)))
+            elif 0x61 <= o <= 0x7A:
+                out.append(chr((0x1D586 if is_bold else 0x1D51E) + (o - 0x61)))
+            else:
+                out.append(ch)
+        return "".join(out), is_bold
+
+    if v == "monospace":
+        out = []
+        for ch in text:
+            o = ord(ch)
+            if 0x41 <= o <= 0x5A:
+                out.append(chr(0x1D670 + (o - 0x41)))
+            elif 0x61 <= o <= 0x7A:
+                out.append(chr(0x1D68A + (o - 0x61)))
+            elif 0x30 <= o <= 0x39:
+                out.append(chr(0x1D7F6 + (o - 0x30)))
+            else:
+                out.append(ch)
+        return "".join(out), False
+
+    if v.startswith("sans-serif"):
+        is_bold = "bold" in v
+        is_iter = "italic" in v
+        out = []
+        for ch in text:
+            o = ord(ch)
+            if 0x41 <= o <= 0x5A:
+                base = 0x1D63C if (is_bold and is_iter) else (0x1D608 if is_iter else (0x1D5D4 if is_bold else 0x1D5A0))
+                out.append(chr(base + (o - 0x41)))
+            elif 0x61 <= o <= 0x7A:
+                base = 0x1D656 if (is_bold and is_iter) else (0x1D622 if is_iter else (0x1D5EE if is_bold else 0x1D5BA))
+                out.append(chr(base + (o - 0x61)))
+            elif 0x30 <= o <= 0x39:
+                out.append(chr((0x1D7EC if is_bold else 0x1D7E2) + (o - 0x30)))
+            else:
+                out.append(ch)
+        return "".join(out), is_bold
+
     if "bold" in v:
         out = []
         for ch in text:
@@ -732,9 +824,12 @@ class _MathMLTypesetter:
 
     def layout(self, el, scale: float = 1.0) -> _MathBox:
         ln = self._local(el)
-        if ln in ("math", "mrow", "mstyle", "mpadded", "menclose", " semantics"):
+        if ln in ("math", "mrow", "mstyle", "mpadded", "menclose"):
             return self._layout_row(list(el), scale)
-        if ln == "none":
+        if ln == "semantics":
+            kids = list(el)
+            return self.layout(kids[0], scale) if kids else _empty_box(0.0)
+        if ln in ("none", "annotation", "annotation-xml"):
             return _empty_box(0.0)
         if ln == "mspace":
             w_attr = (el.get("width") or "").strip().lower()

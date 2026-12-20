@@ -3,9 +3,11 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
@@ -164,8 +166,50 @@ namespace WordTeXSetup
             return null;
         }
 
+        internal static bool HasActiveExternalDataLocation(string targetInstallDir)
+        {
+            if (string.IsNullOrWhiteSpace(targetInstallDir)) return false;
+            try
+            {
+                string ptrFile = Path.Combine(targetInstallDir, "data_location.json");
+                if (!File.Exists(ptrFile)) return false;
+                var ser = new JavaScriptSerializer();
+                var dict = ser.Deserialize<Dictionary<string, object>>(File.ReadAllText(ptrFile, Encoding.UTF8));
+                if (dict == null || !dict.ContainsKey("data_dir")) return false;
+                string rawTarget = Convert.ToString(dict["data_dir"]).Trim();
+                if (string.IsNullOrEmpty(rawTarget)) return false;
+                string resolved = Path.IsPathRooted(rawTarget)
+                    ? Path.GetFullPath(rawTarget)
+                    : Path.GetFullPath(Path.Combine(targetInstallDir, rawTarget));
+                return Directory.Exists(resolved);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        internal static bool HasExistingConfig(string targetInstallDir)
+        {
+            if (string.IsNullOrWhiteSpace(targetInstallDir)) return false;
+            try
+            {
+                if (File.Exists(Path.Combine(targetInstallDir, "config", "config.json")))
+                    return true;
+                return HasActiveExternalDataLocation(targetInstallDir);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         internal static string DetectLegacyConfigSource(string targetInstallDir)
         {
+            // Never pre-fill a legacy source (e.g. stale %APPDATA%) over an already configured installation
+            if (HasExistingConfig(targetInstallDir))
+                return "";
+
             string prevInstall = GetRecordedInstallDir();
             if (!string.IsNullOrEmpty(prevInstall))
             {
@@ -256,7 +300,7 @@ namespace WordTeXSetup
 
             foreach (string drive in new[] { "C:\\", "D:\\", "E:\\" })
             {
-                foreach (string rel in new[] { "001Softwares\\A02IDEs\\Anaconda", "Anaconda3", "Miniconda3", "ProgramData\\anaconda3", "ProgramData\\miniconda3" })
+                foreach (string rel in new[] { "Anaconda3", "Miniconda3", "ProgramData\\anaconda3", "ProgramData\\miniconda3" })
                 {
                     string p = Path.Combine(drive, rel, "python.exe");
                     if (File.Exists(p)) candidates.Add(p);
@@ -319,22 +363,138 @@ namespace WordTeXSetup
             string reqFile = Path.Combine(installDir, "requirements.txt");
             if (!File.Exists(reqFile)) return;
             log("正在补齐轻量运行依赖（PyQt5、pywin32、lxml、latex2mathml）...");
+
+            string[] pipAttempts = new[]
+            {
+                "-m pip install --disable-pip-version-check --timeout 15 --retries 1 -r \"" + reqFile + "\" -i https://pypi.tuna.tsinghua.edu.cn/simple",
+                "-m pip install --disable-pip-version-check --timeout 30 --retries 2 -r \"" + reqFile + "\" -i https://pypi.org/simple",
+            };
+
+            string lastErr = "";
+            foreach (string pipArgs in pipAttempts)
+            {
+                if (RunPipCommand(pyExe, pipArgs, out lastErr))
+                {
+                    log("Python 依赖包安装完成。");
+                    return;
+                }
+                log("当前源安装未成功，正在尝试备用源...");
+            }
+            string detail = string.IsNullOrWhiteSpace(lastErr) ? "" : ("（" + lastErr.Trim() + "）");
+            log("警告：Python 依赖包安装失败，请检查网络或手动执行 pip install -r requirements.txt " + detail);
+        }
+
+        private static bool RunPipCommand(string pyExe, string pipArgs, out string errTail)
+        {
+            errTail = "";
             var pipPsi = new ProcessStartInfo
             {
                 FileName = pyExe,
-                Arguments = "-m pip install -r \"" + reqFile + "\" -i https://pypi.tuna.tsinghua.edu.cn/simple",
+                Arguments = pipArgs,
                 UseShellExecute = false,
                 CreateNoWindow = true,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true
             };
+            var outBuf = new StringBuilder();
+            var errBuf = new StringBuilder();
             using (var p = Process.Start(pipPsi))
             {
-                if (p != null)
+                if (p == null) return false;
+                p.OutputDataReceived += (s, e) => { if (e.Data != null && outBuf.Length < 16384) lock (outBuf) outBuf.AppendLine(e.Data); };
+                p.ErrorDataReceived += (s, e) => { if (e.Data != null && errBuf.Length < 16384) lock (errBuf) errBuf.AppendLine(e.Data); };
+                p.BeginOutputReadLine();
+                p.BeginErrorReadLine();
+                if (!p.WaitForExit(180000))
                 {
-                    p.WaitForExit(180000);
+                    try { p.Kill(); } catch { }
+                    errTail = "安装超时";
+                    return false;
+                }
+                p.WaitForExit();
+                if (p.ExitCode == 0) return true;
+                string rawErr;
+                lock (errBuf) rawErr = errBuf.ToString();
+                if (rawErr.Length > 240) rawErr = rawErr.Substring(rawErr.Length - 240);
+                errTail = rawErr.Replace('\r', ' ').Replace('\n', ' ');
+                return false;
+            }
+        }
+
+        private static string ComputeSha256Hex(string filePath)
+        {
+            using (var sha = SHA256.Create())
+            using (var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                byte[] hash = sha.ComputeHash(fs);
+                var sb = new StringBuilder(hash.Length * 2);
+                foreach (byte b in hash) sb.Append(b.ToString("x2"));
+                return sb.ToString();
+            }
+        }
+
+        private static void RemoveIfCaseMismatch(string targetPath)
+        {
+            try
+            {
+                if (!File.Exists(targetPath)) return;
+                string dir = Path.GetDirectoryName(targetPath);
+                string wantName = Path.GetFileName(targetPath);
+                if (string.IsNullOrEmpty(dir) || string.IsNullOrEmpty(wantName)) return;
+                foreach (string existing in Directory.GetFiles(dir, wantName))
+                {
+                    string actualName = Path.GetFileName(existing);
+                    if (string.Equals(actualName, wantName, StringComparison.OrdinalIgnoreCase)
+                        && !string.Equals(actualName, wantName, StringComparison.Ordinal))
+                    {
+                        File.Delete(existing);
+                    }
                 }
             }
+            catch { }
+        }
+
+        private static string SafeResolveUnderRoot(string rootFull, string relPath)
+        {
+            string normRoot = Path.GetFullPath(rootFull).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            string combined = Path.GetFullPath(Path.Combine(normRoot, relPath.Replace('/', Path.DirectorySeparatorChar)));
+            if (!combined.StartsWith(normRoot, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("安装包包含越界路径：" + relPath);
+            return combined;
+        }
+
+        private static void CleanupStaleFilesFromPreviousManifest(string fullInstall, PayloadManifest newManifest, Action<string> log)
+        {
+            string statePath = Path.Combine(fullInstall, "installed_manifest.json");
+            if (!File.Exists(statePath)) return;
+            try
+            {
+                var ser = new JavaScriptSerializer();
+                var prev = ser.Deserialize<PayloadManifest>(File.ReadAllText(statePath, Encoding.UTF8));
+                if (prev == null || prev.Files == null) return;
+                var keepSet = new HashSet<string>(
+                    newManifest.Files.Select(f => f.Path.Replace('\\', '/')),
+                    StringComparer.OrdinalIgnoreCase);
+                int removed = 0;
+                foreach (var oldEntry in prev.Files)
+                {
+                    if (string.IsNullOrEmpty(oldEntry.Path)) continue;
+                    string normRel = oldEntry.Path.Replace('\\', '/');
+                    if (keepSet.Contains(normRel)) continue;
+                    if (normRel.StartsWith("config/", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(normRel, "data_location.json", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(normRel, "runtime.json", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(normRel, "Uninstall.exe", StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    string oldFile = SafeResolveUnderRoot(fullInstall, normRel);
+                    if (File.Exists(oldFile))
+                    {
+                        try { File.Delete(oldFile); removed++; } catch { }
+                    }
+                }
+                if (removed > 0) log("已清理旧版本残留文件 " + removed + " 项。");
+            }
+            catch { }
         }
 
         internal static PayloadManifest LoadEmbeddedManifest()
@@ -376,22 +536,77 @@ namespace WordTeXSetup
             if (manifest != null && manifest.Files != null)
             {
                 var asm = Assembly.GetExecutingAssembly();
-                foreach (var entry in manifest.Files)
+                var expectedHashes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var e in manifest.Files)
                 {
-                    string rel = entry.Path.Replace('/', Path.DirectorySeparatorChar);
-                    string destFile = Path.Combine(fullInstall, rel);
-                    string destParent = Path.GetDirectoryName(destFile);
-                    if (!string.IsNullOrEmpty(destParent)) Directory.CreateDirectory(destParent);
-                    using (var rs = asm.GetManifestResourceStream(entry.Resource))
+                    if (!string.IsNullOrEmpty(e.Path) && !string.IsNullOrEmpty(e.Sha256))
+                        expectedHashes[e.Path.Replace('\\', '/')] = e.Sha256.Trim().ToLowerInvariant();
+                }
+
+                using (var zipStream = asm.GetManifestResourceStream("WordTeX.Payload.zip"))
+                {
+                    if (zipStream != null)
                     {
-                        if (rs == null) throw new InvalidOperationException("安装包资源缺失：" + entry.Resource);
-                        using (var fs = new FileStream(destFile, FileMode.Create, FileAccess.Write))
+                        using (var archive = new ZipArchive(zipStream, ZipArchiveMode.Read))
                         {
-                            rs.CopyTo(fs);
+                            foreach (var ze in archive.Entries)
+                            {
+                                if (string.IsNullOrEmpty(ze.Name)) continue; // directory entry
+                                string rel = ze.FullName.Replace('\\', '/');
+                                string destFile = SafeResolveUnderRoot(fullInstall, rel);
+                                string destParent = Path.GetDirectoryName(destFile);
+                                if (!string.IsNullOrEmpty(destParent)) Directory.CreateDirectory(destParent);
+                                RemoveIfCaseMismatch(destFile);
+                                ze.ExtractToFile(destFile, true);
+                                string expHash;
+                                if (expectedHashes.TryGetValue(rel, out expHash) && !string.IsNullOrEmpty(expHash))
+                                {
+                                    string actualHash = ComputeSha256Hex(destFile);
+                                    if (!string.Equals(actualHash, expHash, StringComparison.OrdinalIgnoreCase))
+                                        throw new InvalidOperationException("程序文件完整性校验失败：" + rel);
+                                }
+                            }
+                        }
+                    }
+                    else
+                    {
+                        // Backward-compatible per-file embedded resource fallback
+                        foreach (var entry in manifest.Files)
+                        {
+                            string rel = entry.Path.Replace('\\', '/');
+                            string destFile = SafeResolveUnderRoot(fullInstall, rel);
+                            string destParent = Path.GetDirectoryName(destFile);
+                            if (!string.IsNullOrEmpty(destParent)) Directory.CreateDirectory(destParent);
+                            RemoveIfCaseMismatch(destFile);
+                            using (var rs = asm.GetManifestResourceStream(entry.Resource))
+                            {
+                                if (rs == null) throw new InvalidOperationException("安装包资源缺失：" + entry.Resource);
+                                using (var fs = new FileStream(destFile, FileMode.Create, FileAccess.Write))
+                                {
+                                    rs.CopyTo(fs);
+                                }
+                            }
+                            string expHash;
+                            if (expectedHashes.TryGetValue(rel, out expHash) && !string.IsNullOrEmpty(expHash))
+                            {
+                                string actualHash = ComputeSha256Hex(destFile);
+                                if (!string.Equals(actualHash, expHash, StringComparison.OrdinalIgnoreCase))
+                                    throw new InvalidOperationException("程序文件完整性校验失败：" + rel);
+                            }
                         }
                     }
                 }
-                log("已释放程序文件共 " + manifest.Files.Count + " 项。");
+                CleanupStaleFilesFromPreviousManifest(fullInstall, manifest, log);
+                try
+                {
+                    var serManifest = new JavaScriptSerializer();
+                    File.WriteAllText(
+                        Path.Combine(fullInstall, "installed_manifest.json"),
+                        serManifest.Serialize(manifest),
+                        new UTF8Encoding(false));
+                }
+                catch { }
+                log("已释放并校验程序文件共 " + manifest.Files.Count + " 项。");
             }
             else
             {
@@ -409,10 +624,10 @@ namespace WordTeXSetup
                 File.Copy(selfExe, uninstExe, true);
             }
 
-            // Remove stale external data_location.json on fresh installs / migrations,
-            // while preserving it during silent in-place upgrades (`--keep-data-location`).
+            // Preserve existing external data_location.json on in-place upgrades (both silent and manual GUI);
+            // only remove it when the user explicitly migrates config into `<InstallDir>\config`.
             string ptrFile = Path.Combine(fullInstall, "data_location.json");
-            if (!keepDataLocation && File.Exists(ptrFile))
+            if (!keepDataLocation && !string.IsNullOrWhiteSpace(migrateFromDir) && File.Exists(ptrFile))
             {
                 try { File.Delete(ptrFile); } catch { }
             }
@@ -433,7 +648,12 @@ namespace WordTeXSetup
                     {
                         string fn = Path.GetFileName(jf);
                         if (string.Equals(fn, "data_location.json", StringComparison.OrdinalIgnoreCase)) continue;
-                        File.Copy(jf, Path.Combine(configDir, fn), true);
+                        string dstCfgFile = Path.Combine(configDir, fn);
+                        if (File.Exists(dstCfgFile) && string.Equals(fn, "config.json", StringComparison.OrdinalIgnoreCase))
+                        {
+                            try { File.Copy(dstCfgFile, dstCfgFile + ".bak", true); } catch { }
+                        }
+                        File.Copy(jf, dstCfgFile, true);
                         migratedCount++;
                     }
                     if (migratedCount > 0)
@@ -617,8 +837,7 @@ namespace WordTeXSetup
                 {
                     if (runKey != null)
                     {
-                        runKey.DeleteValue("WordTeX", false);
-                        runKey.DeleteValue("WordTeX", false);
+                        runKey.DeleteValue(AppName, false);
                     }
                 }
                 Registry.CurrentUser.DeleteSubKeyTree(RegUninstallKey, false);
@@ -626,44 +845,90 @@ namespace WordTeXSetup
             }
             catch { }
 
-            // Delete program files while respecting purgeConfig
+            // Delete program files while respecting purgeConfig and protecting external/git directories
             if (Directory.Exists(fullInstall))
             {
-                string selfExe = Path.GetFullPath(Assembly.GetExecutingAssembly().Location);
-                foreach (string subDir in Directory.GetDirectories(fullInstall))
+                bool isGitRepo = Directory.Exists(Path.Combine(fullInstall, ".git"))
+                    || File.Exists(Path.Combine(fullInstall, ".git"));
+                if (isGitRepo)
                 {
-                    if (!purgeConfig && string.Equals(Path.GetFileName(subDir), "config", StringComparison.OrdinalIgnoreCase))
-                        continue;
-                    try { Directory.Delete(subDir, true); } catch { }
+                    log("检测到源代码仓库目录（.git），已跳过目录文件删除以防误删开发代码。");
                 }
-
-                foreach (string file in Directory.GetFiles(fullInstall))
+                else
                 {
-                    if (string.Equals(Path.GetFullPath(file), selfExe, StringComparison.OrdinalIgnoreCase))
-                        continue;
-                    try { File.Delete(file); } catch { }
-                }
+                    string normFullInstall = Path.GetFullPath(fullInstall)
+                        .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                        + Path.DirectorySeparatorChar;
+                    string normLocalCfg = Path.GetFullPath(localConfigDir)
+                        .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                    string normActiveCfg = Path.GetFullPath(activeConfigDir)
+                        .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                    bool activeCfgIsLocal = string.Equals(normActiveCfg, normLocalCfg, StringComparison.OrdinalIgnoreCase);
 
-                if (purgeConfig && Directory.Exists(activeConfigDir))
-                {
-                    try { Directory.Delete(activeConfigDir, true); } catch { }
-                }
+                    string selfExe = Path.GetFullPath(Assembly.GetExecutingAssembly().Location);
+                    bool isSelfInsideInstall = selfExe.StartsWith(normFullInstall, StringComparison.OrdinalIgnoreCase);
+                    bool isDedicatedInstall = File.Exists(Path.Combine(fullInstall, "WordTeX.pyw"))
+                        || File.Exists(Path.Combine(fullInstall, "installed_manifest.json"));
 
-                // Schedule deferred self-delete of Uninstall.exe (and folder if empty)
-                if (selfExe.StartsWith(fullInstall, StringComparison.OrdinalIgnoreCase))
-                {
-                    string rmDirCmd = purgeConfig ? (" & rmdir /s /q \"" + fullInstall + "\"") : (" & rmdir \"" + fullInstall + "\" 2>nul");
-                    Process.Start(new ProcessStartInfo
+                    foreach (string subDir in Directory.GetDirectories(fullInstall))
                     {
-                        FileName = "cmd.exe",
-                        Arguments = "/c ping 127.0.0.1 -n 2 >nul & del /f /q \"" + selfExe + "\"" + rmDirCmd,
-                        UseShellExecute = false,
-                        CreateNoWindow = true
-                    });
-                }
-                else if (purgeConfig)
-                {
-                    try { Directory.Delete(fullInstall, true); } catch { }
+                        if (!purgeConfig && string.Equals(Path.GetFileName(subDir), "config", StringComparison.OrdinalIgnoreCase))
+                            continue;
+                        try { Directory.Delete(subDir, true); } catch { }
+                    }
+
+                    foreach (string file in Directory.GetFiles(fullInstall))
+                    {
+                        if (string.Equals(Path.GetFullPath(file), selfExe, StringComparison.OrdinalIgnoreCase))
+                            continue;
+                        try { File.Delete(file); } catch { }
+                    }
+
+                    if (purgeConfig && Directory.Exists(activeConfigDir))
+                    {
+                        if (activeCfgIsLocal)
+                        {
+                            try { Directory.Delete(activeConfigDir, true); } catch { }
+                        }
+                        else
+                        {
+                            // External migrated folder (e.g. OneDrive): delete only WordTeX's own files, never unrelated user data
+                            foreach (string ownName in new[] { "config.json", "usage.json", "wordtex-logo.ico" })
+                            {
+                                string ownPath = Path.Combine(activeConfigDir, ownName);
+                                if (File.Exists(ownPath))
+                                {
+                                    try { File.Delete(ownPath); } catch { }
+                                }
+                            }
+                            try
+                            {
+                                if (!Directory.EnumerateFileSystemEntries(activeConfigDir).Any())
+                                    Directory.Delete(activeConfigDir, false);
+                            }
+                            catch { }
+                            log("已仅清理外部迁移目录中的 WordTeX 配置文件（保留其他无关文件）。");
+                        }
+                    }
+
+                    // Schedule deferred self-delete of Uninstall.exe (and folder if empty or dedicated install)
+                    if (isSelfInsideInstall)
+                    {
+                        string rmDirCmd = (purgeConfig && isDedicatedInstall)
+                            ? (" & rmdir /s /q \"" + fullInstall + "\"")
+                            : (" & rmdir \"" + fullInstall + "\" 2>nul");
+                        Process.Start(new ProcessStartInfo
+                        {
+                            FileName = "cmd.exe",
+                            Arguments = "/c ping 127.0.0.1 -n 2 >nul & del /f /q \"" + selfExe + "\"" + rmDirCmd,
+                            UseShellExecute = false,
+                            CreateNoWindow = true
+                        });
+                    }
+                    else if (purgeConfig && isDedicatedInstall)
+                    {
+                        try { Directory.Delete(fullInstall, true); } catch { }
+                    }
                 }
             }
 
@@ -679,7 +944,10 @@ namespace WordTeXSetup
                 if (name.EndsWith(".pdb", StringComparison.OrdinalIgnoreCase)) continue;
                 string dst = Path.Combine(destDir, name);
                 if (!string.Equals(Path.GetFullPath(file), Path.GetFullPath(dst), StringComparison.OrdinalIgnoreCase))
+                {
+                    RemoveIfCaseMismatch(dst);
                     File.Copy(file, dst, true);
+                }
             }
             foreach (string dir in Directory.GetDirectories(sourceDir))
             {

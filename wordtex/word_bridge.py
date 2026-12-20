@@ -17,7 +17,10 @@ import win32com.client
 import win32gui
 
 import wordtex._focus_tracker as _ft
+from wordtex.logger import get_logger
 from wordtex.omml_engine import M_NS, OMMLEngine, PKG_NS, W15_NS, W_NS, WORDTEX_TAG_PREFIX
+
+_log = get_logger("word_bridge")
 
 GUITHREADINFO = _ft.GUITHREADINFO
 get_hwnd_class_name = _ft.get_hwnd_class_name
@@ -200,8 +203,10 @@ def _word_window_from_wwg(wwg_hwnd: int):
         )
         if hr == 0 and ptr.value:
             raw_addr = int(ptr.value)
-            disp = pythoncom.ObjectFromAddress(raw_addr, pythoncom.IID_IDispatch)
-            _release_raw_com_ptr(raw_addr)
+            try:
+                disp = pythoncom.ObjectFromAddress(raw_addr, pythoncom.IID_IDispatch)
+            finally:
+                _release_raw_com_ptr(raw_addr)
             return win32com.client.Dispatch(disp)
     except Exception:
         pass
@@ -350,19 +355,45 @@ def check_word_uipi_and_health(
     font_installed = math_font in installed_fonts
     has_bundled_font = bundled_font_path(math_font) is not None
 
-    opus_hwnd = int(_ft.LAST_OPUS_HWND or 0)
-    if not (opus_hwnd and user32.IsWindow(opus_hwnd)):
-        opus_hwnd = int(win32gui.FindWindow("OpusApp", None) or 0)
+    opus_candidates: List[int] = []
+    if _ft.LAST_OPUS_HWND and user32.IsWindow(_ft.LAST_OPUS_HWND):
+        opus_candidates.append(int(_ft.LAST_OPUS_HWND))
+
+    def _enum_opus(hwnd: int, _extra) -> None:
+        try:
+            if user32.IsWindowVisible(hwnd) and win32gui.GetClassName(hwnd) == "OpusApp":
+                if int(hwnd) not in opus_candidates:
+                    opus_candidates.append(int(hwnd))
+        except Exception:
+            pass
+
+    try:
+        win32gui.EnumWindows(_enum_opus, None)
+    except Exception:
+        pass
+    if not opus_candidates:
+        first_opus = int(win32gui.FindWindow("OpusApp", None) or 0)
+        if first_opus:
+            opus_candidates.append(first_opus)
+
+    self_elev = _is_pid_elevated(os.getpid())
+    opus_hwnd = 0
+    word_pid = wintypes.DWORD(0)
+    word_elev: Optional[bool] = None
+    for cand_hwnd in opus_candidates:
+        cand_pid = wintypes.DWORD(0)
+        user32.GetWindowThreadProcessId(wintypes.HWND(cand_hwnd), ctypes.byref(cand_pid))
+        cand_elev = _is_pid_elevated(int(cand_pid.value)) if cand_pid.value else None
+        if not opus_hwnd:
+            opus_hwnd, word_pid, word_elev = cand_hwnd, cand_pid, cand_elev
+        # Prefer surfacing any elevated Word/WPS window so UIPI mismatches are never masked
+        if cand_elev is True and self_elev is False:
+            opus_hwnd, word_pid, word_elev = cand_hwnd, cand_pid, cand_elev
+            break
 
     word_running = bool(opus_hwnd and user32.IsWindow(opus_hwnd))
     host_name = detect_host_app_name(opus_hwnd) if word_running else ""
     is_wps = host_name == "WPS 文字"
-    word_pid = wintypes.DWORD(0)
-    if word_running:
-        user32.GetWindowThreadProcessId(wintypes.HWND(opus_hwnd), ctypes.byref(word_pid))
-
-    self_elev = _is_pid_elevated(os.getpid())
-    word_elev = _is_pid_elevated(int(word_pid.value)) if word_pid.value else None
     uipi_mismatch = bool(word_elev is True and self_elev is False)
     host_label = host_name or "Word / WPS"
 
@@ -965,6 +996,7 @@ class WordBridge:
                 self.focus_word_window()
             return True, "OK"
         except Exception as exc:
+            _log.exception("Word equation insertion failed (mode=%s)", mode)
             return False, f"Word 写入失败: {exc}"
         finally:
             try:
@@ -1096,11 +1128,13 @@ class WordBridge:
         # itself instead of deleting the run and flipping the equation into Display mode!
         try:
             cur_p_txt = (ins_rng.Paragraphs.Item(1).Range.Text or "").rstrip("\r\x07")
-            if not cur_p_txt and "<w:p><m:oMath>" in pkg_xml:
-                pkg_xml = pkg_xml.replace(
-                    "<w:p><m:oMath>",
-                    "<w:p><w:r><w:t>\u2060</w:t></w:r><m:oMath>",
-                    1,
+            if not cur_p_txt:
+                # Match `<w:p><m:oMath>` AND `<w:p><m:oMath xmlns:...>` emitted by lxml (but NOT `<m:oMathPara>`!)
+                pkg_xml = re.sub(
+                    r"<w:p><m:oMath(?=[>\s])",
+                    "<w:p><w:r><w:t>\u2060</w:t></w:r><m:oMath",
+                    pkg_xml,
+                    count=1,
                 )
         except Exception:
             pass
@@ -1556,8 +1590,8 @@ class WordBridge:
                     if not xref_bm:
                         p_body_end = max(p_start, int(para.Range.End) - 1)
                         search_rng = doc.Range(int(om.Range.End), p_body_end)
-                        if self._exec_word_find(search_rng, num_label[0]):
-                            lbl_rng = doc.Range(int(search_rng.Start), p_body_end)
+                        if self._exec_word_find(search_rng, num_label):
+                            lbl_rng = doc.Range(int(search_rng.Start), min(p_body_end, int(search_rng.End)))
                             xref_bm = f"{WTX_XREF_BOOKMARK_PREFIX}{uuid.uuid4().hex[:10].upper()}"
                             doc.Bookmarks.Add(xref_bm, lbl_rng)
 
@@ -1787,6 +1821,7 @@ class WordBridge:
             suffix = f"（跳过 {skipped} 处非标准片段）" if skipped else ""
             return True, f"已在{scope_label}内将 {converted} 处 LaTeX 文本转换为原生公式{suffix}", converted
         except Exception as exc:
+            _log.exception("Batch LaTeX conversion failed (converted=%d)", converted)
             return False, f"批量转换公式失败: {exc}", converted
         finally:
             try:
@@ -1991,19 +2026,21 @@ class WordBridge:
             prev_su = True
 
         count = 0
-        try:
-            try:
-                doc.OMathFontName = math_font
-            except Exception:
-                pass
+        seen_ranges: set[Tuple[int, int, int]] = set()
 
-            total = doc.OMaths.Count
+        def _apply_font_to_omaths(omaths_coll, story_type: int) -> None:
+            nonlocal count
+            total = int(omaths_coll.Count)
             # Iterate backwards so range lengths shifting don't invalidate earlier indices
             for idx in range(total, 0, -1):
-                om = doc.OMaths.Item(idx)
+                om = omaths_coll.Item(idx)
                 rng = om.Range
+                key = (story_type, int(rng.Start), int(rng.End))
+                if key in seen_ranges:
+                    continue
+                seen_ranges.add(key)
                 # Direct Font.Name assignment on OMath.Range updates all runs cleanly without
-                # disturbing surrounding paragraphs or bookmarks, AND we verify XML runs
+                # disturbing surrounding paragraphs or bookmarks
                 rng.Font.Name = math_font
                 rng.Font.NameAscii = math_font
                 rng.Font.NameOther = math_font
@@ -2013,9 +2050,124 @@ class WordBridge:
                     pass
                 count += 1
 
+        try:
+            try:
+                doc.OMathFontName = math_font
+            except Exception:
+                pass
+
+            # Cover main body, headers, footers, footnotes, endnotes, and text frames via StoryRanges
+            visited_stories = False
+            try:
+                stories = doc.StoryRanges
+                for s_idx in range(1, int(stories.Count) + 1):
+                    story = stories.Item(s_idx)
+                    hops = 0
+                    while story is not None and hops < 128:
+                        hops += 1
+                        try:
+                            s_type = int(story.StoryType)
+                            _apply_font_to_omaths(story.OMaths, s_type)
+                        except Exception:
+                            pass
+                        try:
+                            story = story.NextStoryRange
+                        except Exception:
+                            break
+                visited_stories = True
+            except Exception:
+                visited_stories = False
+
+            if not visited_stories:
+                _apply_font_to_omaths(doc.OMaths, 1)
+
+            # Also unify equations inside floating text-box Shapes (when accessible)
+            try:
+                shapes = doc.Shapes
+                for sh_idx in range(1, int(shapes.Count) + 1):
+                    try:
+                        sh = shapes.Item(sh_idx)
+                        if sh.TextFrame.HasText:
+                            _apply_font_to_omaths(sh.TextFrame.TextRange.OMaths, 1000 + sh_idx)
+                    except Exception:
+                        continue
+            except Exception:
+                pass
+
             return True, f"已将文档中全部 {count} 个公式统一设置为 {math_font}", count
         except Exception as exc:
+            _log.exception("Batch math font unification failed (font=%s, count=%d)", math_font, count)
             return False, f"批量转换失败: {exc}", count
+        finally:
+            try:
+                app.ScreenUpdating = prev_su
+            except Exception:
+                pass
+            if undo is not None:
+                try:
+                    undo.EndCustomRecord()
+                except Exception:
+                    pass
+
+    def update_all_fields(self, target_doc=None) -> Tuple[bool, str, int]:
+        """Refresh all Word/WPS fields (equation SEQ numbers, STYLEREF chapters, and REF
+        cross-references) across body, headers, footers, footnotes, and text frames."""
+        app = target_doc.Application if target_doc is not None else self._get_active_word()
+        if app is None or app.Documents.Count == 0:
+            return False, "未检测到已打开的 Word / WPS 文档", 0
+
+        doc = target_doc if target_doc is not None else app.ActiveDocument
+        undo = None
+        try:
+            undo = app.UndoRecord
+            undo.StartCustomRecord("WordTeX 刷新全文编号与引用")
+        except Exception:
+            undo = None
+
+        prev_su = True
+        try:
+            prev_su = bool(app.ScreenUpdating)
+            app.ScreenUpdating = False
+        except Exception:
+            prev_su = True
+
+        updated_count = 0
+        try:
+            visited_stories = False
+            try:
+                stories = doc.StoryRanges
+                for s_idx in range(1, int(stories.Count) + 1):
+                    story = stories.Item(s_idx)
+                    hops = 0
+                    while story is not None and hops < 128:
+                        hops += 1
+                        try:
+                            f_cnt = int(story.Fields.Count)
+                            if f_cnt > 0:
+                                story.Fields.Update()
+                                updated_count += f_cnt
+                        except Exception:
+                            pass
+                        try:
+                            story = story.NextStoryRange
+                        except Exception:
+                            break
+                visited_stories = True
+            except Exception:
+                visited_stories = False
+
+            if not visited_stories:
+                f_cnt = int(doc.Fields.Count)
+                if f_cnt > 0:
+                    doc.Fields.Update()
+                    updated_count = f_cnt
+
+            if updated_count == 0:
+                return True, "当前文档中没有需要刷新的域或编号", 0
+            return True, f"已刷新全文 {updated_count} 个域（编号与交叉引用）", updated_count
+        except Exception as exc:
+            _log.exception("Failed to refresh document fields")
+            return False, f"刷新全文域失败: {exc}", updated_count
         finally:
             try:
                 app.ScreenUpdating = prev_su
@@ -2029,16 +2181,28 @@ class WordBridge:
 
     @staticmethod
     def focus_word_window() -> None:
-        """Restore foreground focus to the exact Microsoft Word window after popup closes."""
+        """Restore foreground focus to the exact Microsoft Word / WPS window after popup closes."""
         target = (
             _ft.LAST_OPUS_HWND
             if (_ft.LAST_OPUS_HWND and user32.IsWindow(_ft.LAST_OPUS_HWND))
             else win32gui.FindWindow("OpusApp", None)
         )
-        if target:
-            try:
-                user32.SetForegroundWindow(target)
-                if _ft.LAST_WWG_HWND and user32.IsWindow(_ft.LAST_WWG_HWND):
-                    user32.SetFocus(_ft.LAST_WWG_HWND)
-            except Exception:
-                pass
+        if not target:
+            return
+        try:
+            user32.SetForegroundWindow(target)
+            wwg = _ft.LAST_WWG_HWND
+            if wwg and user32.IsWindow(wwg):
+                kernel32 = ctypes.windll.kernel32
+                cur_tid = int(kernel32.GetCurrentThreadId())
+                dst_tid = int(user32.GetWindowThreadProcessId(wintypes.HWND(wwg), None))
+                attached = False
+                try:
+                    if dst_tid and dst_tid != cur_tid:
+                        attached = bool(user32.AttachThreadInput(cur_tid, dst_tid, True))
+                    user32.SetFocus(wintypes.HWND(wwg))
+                finally:
+                    if attached:
+                        user32.AttachThreadInput(cur_tid, dst_tid, False)
+        except Exception:
+            pass

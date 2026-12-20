@@ -11,6 +11,11 @@ requires_office_xsl = pytest.mark.skipif(
     reason="Microsoft Office MML2OMML.XSL is not installed in this CI environment",
 )
 
+ENGINE_MODES = [
+    pytest.param(False, marks=requires_office_xsl, id="office_xsl"),
+    pytest.param(True, id="builtin_python"),
+]
+
 
 def test_macro_expansion_respects_boundaries():
     expanded = OMMLEngine.expand_macros(r"x \in \R^n \Rightarrow \dd x", DEFAULT_MACROS)
@@ -20,9 +25,9 @@ def test_macro_expansion_respects_boundaries():
     assert r"\Rightarrow" in expanded
 
 
-@requires_office_xsl
-def test_matrix_stretchy_delimiter_with_siblings():
-    eng = OMMLEngine()
+@pytest.mark.parametrize("use_fallback_only", ENGINE_MODES)
+def test_matrix_stretchy_delimiter_with_siblings(use_fallback_only):
+    eng = OMMLEngine(use_fallback_only=use_fallback_only)
     tex = r"\mathbf{A} = \begin{bmatrix} \alpha & \beta \\ \gamma & \delta \end{bmatrix} + \mathbf{I}"
     pkg = eng.build_word_openxml(tex, math_font="Latin Modern Math", macros=DEFAULT_MACROS)
     assert '<m:begChr m:val="["/>' in pkg
@@ -30,9 +35,9 @@ def test_matrix_stretchy_delimiter_with_siblings():
     assert 'w:ascii="Latin Modern Math"' in pkg
 
 
-@requires_office_xsl
-def test_piecewise_cases_and_lossless_roundtrip():
-    eng = OMMLEngine()
+@pytest.mark.parametrize("use_fallback_only", ENGINE_MODES)
+def test_piecewise_cases_and_lossless_roundtrip(use_fallback_only):
+    eng = OMMLEngine(use_fallback_only=use_fallback_only)
     tex = r"f(x) = \begin{cases} x^2, & x \geq 0 \\ -x, & x < 0 \end{cases}"
     pkg = eng.build_word_openxml(tex, math_font="STIX Two Math", display=True)
     assert 'w:ascii="STIX Two Math"' in pkg
@@ -41,9 +46,9 @@ def test_piecewise_cases_and_lossless_roundtrip():
     assert recovered == tex
 
 
-@requires_office_xsl
-def test_legacy_omml_fallback_decompiler():
-    eng = OMMLEngine()
+@pytest.mark.parametrize("use_fallback_only", ENGINE_MODES)
+def test_legacy_omml_fallback_decompiler(use_fallback_only):
+    eng = OMMLEngine(use_fallback_only=use_fallback_only)
     pkg = eng.build_word_openxml(r"\frac{\alpha + 1}{\sqrt{x^2 + 1}}", embed_metadata=False)
     assert eng.extract_latex_from_openxml(pkg) is None
     decompiled = eng.omml_to_latex_fallback(pkg)
@@ -53,23 +58,23 @@ def test_legacy_omml_fallback_decompiler():
     assert r"\alpha" in decompiled
 
 
-@requires_office_xsl
-def test_restyle_word_openxml_font():
-    eng = OMMLEngine()
+@pytest.mark.parametrize("use_fallback_only", ENGINE_MODES)
+def test_restyle_word_openxml_font(use_fallback_only):
+    eng = OMMLEngine(use_fallback_only=use_fallback_only)
     pkg = eng.build_word_openxml(r"\sum_{i=1}^n x_i", math_font="Cambria Math")
     restyled = eng.restyle_word_openxml_font(pkg, "Latin Modern Math")
     assert 'w:ascii="Latin Modern Math"' in restyled
     assert 'w:ascii="Cambria Math"' not in restyled
 
 
-@requires_office_xsl
-def test_zero_phantom_digits_and_full_catalog_compilation():
+@pytest.mark.parametrize("use_fallback_only", ENGINE_MODES)
+def test_zero_phantom_digits_and_full_catalog_compilation(use_fallback_only):
     import re
     import lxml.etree as ET
     from wordtex.latex_catalog import build_catalog
     from wordtex.omml_engine import M_NS
 
-    eng = OMMLEngine()
+    eng = OMMLEngine(use_fallback_only=use_fallback_only)
 
     # 1. Regression for `\int_{1}^{2} xdx`, `\int{1}{2}xdx`, `\sum_{i=1}^{n} x_i`, `\aligned`:
     #    ZERO `<m:phant>` nodes and exact digit conservation (never extra `'1'` digits!)
@@ -113,12 +118,12 @@ def test_zero_phantom_digits_and_full_catalog_compilation():
                 assert "\\" not in txt, f"Raw backslash leaked for {item.trigger}: {txt!r}"
 
 
-@requires_office_xsl
-def test_stem_domain_sugar_si_units_and_chemistry():
+@pytest.mark.parametrize("use_fallback_only", ENGINE_MODES)
+def test_stem_domain_sugar_si_units_and_chemistry(use_fallback_only):
     import lxml.etree as ET
     from wordtex.omml_engine import M_NS
 
-    eng = OMMLEngine()
+    eng = OMMLEngine(use_fallback_only=use_fallback_only)
 
     cases = [
         (r"g = \SI{9.8}{m/s^2}", ["9", "8", "m", "s", "2"]),
@@ -141,12 +146,12 @@ def test_stem_domain_sugar_si_units_and_chemistry():
             assert tok in joined, f"Expected {tok!r} in compiled OMML text {joined!r} for {tex}"
 
 
-@requires_office_xsl
-def test_native_alt_eq_integral_typography_and_nested_nary_decompile():
+@pytest.mark.parametrize("use_fallback_only", ENGINE_MODES)
+def test_native_alt_eq_integral_typography_and_nested_nary_decompile(use_fallback_only):
     import lxml.etree as ET
     from wordtex.omml_engine import M_NS, W_NS
 
-    eng = OMMLEngine()
+    eng = OMMLEngine(use_fallback_only=use_fallback_only)
     # 1. Display `<m:oMathPara>` (`Ctrl+Enter`): native `DisplayOperatorMinHeight` activates `integral.v1`
     xml_disp = eng.build_word_openxml(r"\int_{1}^{2} \hat{x} dx", math_font="Latin Modern Math", display=True)
     root_disp = ET.fromstring(xml_disp.encode("utf-8"))
@@ -216,12 +221,12 @@ def test_native_alt_eq_integral_typography_and_nested_nary_decompile():
     assert 'm:val="∑"' in xml_sumi and "i=1" in "".join(sumi_runs) and "lim" in sumi_runs and "∞" in "".join(sumi_runs)
 
 
-@requires_office_xsl
-def test_mynvim_config_shorthands_compile_zero_collision():
+@pytest.mark.parametrize("use_fallback_only", ENGINE_MODES)
+def test_mynvim_config_shorthands_compile_zero_collision(use_fallback_only):
     import lxml.etree as ET
     from wordtex.omml_engine import M_NS
 
-    eng = OMMLEngine()
+    eng = OMMLEngine(use_fallback_only=use_fallback_only)
     # Ensure standard \gg (≫) and \ll (≪) are NOT corrupted by Greek macros
     xml_rel = eng.build_word_openxml(r"x \gg y \ll z", macros=DEFAULT_MACROS)
     txt_rel = "".join((mt.text or "") for mt in ET.fromstring(xml_rel.encode("utf-8")).iter(f"{{{M_NS}}}t"))
@@ -246,12 +251,12 @@ def test_mynvim_config_shorthands_compile_zero_collision():
     assert 'm:val="∬"' in xml_nary and 'm:val="∭"' in xml_nary and "∇" in xml_nary and "𝐄" in xml_nary
 
 
-@requires_office_xsl
-def test_wps_strip_nary_height_strut_preserves_word_default():
+@pytest.mark.parametrize("use_fallback_only", ENGINE_MODES)
+def test_wps_strip_nary_height_strut_preserves_word_default(use_fallback_only):
     import lxml.etree as ET
     from wordtex.omml_engine import M_NS
 
-    eng = OMMLEngine()
+    eng = OMMLEngine(use_fallback_only=use_fallback_only)
     tex = r"\mathcal{L}(\theta) = \frac{1}{n}\sum_{i=1}^{n}(y_i - \hat{y}_i)^2 + \int_{0}^{1} x\,\mathrm{d}x"
 
     # Default (Microsoft Word) keeps the 3-row invisible `<m:eqArr>` height strut
