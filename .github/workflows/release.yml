@@ -75,7 +75,10 @@ jobs:
             Get-ChildItem -Path (Join-Path $sp $dropGlob) -Force -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
           }
           Remove-Item -Path (Join-Path $rtDir 'Scripts') -Recurse -Force -ErrorAction SilentlyContinue
-          Get-ChildItem -LiteralPath $rtDir -Recurse -File -Include '*.pdb', '*.pyi' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+          # NOTE: Never combine -LiteralPath with -Include in PowerShell 5.1 (it ignores -Include and matches ALL files!)
+          Get-ChildItem -LiteralPath $rtDir -Recurse -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.Extension -in '.pdb', '.pyi' } |
+            Remove-Item -Force -ErrorAction SilentlyContinue
           Get-ChildItem -LiteralPath $rtDir -Recurse -Directory -Filter '__pycache__' -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
 
           # Ensure required Qt plugins remain present
