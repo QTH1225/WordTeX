@@ -1152,3 +1152,19 @@ def test_logging_incremental_macros_fr_shorthand_refresh_and_diag_buttons(tmp_pa
     clip_text = _app.clipboard().text()
     assert "WPS 文字" in clip_text and "内置纯 Python 引擎已就绪" in clip_text
     dlg.close()
+
+
+def test_main_initializes_logging_before_pyqt5_and_launcher_guards():
+    from pathlib import Path
+
+    repo_root = Path(__file__).resolve().parent.parent
+    main_src = (repo_root / "wordtex" / "__main__.py").read_text(encoding="utf-8")
+    assert main_src.index("configure_logging()") < main_src.index("from PyQt5.QtCore import Qt")
+    assert main_src.index("install_exception_hook()") < main_src.index("from PyQt5.QtCore import Qt")
+    assert "MessageBoxW" in main_src
+
+    launcher_src = (repo_root / "installer" / "Launcher.cs").read_text(encoding="utf-8")
+    assert "WindowsApps" in launcher_src
+    assert "PYTHONUTF8" in launcher_src
+    assert "WaitForExit(1500)" in launcher_src
+    assert r"runtime\Scripts\pythonw.exe" in launcher_src

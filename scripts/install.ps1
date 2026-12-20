@@ -21,12 +21,17 @@ $RegRunKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 function Find-PythonRuntime {
     param([string]$PreferredRoot)
     if ($PreferredRoot) {
-        $embPy = Join-Path $PreferredRoot 'runtime\python.exe'
-        $embPyw = Join-Path $PreferredRoot 'runtime\pythonw.exe'
-        if ((Test-Path -LiteralPath $embPy) -or (Test-Path -LiteralPath $embPyw)) {
-            $usePy = if (Test-Path -LiteralPath $embPy) { $embPy } else { $embPyw }
-            $usePyw = if (Test-Path -LiteralPath $embPyw) { $embPyw } else { $embPy }
-            return [PSCustomObject]@{ Python = $usePy; Pythonw = $usePyw; IsEmbedded = $true }
+        foreach ($pair in @(
+            @{ Py = 'runtime\python.exe'; Pyw = 'runtime\pythonw.exe' },
+            @{ Py = 'runtime\Scripts\python.exe'; Pyw = 'runtime\Scripts\pythonw.exe' }
+        )) {
+            $embPy = Join-Path $PreferredRoot $pair.Py
+            $embPyw = Join-Path $PreferredRoot $pair.Pyw
+            if ((Test-Path -LiteralPath $embPy) -or (Test-Path -LiteralPath $embPyw)) {
+                $usePy = if (Test-Path -LiteralPath $embPy) { $embPy } else { $embPyw }
+                $usePyw = if (Test-Path -LiteralPath $embPyw) { $embPyw } else { $embPy }
+                return [PSCustomObject]@{ Python = $usePy; Pythonw = $usePyw; IsEmbedded = $true }
+            }
         }
     }
     $candidates = New-Object 'System.Collections.Generic.List[string]'
@@ -50,15 +55,25 @@ function Find-PythonRuntime {
         }
     }
 
+    $ranked = @()
     foreach ($py in ($candidates | Select-Object -Unique)) {
-        & $py -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)" 2>$null
-        if ($LASTEXITCODE -eq 0) {
-            $pyw = Join-Path (Split-Path -Parent $py) 'pythonw.exe'
-            if (-not (Test-Path -LiteralPath $pyw)) { $pyw = $py }
-            return [PSCustomObject]@{ Python = $py; Pythonw = $pyw; IsEmbedded = $false }
+        $minorTxt = & $py -c "import sys; print(sys.version_info[1] if sys.version_info[0] == 3 else -1)" 2>$null
+        if ($LASTEXITCODE -eq 0 -and $minorTxt -match '^\d+$') {
+            $minor = [int]$minorTxt
+            if ($minor -ge 10) {
+                $rank = switch ($minor) { 12 { 0 } 13 { 1 } 11 { 2 } 10 { 3 } default { 10 + $minor } }
+                $ranked += [PSCustomObject]@{ Rank = $rank; Python = $py }
+            }
         }
     }
-    throw '未找到 Python 3.10 或更高版本。请先安装 Python 3.10+。'
+    $best = $ranked | Sort-Object Rank | Select-Object -First 1
+    if ($best) {
+        $py = $best.Python
+        $pyw = Join-Path (Split-Path -Parent $py) 'pythonw.exe'
+        if (-not (Test-Path -LiteralPath $pyw)) { $pyw = $py }
+        return [PSCustomObject]@{ Python = $py; Pythonw = $pyw; IsEmbedded = $false }
+    }
+    throw '未找到 Python 3.10 或更高版本。推荐使用免环境的 WordTeX Standalone 独立版安装包，或安装 Python 3.12。'
 }
 
 function Find-WordExecutable {
@@ -329,29 +344,48 @@ if ((Test-Path -LiteralPath $csc) -and (Test-Path -LiteralPath $setupSrc)) {
     & $csc @uArgs "/out:$uninstExe" $setupSrc | Out-Null
 }
 
-# Write runtime.json
+# Ensure lightweight Python packages (prefer isolated <InstallDir>\runtime venv if system Python lacks deps)
+$depsCheckCode = 'import PyQt5.QtWidgets, PyQt5.QtNetwork, win32com.client, lxml.etree, latex2mathml'
+if (-not $rt.IsEmbedded) {
+    & $rt.Python -c $depsCheckCode 2>$null
+    if ($LASTEXITCODE -ne 0) {
+        $venvDir = Join-Path $targetDir 'runtime'
+        $venvPy = Join-Path $venvDir 'Scripts\python.exe'
+        $venvPyw = Join-Path $venvDir 'Scripts\pythonw.exe'
+        if (-not ((Test-Path -LiteralPath $venvPy) -and (Test-Path -LiteralPath $venvPyw))) {
+            Write-Output "正在安装目录创建独立运行环境（不改动系统 Python）：$venvDir"
+            & $rt.Python -m venv $venvDir 2>$null
+        }
+        if (Test-Path -LiteralPath $venvPy) {
+            $rt = [PSCustomObject]@{
+                Python = $venvPy
+                Pythonw = if (Test-Path -LiteralPath $venvPyw) { $venvPyw } else { $venvPy }
+                IsEmbedded = $false
+            }
+        }
+        & $rt.Python -c $depsCheckCode 2>$null
+        if ($LASTEXITCODE -ne 0) {
+            $reqFile = Join-Path $targetDir 'requirements.txt'
+            Write-Output "正在安装轻量 Python 依赖..."
+            & $rt.Python -m pip install --disable-pip-version-check --timeout 15 --retries 1 -r $reqFile -i https://pypi.tuna.tsinghua.edu.cn/simple
+            if ($LASTEXITCODE -ne 0) {
+                Write-Output "镜像源安装未成功，正在回退至官方 PyPI..."
+                & $rt.Python -m pip install --disable-pip-version-check --timeout 30 --retries 2 -r $reqFile -i https://pypi.org/simple
+            }
+            & $rt.Python -c $depsCheckCode 2>$null
+            if ($LASTEXITCODE -ne 0) {
+                throw 'Python 依赖安装或校验失败（注意：Python 3.14 可能尚无预编译 PyQt5 wheel）。请改用 Python 3.12，或直接下载免环境的 WordTeX Standalone 独立版安装包。'
+            }
+        }
+    }
+}
+
+# Write runtime.json after verifying the selected interpreter/venv
 $rtPayload = @{ python = $rt.Python; pythonw = $rt.Pythonw } | ConvertTo-Json
 [IO.File]::WriteAllText((Join-Path $targetDir 'runtime.json'), $rtPayload, (New-Object Text.UTF8Encoding($false)))
 
 # Silently install bundled OpenType TeX math font (Latin Modern Math) per-user
 Install-BundledMathFonts -AppRoot $targetDir
-
-# Ensure lightweight Python packages
-if (-not $rt.IsEmbedded) {
-    & $rt.Python -c "import PyQt5, win32com.client, lxml, latex2mathml" 2>$null
-    if ($LASTEXITCODE -ne 0) {
-        $reqFile = Join-Path $targetDir 'requirements.txt'
-        Write-Output "正在安装轻量 Python 依赖..."
-        & $rt.Python -m pip install --disable-pip-version-check --timeout 15 --retries 1 -r $reqFile -i https://pypi.tuna.tsinghua.edu.cn/simple
-        if ($LASTEXITCODE -ne 0) {
-            Write-Output "镜像源安装未成功，正在回退至官方 PyPI..."
-            & $rt.Python -m pip install --disable-pip-version-check --timeout 30 --retries 2 -r $reqFile -i https://pypi.org/simple
-            if ($LASTEXITCODE -ne 0) {
-                throw 'Python 依赖安装失败，请检查网络连接后重试或手动执行 pip install -r requirements.txt。'
-            }
-        }
-    }
-}
 
 # Read version from wordtex/__init__.py
 $initContent = [IO.File]::ReadAllText((Join-Path $targetDir 'wordtex\__init__.py'))

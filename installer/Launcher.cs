@@ -6,7 +6,6 @@ using System.Reflection;
 using System.Text;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
-using Microsoft.Win32;
 
 [assembly: AssemblyTitle("WordTeX")]
 [assembly: AssemblyDescription("WordTeX — TeX your Word")]
@@ -17,6 +16,10 @@ namespace WordTeXLauncher
 {
     internal static class Program
     {
+        private const string DepsCheckCode =
+            "import sys; assert sys.version_info >= (3, 10), f'Python {sys.version.split()[0]} < 3.10'; " +
+            "import PyQt5.QtWidgets, PyQt5.QtNetwork, win32com.client, lxml.etree, latex2mathml";
+
         [STAThread]
         private static int Main(string[] args)
         {
@@ -36,7 +39,10 @@ namespace WordTeXLauncher
             if (string.IsNullOrEmpty(pythonw) || !File.Exists(pythonw))
             {
                 MessageBox.Show(
-                    "未检测到可用的 Python 3.10+ 运行环境（pythonw.exe）。\n请安装 Python 3.10+ 或重新运行 WordTeX 安装程序绑定环境。",
+                    "未检测到可用的 Python 3.10+ 运行环境（pythonw.exe）。\n\n" +
+                    "请执行以下任一操作：\n" +
+                    "1. 下载并安装免环境的 WordTeX Standalone 独立版安装包（推荐）；\n" +
+                    "2. 或安装 Python 3.12（勾选 Add to PATH）后重新运行 WordTeX 安装程序。",
                     "WordTeX 运行环境提示",
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Warning);
@@ -53,12 +59,37 @@ namespace WordTeXLauncher
                     UseShellExecute = false,
                     CreateNoWindow = true
                 };
-                psi.EnvironmentVariables["WORDTEX_APP_ROOT"] = appDir;
-                Process.Start(psi);
+                ApplyPythonEnv(psi, appDir, pythonw);
+
+                using (var proc = Process.Start(psi))
+                {
+                    if (proc == null)
+                        throw new InvalidOperationException("无法创建 Python 进程。");
+
+                    // Catch immediate startup crashes (missing PyQt5 / DLL load error / Python < 3.10)
+                    // without attaching a blocking stderr pipe to a long-lived tray process.
+                    if (proc.WaitForExit(1500) && proc.ExitCode != 0)
+                    {
+                        string diag = ProbeStartupFailure(appDir, pythonw, proc.ExitCode);
+                        WriteLaunchLog(appDir, pythonw, proc.ExitCode, diag);
+                        MessageBox.Show(
+                            "WordTeX 启动失败（退出码 " + proc.ExitCode + "）。\n\n" +
+                            "当前 Python：" + pythonw + "\n" +
+                            diag + "\n\n" +
+                            "解决方法：\n" +
+                            "• 推荐改用免环境的 WordTeX Standalone 独立版安装包；\n" +
+                            "• 或在该环境中执行：pip install -r requirements.txt",
+                            "WordTeX 启动失败",
+                            MessageBoxButtons.OK,
+                            MessageBoxIcon.Error);
+                        return 4;
+                    }
+                }
                 return 0;
             }
             catch (Exception ex)
             {
+                WriteLaunchLog(appDir, pythonw, -1, ex.Message);
                 MessageBox.Show(
                     "启动 WordTeX 失败：\n" + ex.Message,
                     "WordTeX 启动错误",
@@ -68,12 +99,102 @@ namespace WordTeXLauncher
             }
         }
 
+        private static void ApplyPythonEnv(ProcessStartInfo psi, string appDir, string pythonw)
+        {
+            psi.EnvironmentVariables["WORDTEX_APP_ROOT"] = appDir;
+            psi.EnvironmentVariables["PYTHONUTF8"] = "1";
+
+            string pyDir = Path.GetDirectoryName(pythonw) ?? "";
+            if (!string.IsNullOrEmpty(pyDir))
+            {
+                var extraPaths = new List<string> { pyDir };
+                // Support Conda (`Library\bin`), venv (`..`), and `Scripts` DLL resolution
+                string libBin = Path.Combine(pyDir, "Library", "bin");
+                if (Directory.Exists(libBin)) extraPaths.Add(libBin);
+                string scripts = Path.Combine(pyDir, "Scripts");
+                if (Directory.Exists(scripts)) extraPaths.Add(scripts);
+                string curPath = psi.EnvironmentVariables["PATH"] ?? Environment.GetEnvironmentVariable("PATH") ?? "";
+                psi.EnvironmentVariables["PATH"] = string.Join(";", extraPaths) + ";" + curPath;
+            }
+        }
+
+        private static string ProbeStartupFailure(string appDir, string pythonw, int exitCode)
+        {
+            string pyDir = Path.GetDirectoryName(pythonw) ?? "";
+            string pyConsole = Path.Combine(pyDir, "python.exe");
+            if (!File.Exists(pyConsole))
+                return "请检查当前 Python 环境是否已安装 PyQt5、pywin32、lxml 与 latex2mathml（注意：Python 3.14 可能尚无预编译 PyQt5 wheel，推荐使用 Python 3.12）。";
+
+            try
+            {
+                var probePsi = new ProcessStartInfo
+                {
+                    FileName = pyConsole,
+                    Arguments = "-c \"" + DepsCheckCode + "\"",
+                    WorkingDirectory = appDir,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true
+                };
+                ApplyPythonEnv(probePsi, appDir, pythonw);
+
+                var errBuf = new StringBuilder();
+                using (var p = Process.Start(probePsi))
+                {
+                    if (p == null) return "依赖检测未能启动。";
+                    p.ErrorDataReceived += (s, e) => { if (e.Data != null && errBuf.Length < 4096) lock (errBuf) errBuf.AppendLine(e.Data); };
+                    p.BeginErrorReadLine();
+                    if (!p.WaitForExit(6000))
+                    {
+                        try { p.Kill(); } catch { }
+                        return "依赖检测超时，请查看 config\\wordtex.log。";
+                    }
+                    p.WaitForExit();
+                    if (p.ExitCode != 0)
+                    {
+                        string rawErr;
+                        lock (errBuf) rawErr = errBuf.ToString().Trim();
+                        if (rawErr.Length > 420) rawErr = rawErr.Substring(rawErr.Length - 420);
+                        return "依赖检查未通过：\n" + (string.IsNullOrEmpty(rawErr) ? ("退出码 " + p.ExitCode) : rawErr);
+                    }
+                }
+            }
+            catch { }
+
+            return "依赖包检查正常，但程序启动后退出（退出码 " + exitCode + "），请查看 config\\wordtex.log 获取详细堆栈。";
+        }
+
+        private static void WriteLaunchLog(string appDir, string pythonw, int exitCode, string detail)
+        {
+            try
+            {
+                string cfgDir = Path.Combine(appDir, "config");
+                Directory.CreateDirectory(cfgDir);
+                string logPath = Path.Combine(cfgDir, "wordtex_launch.log");
+                string line = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") +
+                    " [ERROR] Launcher: pythonw=" + pythonw + " exit=" + exitCode +
+                    Environment.NewLine + detail + Environment.NewLine + Environment.NewLine;
+                File.AppendAllText(logPath, line, new UTF8Encoding(false));
+            }
+            catch { }
+        }
+
+        private static bool IsStoreStub(string exePath)
+        {
+            return string.IsNullOrEmpty(exePath)
+                || exePath.IndexOf("WindowsApps", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
         private static string ResolvePythonw(string appDir)
         {
-            // 0. Prefer embedded standalone runtime (`<InstallDir>\runtime\pythonw.exe`) first for zero-dependency portability
-            string bundledPyw = Path.Combine(appDir, "runtime", "pythonw.exe");
-            if (File.Exists(bundledPyw))
-                return bundledPyw;
+            // 0. Prefer embedded standalone runtime (`runtime\pythonw.exe`) or dedicated venv (`runtime\Scripts\pythonw.exe`)
+            foreach (string rel in new[] { @"runtime\pythonw.exe", @"runtime\Scripts\pythonw.exe" })
+            {
+                string bundledPyw = Path.Combine(appDir, rel);
+                if (File.Exists(bundledPyw) && !IsStoreStub(bundledPyw))
+                    return bundledPyw;
+            }
 
             // 1. Check runtime.json written by installer
             string runtimeJson = Path.Combine(appDir, "runtime.json");
@@ -86,14 +207,14 @@ namespace WordTeXLauncher
                     if (dict != null && dict.ContainsKey("pythonw"))
                     {
                         string cand = Convert.ToString(dict["pythonw"]);
-                        if (!string.IsNullOrEmpty(cand) && File.Exists(cand))
+                        if (!string.IsNullOrEmpty(cand) && File.Exists(cand) && !IsStoreStub(cand))
                             return cand;
                     }
                 }
                 catch { }
             }
 
-            // 2. Search PATH and common Python / Conda directories
+            // 2. Search PATH and common Python / Conda directories (skipping Microsoft Store 0-byte stubs)
             var candidates = new List<string>();
             string pathEnv = Environment.GetEnvironmentVariable("PATH") ?? "";
             foreach (string seg in pathEnv.Split(new[] { ';' }, StringSplitOptions.RemoveEmptyEntries))
@@ -101,7 +222,7 @@ namespace WordTeXLauncher
                 try
                 {
                     string p = Path.Combine(seg.Trim(), "pythonw.exe");
-                    if (File.Exists(p)) candidates.Add(p);
+                    if (File.Exists(p) && !IsStoreStub(p)) candidates.Add(p);
                 }
                 catch { }
             }
@@ -114,7 +235,7 @@ namespace WordTeXLauncher
                     foreach (string sub in Directory.GetDirectories(localPrograms, "Python3*"))
                     {
                         string p = Path.Combine(sub, "pythonw.exe");
-                        if (File.Exists(p)) candidates.Add(p);
+                        if (File.Exists(p) && !IsStoreStub(p)) candidates.Add(p);
                     }
                 }
                 catch { }
@@ -125,13 +246,13 @@ namespace WordTeXLauncher
                 foreach (string rel in new[] { "Anaconda3", "Miniconda3", "ProgramData\\anaconda3", "ProgramData\\miniconda3" })
                 {
                     string p = Path.Combine(drive, rel, "pythonw.exe");
-                    if (File.Exists(p)) candidates.Add(p);
+                    if (File.Exists(p) && !IsStoreStub(p)) candidates.Add(p);
                 }
             }
 
             foreach (string cand in candidates)
             {
-                if (File.Exists(cand)) return cand;
+                if (File.Exists(cand) && !IsStoreStub(cand)) return cand;
             }
             return null;
         }

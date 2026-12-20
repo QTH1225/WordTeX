@@ -19,7 +19,32 @@ if sys.stdout is None:
 if sys.stderr is None:
     sys.stderr = open(os.devnull, "w", encoding="utf-8")
 
-# 2. Configure native fractional High-DPI BEFORE importing PyQt5!
+# 2. Initialize stdlib rotating log & crash hook BEFORE importing PyQt5 so missing
+#    dependencies or DLL load errors are NEVER swallowed silently under pythonw.exe!
+def _show_fatal_startup_dialog(title: str, message: str) -> None:
+    if sys.platform == "win32":
+        try:
+            ctypes.windll.user32.MessageBoxW(None, message, title, 0x00000010)
+            return
+        except Exception:
+            pass
+    try:
+        sys.stderr.write(f"{title}: {message}\n")
+    except Exception:
+        pass
+
+
+_EARLY_LOG = None
+try:
+    from wordtex.logger import configure_logging, get_logger, install_exception_hook
+
+    configure_logging()
+    install_exception_hook()
+    _EARLY_LOG = get_logger("main")
+except Exception:
+    _EARLY_LOG = None
+
+# 3. Configure native fractional High-DPI BEFORE importing PyQt5!
 os.environ["QT_ENABLE_HIGHDPI_SCALING"] = "1"
 os.environ["QT_AUTO_SCREEN_SCALE_FACTOR"] = "1"
 os.environ["QT_SCALE_FACTOR_ROUNDING_POLICY"] = "PassThrough"
@@ -42,9 +67,21 @@ if sys.platform == "win32":
         except Exception:
             pass
 
-from PyQt5.QtCore import Qt
-from PyQt5.QtNetwork import QLocalSocket
-from PyQt5.QtWidgets import QApplication, QMessageBox
+try:
+    from PyQt5.QtCore import Qt
+    from PyQt5.QtNetwork import QLocalSocket
+    from PyQt5.QtWidgets import QApplication, QMessageBox
+except Exception as _qt_exc:
+    if _EARLY_LOG is not None:
+        _EARLY_LOG.exception("Failed to import PyQt5 runtime")
+    _show_fatal_startup_dialog(
+        "WordTeX 启动失败（缺少运行依赖）",
+        f"无法加载 PyQt5 界面组件：{_qt_exc}\n\n"
+        f"当前 Python：{sys.executable}\n"
+        "请执行 pip install -r requirements.txt 补齐依赖，"
+        "或改用免环境的 WordTeX Standalone 独立版安装包。",
+    )
+    raise SystemExit(1)
 
 QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
 QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
@@ -53,11 +90,22 @@ if hasattr(QApplication, "setHighDpiScaleFactorRoundingPolicy"):
         Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
     )
 
-from wordtex.config import ensure_bundled_fonts_loaded_in_qt
-from wordtex.logger import configure_logging, get_logger, install_exception_hook
-from wordtex.ui.icons import create_wordtex_icon
-from wordtex.ui.tray_app import WordTeXTrayApp
-from wordtex.ui.win11_dwm import configure_font_fallbacks, make_ui_font
+try:
+    from wordtex.config import ensure_bundled_fonts_loaded_in_qt
+    from wordtex.ui.icons import create_wordtex_icon
+    from wordtex.ui.tray_app import WordTeXTrayApp
+    from wordtex.ui.win11_dwm import configure_font_fallbacks, make_ui_font
+except Exception as _mod_exc:
+    if _EARLY_LOG is not None:
+        _EARLY_LOG.exception("Failed to import WordTeX modules")
+    _show_fatal_startup_dialog(
+        "WordTeX 启动失败（缺少运行依赖）",
+        f"无法加载运行组件：{_mod_exc}\n\n"
+        f"当前 Python：{sys.executable}\n"
+        "请执行 pip install -r requirements.txt 补齐依赖，"
+        "或改用免环境的 WordTeX Standalone 独立版安装包。",
+    )
+    raise SystemExit(1)
 
 MUTEX_NAME = "Local\\WordTeX_SingleInstance_Mutex_v1"
 IPC_SERVER_NAME = "WordTeX_IPC_v1"
@@ -79,9 +127,7 @@ def _notify_existing_instance() -> bool:
 def main() -> int:
     app = QApplication(sys.argv)
     app.setApplicationName("WordTeX")
-    configure_logging()
-    install_exception_hook()
-    log = get_logger("main")
+    log = _EARLY_LOG if _EARLY_LOG is not None else get_logger("main")
     # Global window icon so taskbar, Alt+Tab, and dialogs always display WordTeX's ∑ emblem
     app.setWindowIcon(create_wordtex_icon(paused=False))
     # Global crisp ClearType UI font + explicit YaHei UI CJK substitutions (zero SimSun fallback!)
