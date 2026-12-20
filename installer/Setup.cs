@@ -350,21 +350,55 @@ namespace WordTeXSetup
             return -1;
         }
 
+        private static void ExtractToFileWithRetry(ZipArchiveEntry ze, string destFile)
+        {
+            for (int attempt = 0; attempt < 5; attempt++)
+            {
+                try
+                {
+                    ze.ExtractToFile(destFile, true);
+                    return;
+                }
+                catch (IOException)
+                {
+                    if (attempt >= 4) throw;
+                    System.Threading.Thread.Sleep(200);
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    if (attempt >= 4) throw;
+                    System.Threading.Thread.Sleep(200);
+                }
+            }
+        }
+
         private static bool HasRequiredDeps(string pyExe)
         {
             try
             {
+                string pyDir = Path.GetDirectoryName(pyExe) ?? "";
                 var checkPsi = new ProcessStartInfo
                 {
                     FileName = pyExe,
                     Arguments = "-c \"import PyQt5.QtWidgets, PyQt5.QtNetwork, win32com.client, lxml.etree, latex2mathml\"",
+                    WorkingDirectory = !string.IsNullOrEmpty(pyDir) ? pyDir : Environment.CurrentDirectory,
                     UseShellExecute = false,
                     CreateNoWindow = true
                 };
+                checkPsi.EnvironmentVariables["PYTHONUTF8"] = "1";
+                if (!string.IsNullOrEmpty(pyDir))
+                {
+                    var extra = new List<string> { pyDir };
+                    string libBin = Path.Combine(pyDir, "Library", "bin");
+                    if (Directory.Exists(libBin)) extra.Add(libBin);
+                    string curPath = checkPsi.EnvironmentVariables["PATH"] ?? Environment.GetEnvironmentVariable("PATH") ?? "";
+                    checkPsi.EnvironmentVariables["PATH"] = string.Join(";", extra) + ";" + curPath;
+                }
                 using (var p = Process.Start(checkPsi))
                 {
                     if (p == null) return false;
-                    if (!p.WaitForExit(8000)) { try { p.Kill(); } catch { } return false; }
+                    // Allow generous time for cold-start Windows Defender scans of newly extracted DLLs/PYDs
+                    if (!p.WaitForExit(25000)) { try { p.Kill(); } catch { } return false; }
                     return p.ExitCode == 0;
                 }
             }
@@ -627,7 +661,7 @@ namespace WordTeXSetup
                                 string destParent = Path.GetDirectoryName(destFile);
                                 if (!string.IsNullOrEmpty(destParent)) Directory.CreateDirectory(destParent);
                                 RemoveIfCaseMismatch(destFile);
-                                ze.ExtractToFile(destFile, true);
+                                ExtractToFileWithRetry(ze, destFile);
                                 string expHash;
                                 if (expectedHashes.TryGetValue(rel, out expHash) && !string.IsNullOrEmpty(expHash))
                                 {
@@ -741,8 +775,10 @@ namespace WordTeXSetup
             string venvPy = Path.Combine(fullInstall, "runtime", "Scripts", "python.exe");
             string venvPyw = Path.Combine(fullInstall, "runtime", "Scripts", "pythonw.exe");
 
+            bool usedEmbeddedRuntime = false;
             if (File.Exists(embeddedPyw) || File.Exists(embeddedPy))
             {
+                usedEmbeddedRuntime = true;
                 string usePy = File.Exists(embeddedPy) ? embeddedPy : embeddedPyw;
                 string usePyw = File.Exists(embeddedPyw) ? embeddedPyw : embeddedPy;
                 var ser = new JavaScriptSerializer();
@@ -855,10 +891,17 @@ namespace WordTeXSetup
 
             if (!envReady)
             {
+                if (usedEmbeddedRuntime)
+                {
+                    throw new InvalidOperationException(
+                        "内置独立运行环境自检未通过（PyQt5、pywin32、lxml 或 latex2mathml 加载失败或超时）。\n" +
+                        "可能原因：杀毒软件拦截了刚解压的 DLL/PYD 文件，或磁盘空间不足/安装包损坏。\n" +
+                        "请将安装目录加入杀软白名单后重新运行安装程序（推荐使用纯英文或短路径）。");
+                }
                 throw new InvalidOperationException(
                     "程序文件已部署，但 Python 3.10+ 运行环境或依赖包（PyQt5、pywin32、lxml、latex2mathml）未能自动就绪。\n" +
                     "注意：Python 3.14 可能尚无预编译 PyQt5 wheel。\n" +
-                    "请检查网络后重试、改用 Python 3.12，或直接下载免环境的 WordTeX Standalone 独立版安装包。");
+                    "请检查网络后重试、改用 Python 3.12，或直接下载免 Python 独立版安装包。");
             }
 
             log("安装完成！");
