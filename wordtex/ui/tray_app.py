@@ -7,9 +7,11 @@ until the user actually invokes them."""
 from __future__ import annotations
 
 import inspect
+import threading
+import time
 from typing import TYPE_CHECKING, Any, Optional, Tuple
 
-from PyQt5.QtCore import QTimer
+from PyQt5.QtCore import QObject, QTimer, pyqtSignal
 from PyQt5.QtGui import QCursor
 from PyQt5.QtNetwork import QLocalServer
 from PyQt5.QtWidgets import QApplication, QSystemTrayIcon
@@ -28,7 +30,16 @@ _log = get_logger("tray_app")
 if TYPE_CHECKING:
     from wordtex.ui.floating_window import WordTeXPopup
     from wordtex.ui.tray_flyout import TrayFlyoutMenu
+    from wordtex.updater import UpdateCheckResult
     from wordtex.word_bridge import EditSessionContext, WordBridge
+
+
+UPDATE_CHECK_INTERVAL_SECONDS = 86400.0
+UPDATE_CHECK_STARTUP_DELAY_MS = 45000
+
+
+class _UpdateCheckBridge(QObject):
+    finished = pyqtSignal(object)
 
 
 class WordTeXTrayApp:
@@ -45,6 +56,11 @@ class WordTeXTrayApp:
         self._flyout: Optional["TrayFlyoutMenu"] = None
         self._settings_dlg: Optional[Any] = None
         self._ipc_server: Optional[QLocalServer] = None
+        self._pending_update: Optional["UpdateCheckResult"] = None
+        self._toast_opens_about: bool = False
+        self._update_check_inflight: bool = False
+        self._update_bridge = _UpdateCheckBridge(self.app)
+        self._update_bridge.finished.connect(self._on_silent_update_check_done)
 
         self.hook = WordKeyboardHook(
             trigger_mode=self.config.trigger_mode,
@@ -93,6 +109,8 @@ class WordTeXTrayApp:
             from wordtex.ui.tray_flyout import TrayFlyoutMenu
             self._flyout = TrayFlyoutMenu(self.config)
             self._flyout.apply_config(self.config, paused=self.hook.paused)
+            if self._pending_update is not None and self._pending_update.release is not None:
+                self._flyout.set_update_available(self._pending_update.release.version)
             self._flyout.summon_requested.connect(self.on_word_edit_or_new)
             self._flyout.convert_latex_requested.connect(self.batch_convert_selection_latex)
             self._flyout.export_latex_requested.connect(self.export_selection_as_latex)
@@ -116,6 +134,7 @@ class WordTeXTrayApp:
             f"WordTeX v{__version__} — Word LaTeX 公式助手 ({self.config.math_font} · 编辑 {hotkey_short})"
         )
         self.tray.activated.connect(self._on_tray_activated)
+        self.tray.messageClicked.connect(self._on_tray_message_clicked)
         self.tray.show()
 
     def _setup_ipc_server(self) -> None:
@@ -178,9 +197,66 @@ class WordTeXTrayApp:
                 QSystemTrayIcon.Warning,
                 4000,
             )
-        # Release one-time startup pages back to Windows once idle in tray & run silent UIPI check
+        # Release one-time startup pages back to Windows once idle in tray & run silent checks
         QTimer.singleShot(1400, trim_process_working_set)
         QTimer.singleShot(2600, self._silent_uipi_health_check)
+        QTimer.singleShot(UPDATE_CHECK_STARTUP_DELAY_MS, self._maybe_silent_update_check)
+
+    def _on_tray_message_clicked(self) -> None:
+        if self._toast_opens_about:
+            self._toast_opens_about = False
+            self.open_settings(initial_page=4)
+
+    def _maybe_silent_update_check(self, force: bool = False) -> None:
+        if not self.config.auto_check_updates or self._update_check_inflight:
+            return
+        now = time.time()
+        if not force and (now - float(self.config.last_update_check_ts or 0.0)) < UPDATE_CHECK_INTERVAL_SECONDS:
+            return
+        self._update_check_inflight = True
+
+        def _worker() -> None:
+            try:
+                from wordtex.updater import check_latest_release
+
+                res = check_latest_release(current_version=__version__, timeout=8.0)
+            except Exception as exc:
+                _log.debug("Silent update check failed: %s", exc)
+                res = None
+            self._update_bridge.finished.emit(res)
+
+        threading.Thread(target=_worker, name="WordTeXSilentUpdateCheck", daemon=True).start()
+
+    def _on_silent_update_check_done(self, res: Any) -> None:
+        self._update_check_inflight = False
+        self.config.last_update_check_ts = time.time()
+        should_save = True
+        if res is not None and res.ok and res.has_update and res.release is not None:
+            ver = str(res.release.version).strip().lstrip("vV")
+            self._pending_update = res
+            if self._flyout is not None:
+                self._flyout.set_update_available(ver)
+            if self._settings_dlg is not None:
+                self._settings_dlg.apply_pending_update(res)
+            if ver and ver != str(self.config.last_notified_version or "").strip().lstrip("vV"):
+                self.config.last_notified_version = ver
+                self._toast_opens_about = True
+                self.tray.showMessage(
+                    f"发现 WordTeX 新版本 v{ver}",
+                    f"点击打开「关于与更新」一键升级（当前 v{__version__}）。",
+                    QSystemTrayIcon.Information,
+                    6000,
+                )
+            _log.info("Silent update check found v%s (current v%s)", ver, __version__)
+        elif res is not None and res.ok and not res.has_update:
+            self._pending_update = None
+            if self._flyout is not None:
+                self._flyout.set_update_available("")
+        if should_save:
+            try:
+                self.config.save()
+            except OSError as exc:
+                _log.debug("Failed saving update check timestamp: %s", exc)
 
     def _silent_uipi_health_check(self) -> None:
         try:
@@ -294,17 +370,25 @@ class WordTeXTrayApp:
         hotkey_short = format_hotkey_display(self.config.edit_hotkey, spaced=False)
         self.tray.setToolTip(f"WordTeX v{__version__} ({state} · {self.config.math_font} · {hotkey_short})")
 
-    def open_settings(self) -> None:
+    def open_settings(self, initial_page: Optional[int] = None) -> None:
         if self._flyout is not None:
             self._flyout.hide()
         if self._settings_dlg is not None:
             if self._settings_dlg.isVisible():
+                if initial_page is not None:
+                    self._settings_dlg.select_page(initial_page)
+                if self._pending_update is not None:
+                    self._settings_dlg.apply_pending_update(self._pending_update)
                 if self._settings_dlg.isMinimized():
                     self._settings_dlg.showNormal()
                 self._settings_dlg.raise_()
                 self._settings_dlg.activateWindow()
                 return
             self._settings_dlg.refresh_for_reopen(self.config)
+            if self._pending_update is not None:
+                self._settings_dlg.apply_pending_update(self._pending_update)
+            if initial_page is not None:
+                self._settings_dlg.select_page(initial_page)
             self._settings_dlg.present_without_flash()
             return
         from wordtex.ui.settings_dialog import SettingsDialog
@@ -319,6 +403,10 @@ class WordTeXTrayApp:
             usage_store=self._usage_store,
         )
         self._settings_dlg.finished.connect(self._on_settings_closed)
+        if self._pending_update is not None:
+            self._settings_dlg.apply_pending_update(self._pending_update)
+        if initial_page is not None:
+            self._settings_dlg.select_page(initial_page)
         self._settings_dlg.present_without_flash()
 
     def _run_diagnostics_snapshot(self) -> dict:

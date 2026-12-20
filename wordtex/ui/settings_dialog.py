@@ -1686,6 +1686,16 @@ class SettingsDialog(QDialog):
         uv.addWidget(self.update_notes_box)
 
         cv_v.addWidget(upd_wrap)
+        cv_v.addWidget(_make_divider())
+
+        self.sw_auto_update = FluentToggleSwitch(checked=True)
+        cv_v.addWidget(
+            _make_setting_row(
+                "后台自动检查更新",
+                "每天静默检测一次新版本，每个版本仅在托盘轻提醒一次，不弹窗打断写作",
+                self.sw_auto_update,
+            )
+        )
 
         # Card 2: Project Information
         card_proj = _make_card()
@@ -1989,6 +1999,7 @@ class SettingsDialog(QDialog):
         self.lbl_update_status.setStyleSheet(f"color: {self._pal.text_primary};")
         if res.has_update and res.release is not None:
             self._update_state = "available"
+            self._set_about_nav_badge(True)
             rel = res.release
             pub_info = f" · 发布于 {rel.published_at}" if rel.published_at else ""
             if rel.installer_url:
@@ -2005,6 +2016,7 @@ class SettingsDialog(QDialog):
             self.status_hint.setText(f"发现新版本 WordTeX v{rel.version}，可在“关于与更新”中一键升级。")
         else:
             self._update_state = "up_to_date"
+            self._set_about_nav_badge(False)
             self._set_update_button_mode("检查更新", primary=False, enabled=True)
             self.update_notes_box.hide()
             self.lbl_update_status.setText("✓ " + (res.message or f"当前已是最新版本 (v{__version__})"))
@@ -2150,7 +2162,7 @@ class SettingsDialog(QDialog):
         ):
             cmb.currentIndexChanged.connect(lambda _idx: self._instant_apply_settings())
         self.cmb_font.currentTextChanged.connect(lambda _t: self._instant_apply_settings())
-        for sw in (self.sw_preview, self.sw_autopair, self.sw_display_style):
+        for sw in (self.sw_preview, self.sw_autopair, self.sw_display_style, self.sw_auto_update):
             sw.toggled.connect(lambda _c: self._instant_apply_settings())
         self.sw_autostart.toggled.connect(self._on_autostart_toggled)
         self.tbl_macros.itemChanged.connect(self._on_macro_table_item_changed)
@@ -2185,6 +2197,7 @@ class SettingsDialog(QDialog):
         self.config.numbering_style = str(self.cmb_numbering.currentData() or "paren")
         self.config.show_live_preview = self.sw_preview.isChecked()
         self.config.auto_pair_braces = self.sw_autopair.isChecked()
+        self.config.auto_check_updates = self.sw_auto_update.isChecked()
         self.config.custom_macros = macros
         self.config.macro_categories = cats
         self._update_macro_category_counts()
@@ -2294,7 +2307,7 @@ class SettingsDialog(QDialog):
         skin_pal = get_skin_palette(self._selected_popup_skin)
         self.skin_name_lbl.setText(f"已选：{skin_pal.name}")
 
-        for sw in (self.sw_preview, self.sw_autopair, self.sw_autostart, self.sw_display_style):
+        for sw in (self.sw_preview, self.sw_autopair, self.sw_autostart, self.sw_display_style, self.sw_auto_update):
             sw.set_theme(pal.accent, dark, knob_on_hex=pal.accent_fg)
 
         for cmb in (
@@ -2675,6 +2688,7 @@ class SettingsDialog(QDialog):
         self.sw_preview.setChecked(self.config.show_live_preview)
         self.sw_autopair.setChecked(self.config.auto_pair_braces)
         self.sw_autostart.setChecked(is_autostart_enabled())
+        self.sw_auto_update.setChecked(bool(self.config.auto_check_updates))
 
         self._populate_macros_table(self.config.custom_macros, self.config.macro_categories)
 
@@ -3007,6 +3021,20 @@ class SettingsDialog(QDialog):
             rh.addWidget(k_lbl, 1)
             rh.addWidget(v_lbl, 0, Qt.AlignRight)
             self._diag_rows_box.addWidget(row_w)
+
+    def select_page(self, index: int) -> None:
+        if 0 <= index < len(self._nav_buttons):
+            self._nav_buttons[index].setChecked(True)
+            self.pages.setCurrentIndex(index)
+
+    def _set_about_nav_badge(self, has_update: bool) -> None:
+        if len(self._nav_buttons) > 4:
+            self._nav_buttons[4].setText("关于与更新  •" if has_update else "关于与更新")
+
+    def apply_pending_update(self, res: UpdateCheckResult) -> None:
+        if self._update_state in ("downloading", "ready"):
+            return
+        self._on_update_check_done(res)
 
     def _open_directory_safely(self, target_dir: Path, label: str = "目录") -> None:
         try:

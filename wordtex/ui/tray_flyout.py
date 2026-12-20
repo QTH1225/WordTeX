@@ -43,6 +43,7 @@ class MinimalMenuRow(QPushButton):
         super().__init__(parent)
         self.row_title = title
         self.shortcut_hint = shortcut_hint
+        self._badge_dot = False
         self._hovered = False
         self._kb_active = False
         self._pal: ThemePalette = DARK_PALETTE
@@ -63,6 +64,11 @@ class MinimalMenuRow(QPushButton):
     def set_shortcut_hint(self, hint: str) -> None:
         self.shortcut_hint = hint
         self.update()
+
+    def set_badge_dot(self, visible: bool) -> None:
+        if self._badge_dot != visible:
+            self._badge_dot = visible
+            self.update()
 
     def set_kb_active(self, active: bool) -> None:
         if self._kb_active != active:
@@ -97,7 +103,15 @@ class MinimalMenuRow(QPushButton):
             hint_w = p.fontMetrics().horizontalAdvance(self.shortcut_hint) + 2.0
             hint_rect = QRectF(self.width() - right_pad - hint_w, 0, hint_w, self.height())
             p.drawText(hint_rect, Qt.AlignVCenter | Qt.AlignRight, self.shortcut_hint)
-            right_pad += hint_w + 8.0
+            right_pad += hint_w + 6.0
+        if self._badge_dot:
+            dot_d = 6.0
+            dot_x = self.width() - right_pad - dot_d
+            dot_y = (self.height() - dot_d) / 2.0
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor("#3B82F6" if self._pal.dark else "#2563EB"))
+            p.drawEllipse(QRectF(dot_x, dot_y, dot_d, dot_d))
+            right_pad += dot_d + 8.0
 
         p.setFont(make_ui_font(13, QFont.Normal))
         p.setPen(QColor(self._pal.text_primary))
@@ -127,6 +141,7 @@ class TrayFlyoutMenu(QWidget):
         )
         self.config = config
         self._paused = False
+        self._available_update_version = ""
         self._pal: ThemePalette = DARK_PALETTE
         self._rows: list[MinimalMenuRow] = []
         self._kb_index: int = -1
@@ -256,6 +271,16 @@ class TrayFlyoutMenu(QWidget):
         if config.theme == "dark" or _is_taskbar_dark():
             return DARK_PALETTE
         return get_skin_palette("mono_light")
+
+    def set_update_available(self, version: str) -> None:
+        clean = (version or "").strip().lstrip("vV")
+        self._available_update_version = clean
+        if clean:
+            self.row_settings.set_shortcut_hint(f"v{clean}")
+            self.row_settings.set_badge_dot(True)
+        else:
+            self.row_settings.set_shortcut_hint("")
+            self.row_settings.set_badge_dot(False)
 
     def apply_config(self, config: WordTeXConfig, paused: bool | None = None) -> None:
         self.config = config

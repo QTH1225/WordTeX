@@ -511,6 +511,11 @@ class WordTeXConfig:
     # Show live rendered equation preview inside popup
     show_live_preview: bool = True
 
+    # Passive background update check (once per 24h, at most one non-modal tray notice per version)
+    auto_check_updates: bool = True
+    last_update_check_ts: float = 0.0
+    last_notified_version: str = ""
+
     # When to expand custom macro shorthands inside the input box:
     # "keep" (keep shorthand, expand on preview & insert) |
     # "on_tab" (expand when accepting with Tab) |

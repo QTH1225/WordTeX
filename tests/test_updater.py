@@ -319,3 +319,67 @@ def test_download_update_installer_sha256_fail_closed_and_host_check(tmp_path, m
     res_san = check_latest_release(current_version="0.3.0")
     assert res_san.ok and res_san.release is not None
     assert res_san.release.html_url.startswith("https://github.com/")
+
+
+def test_passive_update_notification_dedup_and_ui_badges(monkeypatch):
+    from PyQt5.QtWidgets import QApplication
+    from wordtex.config import WordTeXConfig
+    from wordtex.ui.settings_dialog import SettingsDialog
+    from wordtex.ui.tray_app import WordTeXTrayApp
+    from wordtex.ui.tray_flyout import TrayFlyoutMenu
+
+    app = QApplication.instance() or QApplication([])
+    cfg = WordTeXConfig(theme="dark", auto_check_updates=True)
+
+    # 1. TrayFlyoutMenu subtle dot + version hint
+    flyout = TrayFlyoutMenu(cfg)
+    flyout.set_update_available("0.3.2")
+    assert flyout.row_settings.shortcut_hint == "v0.3.2"
+    assert flyout.row_settings._badge_dot is True
+    flyout.set_update_available("")
+    assert flyout.row_settings.shortcut_hint == ""
+    assert flyout.row_settings._badge_dot is False
+    flyout.close()
+
+    # 2. SettingsDialog pre-loads pending update & exposes auto-update toggle
+    dlg = SettingsDialog(
+        config=cfg,
+        on_save_cb=lambda _c: None,
+        on_batch_font_cb=lambda _f: (True, "OK", 0),
+        auto_persist=False,
+    )
+    rel = ReleaseInfo(
+        version="0.3.2",
+        tag_name="v0.3.2",
+        name="WordTeX v0.3.2",
+        body="- 后台静默更新检查",
+        html_url="https://github.com/QTH1225/WordTeX/releases/tag/v0.3.2",
+        published_at="2026-12-21",
+        installer_name="WordTeX-0.3.2-Setup.exe",
+        installer_url="https://github.com/QTH1225/WordTeX/releases/download/v0.3.2/WordTeX-0.3.2-Setup.exe",
+        installer_size=70000000,
+        sha256_url="https://github.com/QTH1225/WordTeX/releases/download/v0.3.2/SHA256SUMS.txt",
+    )
+    upd_res = UpdateCheckResult(ok=True, has_update=True, current_version="0.3.1", release=rel, message="发现新版本 v0.3.2")
+    assert dlg.sw_auto_update.isChecked() is True
+    dlg.select_page(4)
+    dlg.apply_pending_update(upd_res)
+    assert dlg.pages.currentIndex() == 4
+    assert dlg.nav_group.button(4).text() == "关于与更新  •"
+    assert dlg.btn_update_action.text() == "立即下载升级"
+    dlg.sw_auto_update.setChecked(False)
+    assert dlg.config.auto_check_updates is False
+    dlg.close()
+
+    # 3. Single toast notification per version (no nagging repeat)
+    toasts = []
+    ctrl = WordTeXTrayApp(app)
+    ctrl.config = WordTeXConfig(theme="dark", auto_check_updates=True)
+    monkeypatch.setattr(ctrl.config, "save", lambda *a, **kw: None)
+    monkeypatch.setattr(ctrl.tray, "showMessage", lambda title, msg, *_a: toasts.append((title, msg)))
+    ctrl._on_silent_update_check_done(upd_res)
+    ctrl._on_silent_update_check_done(upd_res)
+    assert len(toasts) == 1
+    assert "v0.3.2" in toasts[0][0]
+    assert ctrl._toast_opens_about is True
+    ctrl.tray.hide()
