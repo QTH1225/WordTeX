@@ -350,21 +350,55 @@ namespace WordTeXSetup
             return -1;
         }
 
+        private static void ExtractToFileWithRetry(ZipArchiveEntry ze, string destFile)
+        {
+            for (int attempt = 0; attempt < 5; attempt++)
+            {
+                try
+                {
+                    ze.ExtractToFile(destFile, true);
+                    return;
+                }
+                catch (IOException)
+                {
+                    if (attempt >= 4) throw;
+                    System.Threading.Thread.Sleep(200);
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    if (attempt >= 4) throw;
+                    System.Threading.Thread.Sleep(200);
+                }
+            }
+        }
+
         private static bool HasRequiredDeps(string pyExe)
         {
             try
             {
+                string pyDir = Path.GetDirectoryName(pyExe) ?? "";
                 var checkPsi = new ProcessStartInfo
                 {
                     FileName = pyExe,
                     Arguments = "-c \"import PyQt5.QtWidgets, PyQt5.QtNetwork, win32com.client, lxml.etree, latex2mathml\"",
+                    WorkingDirectory = !string.IsNullOrEmpty(pyDir) ? pyDir : Environment.CurrentDirectory,
                     UseShellExecute = false,
                     CreateNoWindow = true
                 };
+                checkPsi.EnvironmentVariables["PYTHONUTF8"] = "1";
+                if (!string.IsNullOrEmpty(pyDir))
+                {
+                    var extra = new List<string> { pyDir };
+                    string libBin = Path.Combine(pyDir, "Library", "bin");
+                    if (Directory.Exists(libBin)) extra.Add(libBin);
+                    string curPath = checkPsi.EnvironmentVariables["PATH"] ?? Environment.GetEnvironmentVariable("PATH") ?? "";
+                    checkPsi.EnvironmentVariables["PATH"] = string.Join(";", extra) + ";" + curPath;
+                }
                 using (var p = Process.Start(checkPsi))
                 {
                     if (p == null) return false;
-                    if (!p.WaitForExit(8000)) { try { p.Kill(); } catch { } return false; }
+                    // Allow generous time for cold-start Windows Defender scans of newly extracted DLLs/PYDs
+                    if (!p.WaitForExit(25000)) { try { p.Kill(); } catch { } return false; }
                     return p.ExitCode == 0;
                 }
             }
@@ -589,19 +623,27 @@ namespace WordTeXSetup
             bool autostart,
             bool launchNow,
             Action<string> log,
-            bool keepDataLocation = false)
+            bool keepDataLocation = false,
+            Action<int, string> progress = null)
         {
+            Action<int, string> report = (pct, status) =>
+            {
+                if (progress != null)
+                    progress(Math.Max(0, Math.Min(100, pct)), status);
+            };
             string fullInstall = Path.GetFullPath(installDir.Trim());
             string configDir = Path.Combine(fullInstall, "config");
+            report(3, "正在准备安装目录…");
             log("目标安装路径：" + fullInstall);
             log("本地配置目录：" + configDir);
 
+            report(6, "正在检查并停止旧版后台进程…");
             StopRunningWordTeX(log);
             Directory.CreateDirectory(fullInstall);
             Directory.CreateDirectory(configDir);
 
             var manifest = LoadEmbeddedManifest();
-            string version = (manifest != null && !string.IsNullOrEmpty(manifest.Version)) ? manifest.Version : "0.3.0";
+            string version = (manifest != null && !string.IsNullOrEmpty(manifest.Version)) ? manifest.Version : "0.3.1";
 
             if (manifest != null && manifest.Files != null)
             {
@@ -613,12 +655,18 @@ namespace WordTeXSetup
                         expectedHashes[e.Path.Replace('\\', '/')] = e.Sha256.Trim().ToLowerInvariant();
                 }
 
+                int totalFiles = Math.Max(1, manifest.Files.Count);
+                int doneFiles = 0;
+                int lastPct = 8;
+
                 using (var zipStream = asm.GetManifestResourceStream("WordTeX.Payload.zip"))
                 {
                     if (zipStream != null)
                     {
                         using (var archive = new ZipArchive(zipStream, ZipArchiveMode.Read))
                         {
+                            int archiveCount = archive.Entries.Count(x => !string.IsNullOrEmpty(x.Name));
+                            if (archiveCount > 0) totalFiles = archiveCount;
                             foreach (var ze in archive.Entries)
                             {
                                 if (string.IsNullOrEmpty(ze.Name)) continue; // directory entry
@@ -627,13 +675,20 @@ namespace WordTeXSetup
                                 string destParent = Path.GetDirectoryName(destFile);
                                 if (!string.IsNullOrEmpty(destParent)) Directory.CreateDirectory(destParent);
                                 RemoveIfCaseMismatch(destFile);
-                                ze.ExtractToFile(destFile, true);
+                                ExtractToFileWithRetry(ze, destFile);
                                 string expHash;
                                 if (expectedHashes.TryGetValue(rel, out expHash) && !string.IsNullOrEmpty(expHash))
                                 {
                                     string actualHash = ComputeSha256Hex(destFile);
                                     if (!string.Equals(actualHash, expHash, StringComparison.OrdinalIgnoreCase))
                                         throw new InvalidOperationException("程序文件完整性校验失败：" + rel);
+                                }
+                                doneFiles++;
+                                int pct = 8 + (int)((doneFiles * 68L) / totalFiles);
+                                if (pct != lastPct || doneFiles == totalFiles)
+                                {
+                                    lastPct = pct;
+                                    report(pct, "正在解压并校验程序文件（" + doneFiles + " / " + totalFiles + "）…");
                                 }
                             }
                         }
@@ -663,6 +718,13 @@ namespace WordTeXSetup
                                 if (!string.Equals(actualHash, expHash, StringComparison.OrdinalIgnoreCase))
                                     throw new InvalidOperationException("程序文件完整性校验失败：" + rel);
                             }
+                            doneFiles++;
+                            int pct = 8 + (int)((doneFiles * 68L) / totalFiles);
+                            if (pct != lastPct || doneFiles == totalFiles)
+                            {
+                                lastPct = pct;
+                                report(pct, "正在解压并校验程序文件（" + doneFiles + " / " + totalFiles + "）…");
+                            }
                         }
                     }
                 }
@@ -686,10 +748,12 @@ namespace WordTeXSetup
                 log("已从本地安装目录复制程序文件。");
             }
 
-            // Copy self as Uninstall.exe inside installDir
+            // Keep the lightweight payload-free Uninstall.exe (~60 KB) extracted from the package;
+            // only fall back to copying self when no standalone Uninstall.exe was deployed.
             string selfExe = Assembly.GetExecutingAssembly().Location;
             string uninstExe = Path.Combine(fullInstall, "Uninstall.exe");
-            if (!string.Equals(Path.GetFullPath(selfExe), Path.GetFullPath(uninstExe), StringComparison.OrdinalIgnoreCase))
+            if (!File.Exists(uninstExe)
+                && !string.Equals(Path.GetFullPath(selfExe), Path.GetFullPath(uninstExe), StringComparison.OrdinalIgnoreCase))
             {
                 File.Copy(selfExe, uninstExe, true);
             }
@@ -732,17 +796,21 @@ namespace WordTeXSetup
             }
 
             // Silently install bundled OpenType TeX math font (Latin Modern Math) per-user
+            report(78, "正在配置 Latin Modern Math 开源数学字体…");
             InstallBundledMathFonts(fullInstall, log);
 
             // Bind Python runtime into runtime.json (preferring embedded `runtime\python*.exe` or venv `runtime\Scripts\python*.exe` first!)
+            report(84, "正在绑定并自检运行环境…");
             bool envReady = false;
             string embeddedPy = Path.Combine(fullInstall, "runtime", "python.exe");
             string embeddedPyw = Path.Combine(fullInstall, "runtime", "pythonw.exe");
             string venvPy = Path.Combine(fullInstall, "runtime", "Scripts", "python.exe");
             string venvPyw = Path.Combine(fullInstall, "runtime", "Scripts", "pythonw.exe");
 
+            bool usedEmbeddedRuntime = false;
             if (File.Exists(embeddedPyw) || File.Exists(embeddedPy))
             {
+                usedEmbeddedRuntime = true;
                 string usePy = File.Exists(embeddedPy) ? embeddedPy : embeddedPyw;
                 string usePyw = File.Exists(embeddedPyw) ? embeddedPyw : embeddedPy;
                 var ser = new JavaScriptSerializer();
@@ -796,6 +864,7 @@ namespace WordTeXSetup
             }
 
             string launcherExe = Path.Combine(fullInstall, "WordTeX.exe");
+            report(93, "正在创建快捷方式与系统集成…");
             string iconPath = Path.Combine(fullInstall, "docs", "assets", "wordtex-logo.ico");
             if (!File.Exists(iconPath)) iconPath = launcherExe;
 
@@ -855,12 +924,20 @@ namespace WordTeXSetup
 
             if (!envReady)
             {
+                if (usedEmbeddedRuntime)
+                {
+                    throw new InvalidOperationException(
+                        "内置独立运行环境自检未通过（PyQt5、pywin32、lxml 或 latex2mathml 加载失败或超时）。\n" +
+                        "可能原因：杀毒软件拦截了刚解压的 DLL/PYD 文件，或磁盘空间不足/安装包损坏。\n" +
+                        "请将安装目录加入杀软白名单后重新运行安装程序（推荐使用纯英文或短路径）。");
+                }
                 throw new InvalidOperationException(
                     "程序文件已部署，但 Python 3.10+ 运行环境或依赖包（PyQt5、pywin32、lxml、latex2mathml）未能自动就绪。\n" +
                     "注意：Python 3.14 可能尚无预编译 PyQt5 wheel。\n" +
-                    "请检查网络后重试、改用 Python 3.12，或直接下载免环境的 WordTeX Standalone 独立版安装包。");
+                    "请检查网络后重试、改用 Python 3.12，或直接下载免 Python 独立版安装包。");
             }
 
+            report(100, "安装完成！");
             log("安装完成！");
 
             if (launchNow && File.Exists(launcherExe))
@@ -1011,19 +1088,29 @@ namespace WordTeXSetup
                         }
                     }
 
-                    // Schedule deferred self-delete of Uninstall.exe (and folder if empty or dedicated install)
+                    // Schedule deferred self-delete of Uninstall.exe via PowerShell + env vars so
+                    // paths with &, %, !, ^, (), spaces, or Chinese characters never break parsing.
                     if (isSelfInsideInstall)
                     {
-                        string rmDirCmd = (purgeConfig && isDedicatedInstall)
-                            ? (" & rmdir /s /q \"" + fullInstall + "\"")
-                            : (" & rmdir \"" + fullInstall + "\" 2>nul");
-                        Process.Start(new ProcessStartInfo
+                        string rmDirPs = (purgeConfig && isDedicatedInstall)
+                            ? "Remove-Item -LiteralPath $env:WTX_INSTALL_DIR -Recurse -Force -ErrorAction SilentlyContinue"
+                            : "if ((Test-Path -LiteralPath $env:WTX_INSTALL_DIR) -and -not (Get-ChildItem -LiteralPath $env:WTX_INSTALL_DIR -Force -ErrorAction SilentlyContinue)) { Remove-Item -LiteralPath $env:WTX_INSTALL_DIR -Force -ErrorAction SilentlyContinue }";
+                        string psCmd =
+                            "for ($i = 0; $i -lt 30 -and (Test-Path -LiteralPath $env:WTX_SELF_EXE); $i++) { " +
+                            "Start-Sleep -Milliseconds 500; " +
+                            "Remove-Item -LiteralPath $env:WTX_SELF_EXE -Force -ErrorAction SilentlyContinue }; " +
+                            rmDirPs;
+                        var delPsi = new ProcessStartInfo
                         {
-                            FileName = "cmd.exe",
-                            Arguments = "/c ping 127.0.0.1 -n 2 >nul & del /f /q \"" + selfExe + "\"" + rmDirCmd,
+                            FileName = "powershell.exe",
+                            Arguments = "-NoProfile -NonInteractive -WindowStyle Hidden -Command \"" + psCmd + "\"",
+                            WorkingDirectory = Path.GetTempPath(),
                             UseShellExecute = false,
                             CreateNoWindow = true
-                        });
+                        };
+                        delPsi.EnvironmentVariables["WTX_SELF_EXE"] = selfExe;
+                        delPsi.EnvironmentVariables["WTX_INSTALL_DIR"] = fullInstall;
+                        Process.Start(delPsi);
                     }
                     else if (purgeConfig && isDedicatedInstall)
                     {
@@ -1077,295 +1164,1265 @@ namespace WordTeXSetup
         }
     }
 
+    internal sealed class ThemePalette
+    {
+        internal bool Dark;
+        internal Color Bg;
+        internal Color Card;
+        internal Color CardAlt;
+        internal Color InputBg;
+        internal Color Border;
+        internal Color BorderStrong;
+        internal Color Text;
+        internal Color TextSecondary;
+        internal Color TextMuted;
+        internal Color Accent;
+        internal Color AccentHover;
+        internal Color AccentPressed;
+        internal Color AccentText;
+        internal Color Success;
+        internal Color Danger;
+        internal Color DangerHover;
+        internal Color Warning;
+
+        internal static ThemePalette Create(bool dark)
+        {
+            if (dark)
+            {
+                return new ThemePalette
+                {
+                    Dark = true,
+                    Bg = Color.FromArgb(31, 31, 31),
+                    Card = Color.FromArgb(40, 40, 40),
+                    CardAlt = Color.FromArgb(48, 48, 48),
+                    InputBg = Color.FromArgb(26, 26, 26),
+                    Border = Color.FromArgb(56, 56, 56),
+                    BorderStrong = Color.FromArgb(74, 74, 74),
+                    Text = Color.FromArgb(240, 240, 240),
+                    TextSecondary = Color.FromArgb(172, 172, 172),
+                    TextMuted = Color.FromArgb(128, 128, 128),
+                    Accent = Color.FromArgb(238, 238, 238),
+                    AccentHover = Color.FromArgb(255, 255, 255),
+                    AccentPressed = Color.FromArgb(208, 208, 208),
+                    AccentText = Color.FromArgb(22, 22, 22),
+                    Success = Color.FromArgb(22, 163, 74),
+                    Danger = Color.FromArgb(200, 62, 62),
+                    DangerHover = Color.FromArgb(220, 74, 74),
+                    Warning = Color.FromArgb(217, 155, 38)
+                };
+            }
+            return new ThemePalette
+            {
+                Dark = false,
+                Bg = Color.FromArgb(247, 247, 247),
+                Card = Color.White,
+                CardAlt = Color.FromArgb(238, 238, 238),
+                InputBg = Color.White,
+                Border = Color.FromArgb(226, 226, 226),
+                BorderStrong = Color.FromArgb(200, 200, 200),
+                Text = Color.FromArgb(24, 24, 24),
+                TextSecondary = Color.FromArgb(88, 88, 88),
+                TextMuted = Color.FromArgb(132, 132, 132),
+                Accent = Color.FromArgb(26, 26, 26),
+                AccentHover = Color.FromArgb(52, 52, 52),
+                AccentPressed = Color.FromArgb(0, 0, 0),
+                AccentText = Color.White,
+                Success = Color.FromArgb(22, 140, 68),
+                Danger = Color.FromArgb(185, 48, 48),
+                DangerHover = Color.FromArgb(160, 38, 38),
+                Warning = Color.FromArgb(190, 110, 10)
+            };
+        }
+    }
+
+    internal static class GfxUtil
+    {
+        [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)]
+        internal static extern int SetWindowTheme(IntPtr hWnd, string pszSubAppName, string pszSubIdList);
+
+        internal static System.Drawing.Drawing2D.GraphicsPath RoundRect(RectangleF r, float radius)
+        {
+            var path = new System.Drawing.Drawing2D.GraphicsPath();
+            float d = Math.Min(radius * 2f, Math.Min(r.Width, r.Height));
+            if (d <= 0.5f)
+            {
+                path.AddRectangle(r);
+                return path;
+            }
+            path.AddArc(r.X, r.Y, d, d, 180, 90);
+            path.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+            path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+            path.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+            path.CloseFigure();
+            return path;
+        }
+
+        internal static Font PxFont(float px, FontStyle style)
+        {
+            return new Font("Microsoft YaHei UI", Math.Max(8f, px), style, GraphicsUnit.Pixel);
+        }
+
+        internal static Font MonoPxFont(float px)
+        {
+            return new Font("Consolas", Math.Max(8f, px), FontStyle.Regular, GraphicsUnit.Pixel);
+        }
+    }
+
+    internal sealed class BrandMark : Control
+    {
+        internal bool Dark;
+        internal float ScaleFactor = 1f;
+
+        internal BrandMark()
+        {
+            DoubleBuffered = true;
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.SupportsTransparentBackColor, true);
+            BackColor = Color.Transparent;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            e.Graphics.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+            var rect = new RectangleF(1f, 1f, Width - 2f, Height - 2f);
+            float rad = 11f * ScaleFactor;
+            using (var path = GfxUtil.RoundRect(rect, rad))
+            {
+                using (var br = new SolidBrush(Dark ? Color.FromArgb(240, 240, 240) : Color.FromArgb(24, 24, 24)))
+                    e.Graphics.FillPath(br, path);
+            }
+            using (var f = new Font("Cambria Math", Math.Max(14f, Height * 0.62f), FontStyle.Bold, GraphicsUnit.Pixel))
+            using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+            using (var br = new SolidBrush(Dark ? Color.FromArgb(24, 24, 24) : Color.White))
+            {
+                e.Graphics.DrawString("\u2211", f, br, new RectangleF(0f, -Height * 0.03f, Width, Height), sf);
+            }
+        }
+    }
+
+    internal sealed class RoundedPanel : Panel
+    {
+        internal Color FillColor;
+        internal Color BorderColor;
+        internal float RadiusPx = 6f;
+
+        internal RoundedPanel()
+        {
+            DoubleBuffered = true;
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            var rect = new RectangleF(0.5f, 0.5f, Width - 2f, Height - 2f);
+            using (var path = GfxUtil.RoundRect(rect, RadiusPx))
+            {
+                using (var br = new SolidBrush(FillColor))
+                    e.Graphics.FillPath(br, path);
+                if (BorderColor.A > 0)
+                {
+                    using (var pen = new Pen(BorderColor, 1f))
+                        e.Graphics.DrawPath(pen, path);
+                }
+            }
+        }
+    }
+
+    internal enum ModernBtnKind
+    {
+        Primary,
+        Secondary,
+        Ghost
+    }
+
+    internal sealed class ModernButton : Control
+    {
+        internal ModernBtnKind Kind = ModernBtnKind.Secondary;
+        internal ThemePalette Palette;
+        internal float RadiusPx = 6f;
+        internal TextFormatFlags AlignFlags = TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix;
+        private bool _hover;
+        private bool _down;
+
+        internal ModernButton()
+        {
+            DoubleBuffered = true;
+            Cursor = Cursors.Hand;
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.SupportsTransparentBackColor | ControlStyles.Selectable, true);
+            BackColor = Color.Transparent;
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { _hover = false; _down = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnMouseDown(MouseEventArgs e) { if (e.Button == MouseButtons.Left) { _down = true; Invalidate(); } base.OnMouseDown(e); }
+        protected override void OnMouseUp(MouseEventArgs e) { _down = false; Invalidate(); base.OnMouseUp(e); }
+        protected override void OnEnabledChanged(EventArgs e) { Cursor = Enabled ? Cursors.Hand : Cursors.Default; Invalidate(); base.OnEnabledChanged(e); }
+        protected override void OnTextChanged(EventArgs e) { Invalidate(); base.OnTextChanged(e); }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            if (Enabled && (e.KeyCode == Keys.Enter || e.KeyCode == Keys.Space))
+                OnClick(EventArgs.Empty);
+            base.OnKeyDown(e);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            if (Palette == null) return;
+            e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            Color bg;
+            Color fg;
+            Color bd;
+
+            if (Kind == ModernBtnKind.Primary)
+            {
+                bg = _down ? Palette.AccentPressed : (_hover ? Palette.AccentHover : Palette.Accent);
+                fg = Palette.AccentText;
+                bd = Color.Transparent;
+            }
+            else if (Kind == ModernBtnKind.Ghost)
+            {
+                bg = Color.Transparent;
+                fg = _hover ? Palette.Text : Palette.TextMuted;
+                bd = Color.Transparent;
+            }
+            else
+            {
+                bg = _down ? Palette.Border : (_hover ? Palette.CardAlt : Palette.Card);
+                fg = Palette.Text;
+                bd = Palette.BorderStrong;
+            }
+
+            if (!Enabled)
+            {
+                bg = Palette.CardAlt;
+                fg = Palette.TextMuted;
+                bd = Palette.Border;
+            }
+
+            var rect = new RectangleF(0.5f, 0.5f, Width - 2f, Height - 2f);
+            using (var path = GfxUtil.RoundRect(rect, RadiusPx))
+            {
+                if (bg.A > 0)
+                {
+                    using (var br = new SolidBrush(bg))
+                        e.Graphics.FillPath(br, path);
+                }
+                if (bd.A > 0)
+                {
+                    using (var pen = new Pen(bd, 1f))
+                        e.Graphics.DrawPath(pen, path);
+                }
+            }
+            TextRenderer.DrawText(e.Graphics, Text, Font, ClientRectangle, fg, AlignFlags);
+        }
+    }
+
+    internal sealed class ModernInputBox : Panel
+    {
+        internal readonly TextBox Inner;
+        internal ThemePalette Palette;
+        internal float RadiusPx = 5f;
+        internal float PadXPx = 9f;
+        private bool _focused;
+
+        internal ModernInputBox(Font font, ThemePalette palette)
+        {
+            Palette = palette;
+            DoubleBuffered = true;
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            Inner = new TextBox
+            {
+                BorderStyle = BorderStyle.None,
+                Font = font,
+                BackColor = palette.InputBg,
+                ForeColor = palette.Text
+            };
+            Inner.GotFocus += (s, e) => { _focused = true; Invalidate(); };
+            Inner.LostFocus += (s, e) => { _focused = false; Invalidate(); };
+            Controls.Add(Inner);
+        }
+
+        internal string ValueText
+        {
+            get { return Inner.Text; }
+            set { Inner.Text = value ?? ""; }
+        }
+
+        protected override void OnLayout(LayoutEventArgs levent)
+        {
+            base.OnLayout(levent);
+            int padX = (int)Math.Round(PadXPx);
+            int innerH = Inner.PreferredHeight;
+            int y = Math.Max(2, (Height - innerH) / 2);
+            Inner.SetBounds(padX, y, Math.Max(20, Width - padX * 2), innerH);
+        }
+
+        protected override void OnClick(EventArgs e)
+        {
+            Inner.Focus();
+            base.OnClick(e);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            if (Palette == null) return;
+            e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            var rect = new RectangleF(0.5f, 0.5f, Width - 2f, Height - 2f);
+            Color bd = _focused ? Palette.Accent : Palette.BorderStrong;
+            using (var path = GfxUtil.RoundRect(rect, RadiusPx))
+            {
+                using (var br = new SolidBrush(Palette.InputBg))
+                    e.Graphics.FillPath(br, path);
+                using (var pen = new Pen(bd, _focused ? 1.3f : 1f))
+                    e.Graphics.DrawPath(pen, path);
+            }
+        }
+    }
+
+    internal sealed class ModernCheckBox : Control
+    {
+        internal bool Checked;
+        internal ThemePalette Palette;
+        internal float BoxPx = 15f;
+        internal float GapPx = 8f;
+        private bool _hover;
+
+        internal ModernCheckBox()
+        {
+            DoubleBuffered = true;
+            Cursor = Cursors.Hand;
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.SupportsTransparentBackColor, true);
+            BackColor = Color.Transparent;
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { _hover = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnClick(EventArgs e)
+        {
+            Checked = !Checked;
+            Invalidate();
+            base.OnClick(e);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            if (Palette == null) return;
+            e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            float y = (Height - BoxPx) * 0.5f;
+            var box = new RectangleF(1f, y, BoxPx, BoxPx);
+            using (var path = GfxUtil.RoundRect(box, BoxPx * 0.24f))
+            {
+                if (Checked)
+                {
+                    using (var br = new SolidBrush(_hover ? Palette.AccentHover : Palette.Accent))
+                        e.Graphics.FillPath(br, path);
+                    using (var pen = new Pen(Palette.AccentText, Math.Max(1.6f, BoxPx * 0.14f)))
+                    {
+                        pen.StartCap = System.Drawing.Drawing2D.LineCap.Round;
+                        pen.EndCap = System.Drawing.Drawing2D.LineCap.Round;
+                        pen.LineJoin = System.Drawing.Drawing2D.LineJoin.Round;
+                        e.Graphics.DrawLines(pen, new[]
+                        {
+                            new PointF(box.X + BoxPx * 0.22f, box.Y + BoxPx * 0.52f),
+                            new PointF(box.X + BoxPx * 0.43f, box.Y + BoxPx * 0.72f),
+                            new PointF(box.X + BoxPx * 0.78f, box.Y + BoxPx * 0.29f)
+                        });
+                    }
+                }
+                else
+                {
+                    using (var br = new SolidBrush(Palette.InputBg))
+                        e.Graphics.FillPath(br, path);
+                    using (var pen = new Pen(_hover ? Palette.TextSecondary : Palette.BorderStrong, 1.1f))
+                        e.Graphics.DrawPath(pen, path);
+                }
+            }
+            int tx = (int)Math.Ceiling(box.Right + GapPx);
+            TextRenderer.DrawText(
+                e.Graphics,
+                Text,
+                Font,
+                new Rectangle(tx, 0, Math.Max(10, Width - tx), Height),
+                Palette.Text,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+        }
+    }
+
+    internal sealed class ModernRadioRow : Control
+    {
+        internal bool Selected;
+        internal ThemePalette Palette;
+        internal float CirclePx = 15f;
+        internal float GapPx = 10f;
+        private bool _hover;
+
+        internal ModernRadioRow()
+        {
+            DoubleBuffered = true;
+            Cursor = Cursors.Hand;
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.SupportsTransparentBackColor, true);
+            BackColor = Color.Transparent;
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { _hover = false; Invalidate(); base.OnMouseLeave(e); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            if (Palette == null) return;
+            e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            float y = (Height - CirclePx) * 0.5f;
+            var circle = new RectangleF(1f, y, CirclePx, CirclePx);
+            using (var pen = new Pen(Selected ? Palette.Accent : (_hover ? Palette.TextSecondary : Palette.BorderStrong), Selected ? 1.8f : 1.1f))
+                e.Graphics.DrawEllipse(pen, circle);
+            if (Selected)
+            {
+                float dot = CirclePx * 0.48f;
+                using (var br = new SolidBrush(Palette.Accent))
+                    e.Graphics.FillEllipse(br, circle.X + (CirclePx - dot) * 0.5f, circle.Y + (CirclePx - dot) * 0.5f, dot, dot);
+            }
+            int tx = (int)Math.Ceiling(circle.Right + GapPx);
+            TextRenderer.DrawText(
+                e.Graphics,
+                Text,
+                Font,
+                new Rectangle(tx, 0, Math.Max(10, Width - tx), Height),
+                Palette.Text,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+        }
+    }
+
+    internal sealed class ThinProgressBar : Control
+    {
+        internal int Percent;
+        internal bool ErrorState;
+        internal ThemePalette Palette;
+
+        internal ThinProgressBar()
+        {
+            DoubleBuffered = true;
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.SupportsTransparentBackColor, true);
+            BackColor = Color.Transparent;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            if (Palette == null) return;
+            e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            var track = new RectangleF(0f, 0f, Width - 1f, Height - 1f);
+            float rad = track.Height * 0.5f;
+            using (var path = GfxUtil.RoundRect(track, rad))
+            using (var br = new SolidBrush(Palette.CardAlt))
+                e.Graphics.FillPath(br, path);
+
+            int pct = Math.Max(0, Math.Min(100, Percent));
+            if (pct > 0)
+            {
+                float fw = Math.Max(track.Height, track.Width * (pct / 100f));
+                var fillRect = new RectangleF(0f, 0f, Math.Min(track.Width, fw), track.Height);
+                using (var fpath = GfxUtil.RoundRect(fillRect, rad))
+                using (var br = new SolidBrush(ErrorState ? Palette.Danger : Palette.Accent))
+                    e.Graphics.FillPath(br, fpath);
+            }
+        }
+    }
+
+    internal sealed class EllipsisLabel : Control
+    {
+        internal TextFormatFlags AlignFlags = TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix;
+
+        internal EllipsisLabel()
+        {
+            DoubleBuffered = true;
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.SupportsTransparentBackColor, true);
+            BackColor = Color.Transparent;
+        }
+
+        protected override void OnTextChanged(EventArgs e) { Invalidate(); base.OnTextChanged(e); }
+        protected override void OnForeColorChanged(EventArgs e) { Invalidate(); base.OnForeColorChanged(e); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            TextRenderer.DrawText(e.Graphics, Text, Font, ClientRectangle, ForeColor, AlignFlags);
+        }
+    }
+
     internal sealed class InstallForm : Form
     {
         private readonly bool _uninstallMode;
         private readonly bool _dark;
-        private TextBox _txtInstallDir;
-        private Label _lblConfigPreview;
-        private TextBox _txtMigrateDir;
-        private CheckBox _chkDesktop;
-        private CheckBox _chkStartMenu;
-        private CheckBox _chkAutostart;
-        private CheckBox _chkLaunch;
-        private CheckBox _chkPurgeConfig;
-        private TextBox _txtLog;
-        private Button _btnPrimary;
-        private Button _btnCancel;
+        private readonly ThemePalette _p;
+        private readonly float _dpiScale;
+        private readonly string _version;
+        private readonly bool _isStandalone;
+        private readonly string _uninstallTargetDir;
 
-        internal InstallForm(bool uninstallMode)
+        private bool _customExpanded;
+        private bool _logExpanded;
+        private bool _installFailed;
+        private bool _uninstallPurge;
+        private bool _didLaunchNow;
+        private bool _wantLaunchAfterInstall = true;
+        private string _activeInstallDir = "";
+        private int _step; // 0 = main, 1 = progress, 2 = done
+
+        private readonly List<string> _logLines = new List<string>();
+        private Panel _pageMain;
+        private Panel _pageProgress;
+        private Panel _pageDone;
+
+        // Main install
+        private BrandMark _logo;
+        private EllipsisLabel _title;
+        private EllipsisLabel _verText;
+        private ModernButton _btnInstall;
+        private ModernButton _btnCustomToggle;
+        private Panel _customDivider;
+        private EllipsisLabel _lblPath;
+        private ModernInputBox _txtInstallDir;
+        private ModernButton _btnBrowseInstall;
+        private EllipsisLabel _lblSpaceHint;
+        private ModernCheckBox _chkDesktop;
+        private ModernCheckBox _chkStartMenu;
+        private ModernCheckBox _chkAutostart;
+        private ModernCheckBox _chkLaunch;
+        private EllipsisLabel _lblMig;
+        private ModernInputBox _txtMigrateDir;
+        private ModernButton _btnBrowseMigrate;
+
+        // Main uninstall
+        private EllipsisLabel _lblUninstPath;
+        private ModernRadioRow _radioKeep;
+        private ModernRadioRow _radioPurge;
+        private EllipsisLabel _lblBackup;
+        private ModernInputBox _txtBackupDir;
+        private ModernButton _btnBrowseBackup;
+        private ModernButton _btnUninstCancel;
+        private ModernButton _btnUninstOk;
+
+        // Progress
+        private BrandMark _progLogo;
+        private EllipsisLabel _progTitle;
+        private EllipsisLabel _progPct;
+        private ThinProgressBar _progBar;
+        private EllipsisLabel _progStatus;
+        private ModernButton _btnLogToggle;
+        private RoundedPanel _logCard;
+        private TextBox _txtLog;
+        private ModernButton _btnProgBack;
+        private ModernButton _btnProgCopy;
+        private ModernButton _btnProgRetry;
+
+        // Done
+        private BrandMark _doneLogo;
+        private EllipsisLabel _doneTitle;
+        private EllipsisLabel _doneSub;
+        private EllipsisLabel _doneHint;
+        private ModernButton _btnDoneSecondary;
+        private ModernButton _btnDonePrimary;
+
+        internal InstallForm(bool uninstallMode, float? forceDpiScale = null, bool? forceDark = null)
         {
             _uninstallMode = uninstallMode;
-            _dark = DwmTheme.IsSystemDark();
+            _dark = forceDark.HasValue ? forceDark.Value : DwmTheme.IsSystemDark();
+            _p = ThemePalette.Create(_dark);
 
-            Text = uninstallMode ? "卸载 WordTeX" : "WordTeX 安装与配置迁移向导";
-            FormBorderStyle = FormBorderStyle.FixedDialog;
-            MaximizeBox = false;
-            StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(560, uninstallMode ? 390 : 475);
-            Font = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Regular);
-
+            float detectedDpi = 96f;
             try
             {
-                Icon = Icon.ExtractAssociatedIcon(Assembly.GetExecutingAssembly().Location);
+                using (var g = Graphics.FromHwnd(IntPtr.Zero))
+                    detectedDpi = g.DpiX;
             }
             catch { }
+            _dpiScale = forceDpiScale.HasValue ? forceDpiScale.Value : Math.Max(1f, detectedDpi / 96f);
 
-            Color bg = _dark ? Color.FromArgb(22, 22, 22) : Color.White;
-            Color card = _dark ? Color.FromArgb(30, 30, 30) : Color.FromArgb(248, 248, 248);
-            Color fg = _dark ? Color.FromArgb(242, 242, 242) : Color.FromArgb(17, 17, 17);
-            Color muted = _dark ? Color.FromArgb(150, 150, 150) : Color.FromArgb(110, 110, 110);
-            Color border = _dark ? Color.FromArgb(72, 72, 72) : Color.FromArgb(20, 20, 20);
-
-            BackColor = bg;
-            ForeColor = fg;
-            HandleCreated += (s, e) => DwmTheme.ApplyWindowFrame(this, _dark);
-
-            var lblHeader = new Label
-            {
-                Text = uninstallMode ? "卸载 WordTeX" : "WordTeX — TeX your Word",
-                Font = new Font("Microsoft YaHei UI", 14f, FontStyle.Bold),
-                ForeColor = fg,
-                Location = new Point(24, 18),
-                AutoSize = true
-            };
-            Controls.Add(lblHeader);
-
-            var lblSub = new Label
-            {
-                Text = uninstallMode
-                    ? "卸载程序并清理快捷方式与开机启动项，可自由选择保留、备份或彻底清理配置数据。"
-                    : "选择安装路径（配置文件将直接存放在安装路径下的 config 目录中，支持自由迁移）。",
-                ForeColor = muted,
-                Location = new Point(26, 48),
-                Size = new Size(510, 24)
-            };
-            Controls.Add(lblSub);
-
-            if (!uninstallMode)
-            {
-                BuildInstallControls(card, fg, muted, border);
-            }
-            else
-            {
-                BuildUninstallControls(card, fg, muted, border);
-            }
-        }
-
-        private void BuildInstallControls(Color card, Color fg, Color muted, Color border)
-        {
-            string defaultDir = SetupCore.GetDefaultInstallDir();
-
-            Controls.Add(new Label
-            {
-                Text = "安装路径：",
-                Location = new Point(26, 82),
-                AutoSize = true
-            });
-
-            _txtInstallDir = new TextBox
-            {
-                Text = defaultDir,
-                Location = new Point(26, 105),
-                Size = new Size(422, 27),
-                BackColor = card,
-                ForeColor = fg,
-                BorderStyle = BorderStyle.FixedSingle
-            };
-            _txtInstallDir.TextChanged += (s, e) => UpdateConfigPreview();
-            Controls.Add(_txtInstallDir);
-
-            var btnBrowseInstall = MakeButton("浏览...", new Point(456, 103), new Size(78, 28), false, card, fg, border);
-            btnBrowseInstall.Click += (s, e) =>
-            {
-                using (var dlg = new FolderBrowserDialog { Description = "选择 WordTeX 安装目录", SelectedPath = _txtInstallDir.Text })
-                {
-                    if (dlg.ShowDialog(this) == DialogResult.OK)
-                    {
-                        string chosen = dlg.SelectedPath;
-                        if (!chosen.EndsWith("WordTeX", StringComparison.OrdinalIgnoreCase))
-                            chosen = Path.Combine(chosen, "WordTeX");
-                        _txtInstallDir.Text = chosen;
-                    }
-                }
-            };
-            Controls.Add(btnBrowseInstall);
-
-            _lblConfigPreview = new Label
-            {
-                Location = new Point(26, 136),
-                Size = new Size(508, 20),
-                ForeColor = muted
-            };
-            Controls.Add(_lblConfigPreview);
-            UpdateConfigPreview();
-
-            Controls.Add(new Label
-            {
-                Text = "迁移已有配置目录（可选，留空则使用新配置或保留目录内现有配置）：",
-                Location = new Point(26, 164),
-                AutoSize = true
-            });
-
-            _txtMigrateDir = new TextBox
-            {
-                Text = SetupCore.DetectLegacyConfigSource(defaultDir),
-                Location = new Point(26, 187),
-                Size = new Size(422, 27),
-                BackColor = card,
-                ForeColor = fg,
-                BorderStyle = BorderStyle.FixedSingle
-            };
-            Controls.Add(_txtMigrateDir);
-
-            var btnBrowseMigrate = MakeButton("选择...", new Point(456, 185), new Size(78, 28), false, card, fg, border);
-            btnBrowseMigrate.Click += (s, e) =>
-            {
-                using (var dlg = new FolderBrowserDialog { Description = "选择包含 config.json 的旧配置目录" })
-                {
-                    if (dlg.ShowDialog(this) == DialogResult.OK)
-                        _txtMigrateDir.Text = dlg.SelectedPath;
-                }
-            };
-            Controls.Add(btnBrowseMigrate);
-
-            _chkDesktop = new CheckBox { Text = "创建桌面快捷方式", Checked = true, Location = new Point(28, 226), AutoSize = true };
-            _chkStartMenu = new CheckBox { Text = "创建开始菜单快捷方式", Checked = true, Location = new Point(260, 226), AutoSize = true };
-            _chkAutostart = new CheckBox { Text = "开机自动启动（静默常驻托盘）", Checked = true, Location = new Point(28, 254), AutoSize = true };
-            _chkLaunch = new CheckBox { Text = "安装完成后立即启动 WordTeX", Checked = true, Location = new Point(260, 254), AutoSize = true };
-            Controls.AddRange(new Control[] { _chkDesktop, _chkStartMenu, _chkAutostart, _chkLaunch });
-
-            _txtLog = new TextBox
-            {
-                Multiline = true,
-                ReadOnly = true,
-                ScrollBars = ScrollBars.Vertical,
-                Location = new Point(26, 290),
-                Size = new Size(508, 122),
-                BackColor = card,
-                ForeColor = fg,
-                BorderStyle = BorderStyle.FixedSingle,
-                Text = "准备就绪。点击“开始安装”即可部署 WordTeX。"
-            };
-            Controls.Add(_txtLog);
-
-            _btnCancel = MakeButton("取消", new Point(342, 426), new Size(88, 34), false, card, fg, border);
-            _btnCancel.Click += (s, e) => Close();
-            Controls.Add(_btnCancel);
-
-            _btnPrimary = MakeButton("开始安装", new Point(438, 426), new Size(96, 34), true, card, fg, border);
-            _btnPrimary.Click += async (s, e) => await RunInstallAsync();
-            Controls.Add(_btnPrimary);
-        }
-
-        private void BuildUninstallControls(Color card, Color fg, Color muted, Color border)
-        {
-            string instDir = SetupCore.GetRecordedInstallDir()
+            var manifest = SetupCore.LoadEmbeddedManifest();
+            _version = (manifest != null && !string.IsNullOrEmpty(manifest.Version)) ? manifest.Version : "0.3.1";
+            _isStandalone = manifest != null && manifest.Files != null &&
+                manifest.Files.Any(f => string.Equals((f.Path ?? "").Replace('\\', '/'), "runtime/pythonw.exe", StringComparison.OrdinalIgnoreCase));
+            _uninstallTargetDir = SetupCore.GetRecordedInstallDir()
                 ?? Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location)
                 ?? "";
 
-            Controls.Add(new Label
-            {
-                Text = "当前安装目录：" + instDir,
-                Location = new Point(26, 84),
-                Size = new Size(508, 22),
-                ForeColor = fg
-            });
+            AutoScaleMode = AutoScaleMode.None;
+            DoubleBuffered = true;
+            Text = uninstallMode ? "卸载 WordTeX" : "WordTeX 安装";
+            FormBorderStyle = FormBorderStyle.FixedSingle;
+            MaximizeBox = false;
+            StartPosition = FormStartPosition.CenterScreen;
+            BackColor = _p.Bg;
+            ForeColor = _p.Text;
+            Font = GfxUtil.PxFont(S(13), FontStyle.Regular);
 
-            Controls.Add(new Label
-            {
-                Text = "卸载前备份配置数据至其他目录（可选）：",
-                Location = new Point(26, 114),
-                AutoSize = true
-            });
+            try { Icon = Icon.ExtractAssociatedIcon(Assembly.GetExecutingAssembly().Location); } catch { }
+            HandleCreated += (s, e) => DwmTheme.ApplyWindowFrame(this, _dark);
 
-            _txtMigrateDir = new TextBox
+            BuildMainPage();
+            BuildProgressPage();
+            BuildDonePage();
+
+            ShowStep(0);
+        }
+
+        private int S(float dp)
+        {
+            return (int)Math.Round(dp * _dpiScale);
+        }
+
+        private void BuildMainPage()
+        {
+            _pageMain = new Panel { BackColor = _p.Bg };
+            Controls.Add(_pageMain);
+
+            _logo = new BrandMark { Dark = _dark, ScaleFactor = _dpiScale };
+            _pageMain.Controls.Add(_logo);
+
+            _title = new EllipsisLabel
             {
-                Text = "",
-                Location = new Point(26, 137),
-                Size = new Size(422, 27),
-                BackColor = card,
-                ForeColor = fg,
-                BorderStyle = BorderStyle.FixedSingle
+                Text = _uninstallMode ? "卸载 WordTeX" : "WordTeX",
+                Font = GfxUtil.PxFont(S(24), FontStyle.Bold),
+                ForeColor = _p.Text
             };
-            Controls.Add(_txtMigrateDir);
+            _pageMain.Controls.Add(_title);
 
-            var btnBrowseBackup = MakeButton("选择...", new Point(456, 135), new Size(78, 28), false, card, fg, border);
-            btnBrowseBackup.Click += (s, e) =>
+            _verText = new EllipsisLabel
             {
-                using (var dlg = new FolderBrowserDialog { Description = "选择配置备份导出目录" })
+                Text = "v" + _version,
+                Font = GfxUtil.PxFont(S(12.5f), FontStyle.Regular),
+                ForeColor = _p.TextMuted,
+                Visible = !_uninstallMode
+            };
+            _pageMain.Controls.Add(_verText);
+
+            if (!_uninstallMode)
+            {
+                string defaultDir = SetupCore.GetDefaultInstallDir();
+
+                _btnInstall = new ModernButton
                 {
-                    if (dlg.ShowDialog(this) == DialogResult.OK)
-                        _txtMigrateDir.Text = dlg.SelectedPath;
-                }
-            };
-            Controls.Add(btnBrowseBackup);
+                    Text = "立即安装",
+                    Kind = ModernBtnKind.Primary,
+                    Palette = _p,
+                    RadiusPx = S(7),
+                    Font = GfxUtil.PxFont(S(14), FontStyle.Bold)
+                };
+                _btnInstall.Click += (s, e) => BeginInstall();
+                _pageMain.Controls.Add(_btnInstall);
 
-            _chkPurgeConfig = new CheckBox
+                _btnCustomToggle = new ModernButton
+                {
+                    Text = "自定义选项 \u25BE",
+                    Kind = ModernBtnKind.Ghost,
+                    Palette = _p,
+                    RadiusPx = S(5),
+                    Font = GfxUtil.PxFont(S(12.5f), FontStyle.Regular)
+                };
+                _btnCustomToggle.Click += (s, e) =>
+                {
+                    _customExpanded = !_customExpanded;
+                    _btnCustomToggle.Text = _customExpanded ? "收起选项 \u25B4" : "自定义选项 \u25BE";
+                    ApplyLayout();
+                };
+                _pageMain.Controls.Add(_btnCustomToggle);
+
+                _customDivider = new Panel { BackColor = _p.Border };
+                _pageMain.Controls.Add(_customDivider);
+
+                _lblPath = new EllipsisLabel
+                {
+                    Text = "安装路径",
+                    Font = GfxUtil.PxFont(S(12), FontStyle.Regular),
+                    ForeColor = _p.TextSecondary
+                };
+                _pageMain.Controls.Add(_lblPath);
+
+                _txtInstallDir = new ModernInputBox(GfxUtil.PxFont(S(12.5f), FontStyle.Regular), _p)
+                {
+                    BackColor = _p.Bg,
+                    RadiusPx = S(5),
+                    PadXPx = S(9),
+                    ValueText = defaultDir
+                };
+                _txtInstallDir.Inner.TextChanged += (s, e) => UpdateSpaceHint();
+                _pageMain.Controls.Add(_txtInstallDir);
+
+                _btnBrowseInstall = new ModernButton
+                {
+                    Text = "更改\u2026",
+                    Kind = ModernBtnKind.Secondary,
+                    Palette = _p,
+                    RadiusPx = S(5),
+                    Font = GfxUtil.PxFont(S(12), FontStyle.Regular)
+                };
+                _btnBrowseInstall.Click += (s, e) =>
+                {
+                    using (var dlg = new FolderBrowserDialog { Description = "选择 WordTeX 安装目录", SelectedPath = _txtInstallDir.ValueText })
+                    {
+                        if (dlg.ShowDialog(this) == DialogResult.OK)
+                        {
+                            string chosen = dlg.SelectedPath;
+                            if (!chosen.EndsWith("WordTeX", StringComparison.OrdinalIgnoreCase))
+                                chosen = Path.Combine(chosen, "WordTeX");
+                            _txtInstallDir.ValueText = chosen;
+                        }
+                    }
+                };
+                _pageMain.Controls.Add(_btnBrowseInstall);
+
+                _lblSpaceHint = new EllipsisLabel
+                {
+                    Font = GfxUtil.PxFont(S(11), FontStyle.Regular),
+                    ForeColor = _p.TextMuted
+                };
+                _pageMain.Controls.Add(_lblSpaceHint);
+
+                _chkDesktop = new ModernCheckBox { Text = "创建桌面快捷方式", Checked = true, Palette = _p, BoxPx = S(15), GapPx = S(8), Font = GfxUtil.PxFont(S(12.5f), FontStyle.Regular) };
+                _chkStartMenu = new ModernCheckBox { Text = "创建开始菜单快捷方式", Checked = true, Palette = _p, BoxPx = S(15), GapPx = S(8), Font = GfxUtil.PxFont(S(12.5f), FontStyle.Regular) };
+                _chkAutostart = new ModernCheckBox { Text = "开机自动启动", Checked = true, Palette = _p, BoxPx = S(15), GapPx = S(8), Font = GfxUtil.PxFont(S(12.5f), FontStyle.Regular) };
+                _chkLaunch = new ModernCheckBox { Text = "安装完成后启动", Checked = true, Palette = _p, BoxPx = S(15), GapPx = S(8), Font = GfxUtil.PxFont(S(12.5f), FontStyle.Regular) };
+                _pageMain.Controls.AddRange(new Control[] { _chkDesktop, _chkStartMenu, _chkAutostart, _chkLaunch });
+
+                string legacyCfg = SetupCore.DetectLegacyConfigSource(defaultDir);
+                _lblMig = new EllipsisLabel
+                {
+                    Text = string.IsNullOrEmpty(legacyCfg) ? "迁移旧配置（可选）" : "迁移旧配置（已检测到）",
+                    Font = GfxUtil.PxFont(S(12), FontStyle.Regular),
+                    ForeColor = _p.TextSecondary
+                };
+                _pageMain.Controls.Add(_lblMig);
+
+                _txtMigrateDir = new ModernInputBox(GfxUtil.PxFont(S(12), FontStyle.Regular), _p)
+                {
+                    BackColor = _p.Bg,
+                    RadiusPx = S(5),
+                    PadXPx = S(9),
+                    ValueText = legacyCfg
+                };
+                _pageMain.Controls.Add(_txtMigrateDir);
+
+                _btnBrowseMigrate = new ModernButton
+                {
+                    Text = "选择\u2026",
+                    Kind = ModernBtnKind.Secondary,
+                    Palette = _p,
+                    RadiusPx = S(5),
+                    Font = GfxUtil.PxFont(S(12), FontStyle.Regular)
+                };
+                _btnBrowseMigrate.Click += (s, e) =>
+                {
+                    using (var dlg = new FolderBrowserDialog { Description = "选择包含 config.json 的旧配置目录" })
+                    {
+                        if (dlg.ShowDialog(this) == DialogResult.OK)
+                            _txtMigrateDir.ValueText = dlg.SelectedPath;
+                    }
+                };
+                _pageMain.Controls.Add(_btnBrowseMigrate);
+
+                UpdateSpaceHint();
+            }
+            else
             {
-                Text = "同时彻底删除安装目录下的 config 配置文件与自定义宏",
-                Checked = false,
-                Location = new Point(28, 176),
-                AutoSize = true
-            };
-            Controls.Add(_chkPurgeConfig);
+                _lblUninstPath = new EllipsisLabel
+                {
+                    Text = _uninstallTargetDir,
+                    Font = GfxUtil.PxFont(S(12), FontStyle.Regular),
+                    ForeColor = _p.TextMuted,
+                    AlignFlags = TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.PathEllipsis | TextFormatFlags.NoPrefix
+                };
+                _pageMain.Controls.Add(_lblUninstPath);
 
+                _radioKeep = new ModernRadioRow
+                {
+                    Selected = true,
+                    Text = "保留配置文件与自定义宏（推荐）",
+                    Palette = _p,
+                    CirclePx = S(15),
+                    GapPx = S(10),
+                    Font = GfxUtil.PxFont(S(13), FontStyle.Regular)
+                };
+                _radioPurge = new ModernRadioRow
+                {
+                    Selected = false,
+                    Text = "同时删除配置文件与自定义宏",
+                    Palette = _p,
+                    CirclePx = S(15),
+                    GapPx = S(10),
+                    Font = GfxUtil.PxFont(S(13), FontStyle.Regular)
+                };
+                _radioKeep.Click += (s, e) => { _uninstallPurge = false; _radioKeep.Selected = true; _radioPurge.Selected = false; _radioKeep.Invalidate(); _radioPurge.Invalidate(); };
+                _radioPurge.Click += (s, e) => { _uninstallPurge = true; _radioKeep.Selected = false; _radioPurge.Selected = true; _radioKeep.Invalidate(); _radioPurge.Invalidate(); };
+                _pageMain.Controls.Add(_radioKeep);
+                _pageMain.Controls.Add(_radioPurge);
+
+                _lblBackup = new EllipsisLabel
+                {
+                    Text = "备份配置至（可选）",
+                    Font = GfxUtil.PxFont(S(12), FontStyle.Regular),
+                    ForeColor = _p.TextSecondary
+                };
+                _pageMain.Controls.Add(_lblBackup);
+
+                _txtBackupDir = new ModernInputBox(GfxUtil.PxFont(S(12), FontStyle.Regular), _p)
+                {
+                    BackColor = _p.Bg,
+                    RadiusPx = S(5),
+                    PadXPx = S(9)
+                };
+                _pageMain.Controls.Add(_txtBackupDir);
+
+                _btnBrowseBackup = new ModernButton
+                {
+                    Text = "选择\u2026",
+                    Kind = ModernBtnKind.Secondary,
+                    Palette = _p,
+                    RadiusPx = S(5),
+                    Font = GfxUtil.PxFont(S(12), FontStyle.Regular)
+                };
+                _btnBrowseBackup.Click += (s, e) =>
+                {
+                    using (var dlg = new FolderBrowserDialog { Description = "选择配置备份目录" })
+                    {
+                        if (dlg.ShowDialog(this) == DialogResult.OK)
+                            _txtBackupDir.ValueText = dlg.SelectedPath;
+                    }
+                };
+                _pageMain.Controls.Add(_btnBrowseBackup);
+
+                _btnUninstCancel = new ModernButton
+                {
+                    Text = "取消",
+                    Kind = ModernBtnKind.Secondary,
+                    Palette = _p,
+                    RadiusPx = S(6),
+                    Font = GfxUtil.PxFont(S(13), FontStyle.Regular)
+                };
+                _btnUninstCancel.Click += (s, e) => Close();
+                _pageMain.Controls.Add(_btnUninstCancel);
+
+                _btnUninstOk = new ModernButton
+                {
+                    Text = "卸载",
+                    Kind = ModernBtnKind.Primary,
+                    Palette = _p,
+                    RadiusPx = S(6),
+                    Font = GfxUtil.PxFont(S(13), FontStyle.Bold)
+                };
+                _btnUninstOk.Click += (s, e) => BeginUninstall();
+                _pageMain.Controls.Add(_btnUninstOk);
+            }
+        }
+
+        private void BuildProgressPage()
+        {
+            _pageProgress = new Panel { BackColor = _p.Bg, Visible = false };
+            Controls.Add(_pageProgress);
+
+            _progLogo = new BrandMark { Dark = _dark, ScaleFactor = _dpiScale };
+            _pageProgress.Controls.Add(_progLogo);
+
+            _progTitle = new EllipsisLabel
+            {
+                Text = _uninstallMode ? "正在卸载" : "正在安装",
+                Font = GfxUtil.PxFont(S(19), FontStyle.Bold),
+                ForeColor = _p.Text
+            };
+            _pageProgress.Controls.Add(_progTitle);
+
+            _progPct = new EllipsisLabel
+            {
+                Text = "0%",
+                Font = GfxUtil.PxFont(S(15), FontStyle.Regular),
+                ForeColor = _p.TextSecondary,
+                AlignFlags = TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine
+            };
+            _pageProgress.Controls.Add(_progPct);
+
+            _progBar = new ThinProgressBar { Percent = 0, Palette = _p };
+            _pageProgress.Controls.Add(_progBar);
+
+            _progStatus = new EllipsisLabel
+            {
+                Text = "正在准备…",
+                Font = GfxUtil.PxFont(S(12), FontStyle.Regular),
+                ForeColor = _p.TextMuted
+            };
+            _pageProgress.Controls.Add(_progStatus);
+
+            _btnLogToggle = new ModernButton
+            {
+                Text = "详细信息 \u25B8",
+                Kind = ModernBtnKind.Ghost,
+                Palette = _p,
+                RadiusPx = S(4),
+                AlignFlags = TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix,
+                Font = GfxUtil.PxFont(S(11.5f), FontStyle.Regular)
+            };
+            _btnLogToggle.Click += (s, e) =>
+            {
+                _logExpanded = !_logExpanded;
+                _btnLogToggle.Text = _logExpanded ? "详细信息 \u25BE" : "详细信息 \u25B8";
+                ApplyLayout();
+            };
+            _pageProgress.Controls.Add(_btnLogToggle);
+
+            _logCard = new RoundedPanel
+            {
+                BackColor = _p.Bg,
+                FillColor = _p.InputBg,
+                BorderColor = _p.Border,
+                RadiusPx = S(6),
+                Visible = false
+            };
             _txtLog = new TextBox
             {
                 Multiline = true,
                 ReadOnly = true,
+                BorderStyle = BorderStyle.None,
                 ScrollBars = ScrollBars.Vertical,
-                Location = new Point(26, 210),
-                Size = new Size(508, 118),
-                BackColor = card,
-                ForeColor = fg,
-                BorderStyle = BorderStyle.FixedSingle,
-                Text = "点击“确认卸载”将停止后台托盘并移除程序。"
+                BackColor = _p.InputBg,
+                ForeColor = _p.TextSecondary,
+                Font = GfxUtil.MonoPxFont(S(11))
             };
-            Controls.Add(_txtLog);
+            _txtLog.HandleCreated += (s, e) =>
+            {
+                if (_dark)
+                {
+                    try { GfxUtil.SetWindowTheme(_txtLog.Handle, "DarkMode_Explorer", null); } catch { }
+                }
+            };
+            _logCard.Controls.Add(_txtLog);
+            _pageProgress.Controls.Add(_logCard);
 
-            _btnCancel = MakeButton("取消", new Point(342, 342), new Size(88, 34), false, card, fg, border);
-            _btnCancel.Click += (s, e) => Close();
-            Controls.Add(_btnCancel);
+            _btnProgBack = new ModernButton
+            {
+                Text = "返回",
+                Kind = ModernBtnKind.Secondary,
+                Palette = _p,
+                RadiusPx = S(6),
+                Font = GfxUtil.PxFont(S(12.5f), FontStyle.Regular),
+                Visible = false
+            };
+            _btnProgBack.Click += (s, e) => ShowStep(0);
+            _pageProgress.Controls.Add(_btnProgBack);
 
-            _btnPrimary = MakeButton("确认卸载", new Point(438, 342), new Size(96, 34), true, card, fg, border);
-            _btnPrimary.Click += async (s, e) => await RunUninstallAsync(instDir);
-            Controls.Add(_btnPrimary);
+            _btnProgCopy = new ModernButton
+            {
+                Text = "复制日志",
+                Kind = ModernBtnKind.Secondary,
+                Palette = _p,
+                RadiusPx = S(6),
+                Font = GfxUtil.PxFont(S(12.5f), FontStyle.Regular),
+                Visible = false
+            };
+            _btnProgCopy.Click += (s, e) =>
+            {
+                try { Clipboard.SetText(string.Join(Environment.NewLine, _logLines)); } catch { }
+                _btnProgCopy.Text = "已复制";
+            };
+            _pageProgress.Controls.Add(_btnProgCopy);
+
+            _btnProgRetry = new ModernButton
+            {
+                Text = "重试",
+                Kind = ModernBtnKind.Primary,
+                Palette = _p,
+                RadiusPx = S(6),
+                Font = GfxUtil.PxFont(S(12.5f), FontStyle.Bold),
+                Visible = false
+            };
+            _btnProgRetry.Click += (s, e) =>
+            {
+                if (_uninstallMode) BeginUninstall();
+                else BeginInstall();
+            };
+            _pageProgress.Controls.Add(_btnProgRetry);
         }
 
-        private void UpdateConfigPreview()
+        private void BuildDonePage()
         {
-            string baseDir = (_txtInstallDir.Text ?? "").Trim();
-            _lblConfigPreview.Text = string.IsNullOrEmpty(baseDir)
-                ? "配置存放目录：请选择安装路径"
-                : ("配置存放目录：" + Path.Combine(baseDir, "config") + " （随安装目录本地存储）");
-        }
+            _pageDone = new Panel { BackColor = _p.Bg, Visible = false };
+            Controls.Add(_pageDone);
 
-        private Button MakeButton(string text, Point loc, Size sz, bool primary, Color card, Color fg, Color border)
-        {
-            var btn = new Button
+            _doneLogo = new BrandMark { Dark = _dark, ScaleFactor = _dpiScale };
+            _pageDone.Controls.Add(_doneLogo);
+
+            _doneTitle = new EllipsisLabel
             {
-                Text = text,
-                Location = loc,
-                Size = sz,
-                FlatStyle = FlatStyle.Flat,
-                UseVisualStyleBackColor = false,
-                Cursor = Cursors.Hand
+                Text = _uninstallMode ? "卸载完成" : "安装完成",
+                Font = GfxUtil.PxFont(S(21), FontStyle.Bold),
+                ForeColor = _p.Text
             };
-            btn.FlatAppearance.BorderSize = 1;
-            if (primary)
+            _pageDone.Controls.Add(_doneTitle);
+
+            _doneSub = new EllipsisLabel
             {
-                btn.BackColor = _dark ? Color.FromArgb(240, 240, 240) : Color.FromArgb(17, 17, 17);
-                btn.ForeColor = _dark ? Color.FromArgb(17, 17, 17) : Color.White;
-                btn.FlatAppearance.BorderColor = btn.BackColor;
+                Font = GfxUtil.PxFont(S(12.5f), FontStyle.Regular),
+                ForeColor = _p.TextSecondary,
+                AlignFlags = TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.PathEllipsis | TextFormatFlags.NoPrefix
+            };
+            _pageDone.Controls.Add(_doneSub);
+
+            _doneHint = new EllipsisLabel
+            {
+                Text = _uninstallMode ? "" : "在 Word 或 WPS 正文中按 \\ 即可唤出公式框",
+                Font = GfxUtil.PxFont(S(12), FontStyle.Regular),
+                ForeColor = _p.TextMuted,
+                Visible = !_uninstallMode
+            };
+            _pageDone.Controls.Add(_doneHint);
+
+            if (!_uninstallMode)
+            {
+                _btnDoneSecondary = new ModernButton
+                {
+                    Text = "完成",
+                    Kind = ModernBtnKind.Secondary,
+                    Palette = _p,
+                    RadiusPx = S(6),
+                    Font = GfxUtil.PxFont(S(13), FontStyle.Regular)
+                };
+                _btnDoneSecondary.Click += (s, e) => Close();
+                _pageDone.Controls.Add(_btnDoneSecondary);
+
+                _btnDonePrimary = new ModernButton
+                {
+                    Text = "立即启动",
+                    Kind = ModernBtnKind.Primary,
+                    Palette = _p,
+                    RadiusPx = S(6),
+                    Font = GfxUtil.PxFont(S(13), FontStyle.Bold)
+                };
+                _btnDonePrimary.Click += (s, e) =>
+                {
+                    if (_wantLaunchAfterInstall) LaunchInstalledWordTeX();
+                    Close();
+                };
+                _pageDone.Controls.Add(_btnDonePrimary);
             }
             else
             {
-                btn.BackColor = card;
-                btn.ForeColor = fg;
-                btn.FlatAppearance.BorderColor = border;
+                _btnDonePrimary = new ModernButton
+                {
+                    Text = "关闭",
+                    Kind = ModernBtnKind.Primary,
+                    Palette = _p,
+                    RadiusPx = S(6),
+                    Font = GfxUtil.PxFont(S(13), FontStyle.Bold)
+                };
+                _btnDonePrimary.Click += (s, e) => Close();
+                _pageDone.Controls.Add(_btnDonePrimary);
             }
-            return btn;
+        }
+
+        private void UpdateSpaceHint()
+        {
+            if (_txtInstallDir == null || _lblSpaceHint == null) return;
+            string raw = (_txtInstallDir.ValueText ?? "").Trim();
+            if (string.IsNullOrEmpty(raw))
+            {
+                _lblSpaceHint.Text = "请选择安装路径";
+                _lblSpaceHint.ForeColor = _p.Warning;
+                return;
+            }
+            string req = _isStandalone ? "约需 180 MB" : "约需 30 MB";
+            string avail = "";
+            bool low = false;
+            try
+            {
+                string root = Path.GetPathRoot(Path.GetFullPath(raw));
+                if (!string.IsNullOrEmpty(root))
+                {
+                    var di = new DriveInfo(root);
+                    if (di.IsReady)
+                    {
+                        double freeGb = di.AvailableFreeSpace / (1024.0 * 1024.0 * 1024.0);
+                        low = di.AvailableFreeSpace < 300L * 1024L * 1024L;
+                        avail = " · 可用 " + freeGb.ToString("0.0") + " GB";
+                    }
+                }
+            }
+            catch { }
+            _lblSpaceHint.Text = req + avail + " · 配置存放在安装目录 config 中";
+            _lblSpaceHint.ForeColor = low ? _p.Warning : _p.TextMuted;
+        }
+
+        internal void SetDemoState(int step, bool customExpanded, bool logExpanded, int pct, string status)
+        {
+            _customExpanded = customExpanded;
+            if (_btnCustomToggle != null)
+                _btnCustomToggle.Text = _customExpanded ? "收起选项 \u25B4" : "自定义选项 \u25BE";
+            _logExpanded = logExpanded;
+            ShowStep(step);
+            if (step == 1) UpdateProgress(pct, status);
+        }
+
+        private void ShowStep(int step)
+        {
+            _step = step;
+            _pageMain.Visible = (step == 0);
+            _pageProgress.Visible = (step == 1);
+            _pageDone.Visible = (step == 2);
+            ApplyLayout();
+        }
+
+        private void ApplyLayout()
+        {
+            int wDp = 520;
+            int hDp;
+            if (_step == 0)
+            {
+                if (_uninstallMode) hDp = 316;
+                else hDp = _customExpanded ? 500 : 276;
+            }
+            else if (_step == 1)
+            {
+                hDp = _logExpanded ? 344 : 186;
+                if (_installFailed && !_logExpanded) hDp = 240;
+            }
+            else
+            {
+                hDp = _uninstallMode ? 196 : 224;
+            }
+
+            int totalW = S(wDp);
+            int totalH = S(hDp);
+            ClientSize = new Size(totalW, totalH);
+
+            int pad = S(30);
+            int cw = totalW - pad * 2;
+
+            _pageMain.SetBounds(0, 0, totalW, totalH);
+            _pageProgress.SetBounds(0, 0, totalW, totalH);
+            _pageDone.SetBounds(0, 0, totalW, totalH);
+
+            if (!_uninstallMode)
+            {
+                // Clean centered minimal installer hero (WeChat / Notion / VS Code style)
+                int logoSz = S(54);
+                int titleW = TextRenderer.MeasureText(_title.Text, _title.Font, Size.Empty, TextFormatFlags.NoPadding).Width;
+                int verW = TextRenderer.MeasureText(_verText.Text, _verText.Font, Size.Empty, TextFormatFlags.NoPadding).Width;
+                int pairW = logoSz + S(16) + titleW + S(8) + verW;
+                int startX = (totalW - pairW) / 2;
+                int topY = S(46);
+
+                _logo.SetBounds(startX, topY, logoSz, logoSz);
+                _title.SetBounds(startX + logoSz + S(16), topY + S(10), titleW + S(6), S(34));
+                _verText.SetBounds(startX + logoSz + S(16) + titleW + S(8), topY + S(20), verW + S(6), S(20));
+
+                int btnW = S(210);
+                int btnH = S(42);
+                _btnInstall.SetBounds((totalW - btnW) / 2, S(138), btnW, btnH);
+
+                int togW = S(120);
+                _btnCustomToggle.SetBounds((totalW - togW) / 2, S(196), togW, S(28));
+
+                _customDivider.Visible = _customExpanded;
+                _lblPath.Visible = _customExpanded;
+                _txtInstallDir.Visible = _customExpanded;
+                _btnBrowseInstall.Visible = _customExpanded;
+                _lblSpaceHint.Visible = _customExpanded;
+                _chkDesktop.Visible = _customExpanded;
+                _chkStartMenu.Visible = _customExpanded;
+                _chkAutostart.Visible = _customExpanded;
+                _chkLaunch.Visible = _customExpanded;
+                _lblMig.Visible = _customExpanded;
+                _txtMigrateDir.Visible = _customExpanded;
+                _btnBrowseMigrate.Visible = _customExpanded;
+
+                if (_customExpanded)
+                {
+                    int y = S(242);
+                    _customDivider.SetBounds(pad, y, cw, 1);
+                    y += S(16);
+
+                    int browseW = S(72);
+                    int inpW = cw - browseW - S(8);
+
+                    _lblPath.SetBounds(pad, y, cw, S(20));
+                    y += S(24);
+                    _txtInstallDir.SetBounds(pad, y, inpW, S(32));
+                    _btnBrowseInstall.SetBounds(pad + inpW + S(8), y, browseW, S(32));
+                    y += S(36);
+                    _lblSpaceHint.SetBounds(pad, y, cw, S(18));
+                    y += S(28);
+
+                    int half = cw / 2;
+                    _chkDesktop.SetBounds(pad, y, half - S(6), S(24));
+                    _chkStartMenu.SetBounds(pad + half + S(6), y, half - S(6), S(24));
+                    y += S(28);
+                    _chkAutostart.SetBounds(pad, y, half - S(6), S(24));
+                    _chkLaunch.SetBounds(pad + half + S(6), y, half - S(6), S(24));
+                    y += S(34);
+
+                    _lblMig.SetBounds(pad, y, cw, S(20));
+                    y += S(24);
+                    _txtMigrateDir.SetBounds(pad, y, inpW, S(32));
+                    _btnBrowseMigrate.SetBounds(pad + inpW + S(8), y, browseW, S(32));
+                }
+            }
+            else
+            {
+                _logo.SetBounds(pad, S(28), S(42), S(42));
+                _title.SetBounds(pad + S(54), S(25), cw - S(54), S(30));
+                _lblUninstPath.SetBounds(pad + S(54), S(54), cw - S(54), S(20));
+
+                _radioKeep.SetBounds(pad, S(96), cw, S(28));
+                _radioPurge.SetBounds(pad, S(128), cw, S(28));
+
+                _lblBackup.SetBounds(pad, S(172), cw, S(20));
+                int browseW = S(72);
+                int inpW = cw - browseW - S(8);
+                _txtBackupDir.SetBounds(pad, S(196), inpW, S(32));
+                _btnBrowseBackup.SetBounds(pad + inpW + S(8), S(196), browseW, S(32));
+
+                _btnUninstCancel.SetBounds(totalW - pad - S(194), S(250), S(90), S(34));
+                _btnUninstOk.SetBounds(totalW - pad - S(94), S(250), S(94), S(34));
+            }
+
+            // Progress page
+            _progLogo.SetBounds(pad, S(32), S(40), S(40));
+            _progTitle.SetBounds(pad + S(52), S(36), cw - S(130), S(30));
+            _progPct.SetBounds(totalW - pad - S(72), S(40), S(72), S(24));
+            _progBar.SetBounds(pad, S(96), cw, S(6));
+            _progStatus.SetBounds(pad, S(116), cw - S(90), S(22));
+            _btnLogToggle.SetBounds(totalW - pad - S(86), S(114), S(86), S(24));
+
+            _logCard.Visible = _logExpanded;
+            if (_logExpanded)
+            {
+                _logCard.SetBounds(pad, S(150), cw, S(136));
+                _txtLog.SetBounds(S(10), S(8), cw - S(20), S(120));
+            }
+
+            int errY = _logExpanded ? S(298) : S(168);
+            _btnProgBack.Visible = _installFailed;
+            _btnProgCopy.Visible = _installFailed;
+            _btnProgRetry.Visible = _installFailed;
+            if (_installFailed)
+            {
+                _btnProgBack.SetBounds(pad, errY, S(76), S(32));
+                _btnProgCopy.SetBounds(totalW - pad - S(182), errY, S(90), S(32));
+                _btnProgRetry.SetBounds(totalW - pad - S(82), errY, S(82), S(32));
+            }
+
+            // Done page
+            _doneLogo.SetBounds(pad, S(36), S(46), S(46));
+            _doneTitle.SetBounds(pad + S(60), S(34), cw - S(60), S(30));
+            _doneSub.SetBounds(pad + S(60), S(66), cw - S(60), S(20));
+
+            if (!_uninstallMode)
+            {
+                _doneHint.SetBounds(pad, S(114), cw, S(22));
+                _btnDoneSecondary.SetBounds(totalW - pad - S(206), S(158), S(86), S(36));
+                _btnDonePrimary.SetBounds(totalW - pad - S(110), S(158), S(110), S(36));
+            }
+            else
+            {
+                _btnDonePrimary.SetBounds(totalW - pad - S(96), S(132), S(96), S(36));
+            }
         }
 
         private void AppendLog(string line)
@@ -1375,57 +2432,138 @@ namespace WordTeXSetup
                 BeginInvoke(new Action<string>(AppendLog), line);
                 return;
             }
-            _txtLog.AppendText(Environment.NewLine + line);
+            _logLines.Add(line);
+            _txtLog.AppendText((_txtLog.TextLength > 0 ? Environment.NewLine : "") + line);
         }
 
-        private async Task RunInstallAsync()
+        private void UpdateProgress(int pct, string status)
         {
-            string target = (_txtInstallDir.Text ?? "").Trim();
+            if (InvokeRequired)
+            {
+                BeginInvoke(new Action<int, string>(UpdateProgress), pct, status);
+                return;
+            }
+            _progBar.Percent = pct;
+            _progBar.Invalidate();
+            _progPct.Text = pct + "%";
+            _progStatus.Text = status;
+        }
+
+        private async void BeginInstall()
+        {
+            string target = (_txtInstallDir.ValueText ?? "").Trim();
             if (string.IsNullOrEmpty(target))
             {
-                MessageBox.Show(this, "请先指定有效的安装路径。", "提示", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                _customExpanded = true;
+                _btnCustomToggle.Text = "收起选项 \u25B4";
+                ApplyLayout();
+                _txtInstallDir.Inner.Focus();
                 return;
             }
 
-            _btnPrimary.Enabled = false;
-            _txtLog.Text = "开始安装 WordTeX ...";
-            string mig = (_txtMigrateDir.Text ?? "").Trim();
+            _installFailed = false;
+            _activeInstallDir = target;
+            _logLines.Clear();
+            _txtLog.Clear();
+            _progBar.ErrorState = false;
+            _progTitle.Text = "正在安装";
+            _btnProgCopy.Text = "复制日志";
+            _logExpanded = false;
+            _btnLogToggle.Text = "详细信息 \u25B8";
+
+            string mig = (_txtMigrateDir.ValueText ?? "").Trim();
             bool desk = _chkDesktop.Checked;
             bool menu = _chkStartMenu.Checked;
             bool auto = _chkAutostart.Checked;
-            bool launch = _chkLaunch.Checked;
+            _wantLaunchAfterInstall = _chkLaunch.Checked;
+
+            ShowStep(1);
+            UpdateProgress(2, "正在准备…");
 
             try
             {
-                await Task.Run(() => SetupCore.PerformInstall(target, mig, desk, menu, auto, launch, AppendLog));
-                MessageBox.Show(this, "WordTeX 已安装至：\n" + target + "\n\n配置文件位于：\n" + Path.Combine(target, "config"), "安装成功", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                Close();
+                await Task.Run(() => SetupCore.PerformInstall(target, mig, desk, menu, auto, false, AppendLog, false, UpdateProgress));
+                _doneSub.Text = target;
+                _btnDonePrimary.Text = _wantLaunchAfterInstall ? "立即启动" : "完成";
+                _btnDoneSecondary.Visible = _wantLaunchAfterInstall;
+                ShowStep(2);
             }
             catch (Exception ex)
             {
+                _installFailed = true;
+                _progBar.ErrorState = true;
+                _progBar.Invalidate();
+                _progTitle.Text = "安装失败";
+                _progStatus.Text = ex.Message.Split('\n')[0];
+                _logExpanded = true;
+                _btnLogToggle.Text = "详细信息 \u25BE";
                 AppendLog("错误：" + ex.Message);
-                MessageBox.Show(this, "安装过程中发生错误：\n" + ex.Message, "安装失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                _btnPrimary.Enabled = true;
+                ApplyLayout();
             }
         }
 
-        private async Task RunUninstallAsync(string instDir)
+        private async void BeginUninstall()
         {
-            _btnPrimary.Enabled = false;
-            bool purge = _chkPurgeConfig.Checked;
-            string backup = (_txtMigrateDir.Text ?? "").Trim();
+            _installFailed = false;
+            _logLines.Clear();
+            _txtLog.Clear();
+            _progBar.ErrorState = false;
+            _progTitle.Text = "正在卸载";
+            _logExpanded = false;
+            _btnLogToggle.Text = "详细信息 \u25B8";
+
+            bool purge = _uninstallPurge;
+            string backup = (_txtBackupDir.ValueText ?? "").Trim();
+            string target = _uninstallTargetDir;
+
+            ShowStep(1);
+            UpdateProgress(20, "正在停止进程…");
 
             try
             {
-                await Task.Run(() => SetupCore.PerformUninstall(instDir, purge, backup, AppendLog));
-                MessageBox.Show(this, "WordTeX 已完成卸载。", "卸载完成", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                Close();
+                await Task.Run(() =>
+                {
+                    UpdateProgress(55, "正在移除文件…");
+                    SetupCore.PerformUninstall(target, purge, backup, AppendLog);
+                    UpdateProgress(100, "卸载完成");
+                });
+                _doneSub.Text = purge ? "程序与配置文件均已清除" : "程序已移除，配置文件已保留";
+                ShowStep(2);
             }
             catch (Exception ex)
             {
+                _installFailed = true;
+                _progBar.ErrorState = true;
+                _progBar.Invalidate();
+                _progTitle.Text = "卸载失败";
+                _progStatus.Text = ex.Message.Split('\n')[0];
+                _logExpanded = true;
+                _btnLogToggle.Text = "详细信息 \u25BE";
                 AppendLog("错误：" + ex.Message);
-                MessageBox.Show(this, "卸载过程中发生错误：\n" + ex.Message, "卸载失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                _btnPrimary.Enabled = true;
+                ApplyLayout();
+            }
+        }
+
+        private void LaunchInstalledWordTeX()
+        {
+            if (_didLaunchNow || string.IsNullOrEmpty(_activeInstallDir)) return;
+            try
+            {
+                string launcherExe = Path.Combine(_activeInstallDir, "WordTeX.exe");
+                if (File.Exists(launcherExe))
+                {
+                    Process.Start(new ProcessStartInfo
+                    {
+                        FileName = launcherExe,
+                        WorkingDirectory = _activeInstallDir,
+                        UseShellExecute = false
+                    });
+                    _didLaunchNow = true;
+                }
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, "启动 WordTeX 失败：\n" + ex.Message, "启动提示", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
         }
     }

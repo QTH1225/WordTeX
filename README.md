@@ -4,7 +4,7 @@
 </h1>
 
 <p align="center">
-  <a href="https://github.com/QTH1225/WordTeX/releases"><img src="https://img.shields.io/badge/version-v0.3.0-111111?style=flat" alt="Version"></a>
+  <a href="https://github.com/QTH1225/WordTeX/releases"><img src="https://img.shields.io/badge/version-v0.3.1-111111?style=flat" alt="Version"></a>
   <a href="https://github.com/QTH1225/WordTeX/actions/workflows/ci.yml"><img src="https://github.com/QTH1225/WordTeX/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://github.com/QTH1225/WordTeX/actions/workflows/codeql.yml"><img src="https://github.com/QTH1225/WordTeX/actions/workflows/codeql.yml/badge.svg" alt="CodeQL"></a>
   <a href="https://github.com/QTH1225/WordTeX/stargazers"><img src="https://img.shields.io/github/stars/QTH1225/WordTeX?style=flat&amp;color=111111&amp;label=Stars" alt="GitHub Stars"></a>
@@ -41,7 +41,7 @@
 
 <p align="center">
   <a href="docs/assets/wordtex-demo.mp4">
-    <img src="docs/assets/wordtex-demo.gif" alt="WordTeX v0.3.0 实机功能演示（点击观看高清 MP4）" width="100%">
+    <img src="docs/assets/wordtex-demo.gif" alt="WordTeX 实机功能演示（点击观看高清 MP4）" width="100%">
   </a>
 </p>
 
@@ -50,7 +50,7 @@
 | 维度 | **WordTeX** | Word 原生 (`Alt + =`) | MathType | AxMath |
 | --- | --- | --- | --- | --- |
 | **唤起与输入流** | **正文按 `\` 光标旁直输**，自动切英文模式 | `Alt + =` 行内框，无候选补全 | 独立弹窗，写完关闭写回 | 独立窗口/面板，需进出编辑器 |
-| **补全与速写** | **540+ 模糊补全 + `Tab` 跳格 + 分类速写宏** | 无补全与占位符跳格 | 鼠标点选面板为主 | 部分 LaTeX 语法，无动态矩阵速写 |
+| **补全与速写** | **560+ 模糊补全 + `Tab` 跳格 + 分类速写宏** | 无补全与占位符跳格 | 鼠标点选面板为主 | 部分 LaTeX 语法，无动态矩阵速写 |
 | **底层格式与协作** | **100% 原生 OMML**，免插件跨机双击可编辑 | 100% 原生 OMML | OLE 对象，无插件常为只读图 | 专属对象/图片，跨机依赖插件 |
 | **字体与排版** | **内置开源 `Latin Modern Math`**，行内 `\textstyle` / 行间 `\displaystyle` | 默认 `Cambria Math` | 需授权与字体包匹配 | 仿 TeX 字体仅限自有对象 |
 | **编号与引用** | **自适应单双栏右编号 + `\ref` 原生域**，重编保书签 | 需手工无框表排版 | 成熟（依赖专属插件域） | 成熟（依赖自有插件管理） |
@@ -93,11 +93,11 @@
 
 | 资源 | 说明 | 使用方式 |
 | --- | --- | --- |
-| **`WordTeX-0.3.0-Setup.exe`** | Windows 图形安装向导（推荐） | 双击运行，支持自选安装路径、迁移旧配置并自动部署数学字体 |
-| **`WordTeX-0.3.0-windows.zip`** | 便携压缩包 | 解压后运行 `WordTeX.Setup.exe` 或 `Install.cmd` |
+| **`WordTeX-0.3.1-Setup.exe`** | Windows 免 Python 图形安装向导（推荐） | 已内置精简 Python 3.12 运行时与全部依赖，离线双击即装即用，支持自选安装路径、迁移旧配置并自动部署数学字体 |
+| **`WordTeX-0.3.1-windows.zip`** | 免 Python 便携压缩包 | 内置运行环境，解压后直接运行 `WordTeX.exe`（或运行 `Install.cmd` 创建快捷方式与自启） |
 | **`WordTeX-Fonts-LatinModernMath.zip`** | **独立数学字体包**（约 `476 KB`，免装主程序） | 解压后双击 **`Install-Font.cmd`** 即可免管理员一键安装（供协作者或仅需字体的电脑使用）；也可直接下载单个字体文件 [`latinmodern-math.otf`](wordtex/assets/fonts/latinmodern-math.otf) 右键安装（[GFL 许可](wordtex/assets/fonts/FONT-LICENSE.txt)） |
 
-- **环境要求**：Windows 10 / 11 x64（仅写 `HKCU` 用户目录，免管理员） · 桌面版 Microsoft Word 2016–365 或 WPS 文字（无 Office 时自动切换内置纯 Python MathML→OMML 引擎） · Python 3.10+（仅需 `PyQt5`、`pywin32`、`lxml`、`latex2mathml` 四个轻量包；亦可打包内置运行时的离线独立版）。
+- **环境要求**：Windows 10 / 11 x64（仅写 `HKCU` 用户目录，免管理员） · 桌面版 Microsoft Word 2016–365 或 WPS 文字（无 Office 时自动切换内置纯 Python MathML→OMML 引擎） · **无需安装 Python，无需联网配置环境**。
 - **配置与迁移**：配置默认存放在 **`<安装路径>\config\`**；可在安装向导换路径时自动迁移，也可在 **设置中心 → 快捷键与诊断** 一键迁至 OneDrive 等目录或随时迁回。
 - **停用与卸载**：右键托盘 `∑` 图标可随时**暂停监听**；通过 **Windows 设置 → 应用** 或运行 `<安装路径>\Uninstall.exe` 卸载，支持卸载前备份配置或彻底清除 `config` 目录。
 
@@ -131,10 +131,11 @@
 ## 配置与开发
 
 ```powershell
-pip install -r requirements.txt                                            # 安装 4 个轻量依赖
-python WordTeX.pyw                                                         # 从源码启动托盘
-pytest tests -v                                                            # 运行全套单测与隔离 Word COM 测试
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\package.ps1  # 构建 Setup.exe 与便携 ZIP（加 -Standalone 可打包离线运行时）
+# 源码运行需 Python 3.10–3.13
+pip install -r requirements.txt                                                                       # 安装 4 个轻量依赖
+python WordTeX.pyw                                                                                    # 从源码启动托盘
+pytest tests -v                                                                                       # 运行全套单测与隔离 Word COM 测试
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\package.ps1                         # 快速构建开发包（加 -Standalone -PlainName 可打包免 Python 发行版）
 ```
 
 <details>
@@ -146,7 +147,7 @@ WordTeX/
 │  ├─ assets/fonts/         内置 Latin Modern Math 字体与 GFL 许可
 │  ├─ config.py             便携配置读写、目录迁移、104 个分类速写宏与词频历史
 │  ├─ keyboard_hook.py      64 位 Win32 低级键盘钩子（限定 _WwG 画布）
-│  ├─ latex_catalog.py      540+ LaTeX 补全库、动态矩阵速写与词频排序
+│  ├─ latex_catalog.py      560+ LaTeX 补全库、动态矩阵速写与词频排序
 │  ├─ mml2omml_fallback.py  零依赖纯 Python MathML → OMML 转换引擎（WPS / 无 Office 通用）
 │  ├─ omml_engine.py        LaTeX -> MathML -> Word OMML 编译器与字体注入
 │  ├─ preview_renderer.py   纯原生 QPainter OpenType 数学盒模型预览引擎

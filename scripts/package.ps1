@@ -1,7 +1,8 @@
 ﻿[CmdletBinding()]
 param(
     [switch]$Standalone,
-    [string]$EmbedRuntimeDir
+    [string]$EmbedRuntimeDir,
+    [switch]$PlainName
 )
 
 $ErrorActionPreference = 'Stop'
@@ -40,6 +41,16 @@ try {
     & $csc @lOpts "/out:$launcherOut" (Join-Path $repoRoot 'installer\Launcher.cs')
     if ($LASTEXITCODE -ne 0) { throw 'WordTeX.exe 启动器编译失败。' }
     Copy-Item -LiteralPath $launcherOut -Destination (Join-Path $repoRoot 'WordTeX.exe') -Force
+
+    # 1b. Compile lightweight payload-free Uninstall.exe (~60 KB) so installed folder never carries a bloated Setup.exe copy
+    $uninstOut = Join-Path $stage 'Uninstall.exe'
+    $uOpts = @('/nologo', '/codepage:65001', '/optimize+', '/target:winexe',
+               '/reference:System.Windows.Forms.dll', '/reference:System.Drawing.dll', '/reference:System.Web.Extensions.dll',
+               '/reference:System.IO.Compression.dll', '/reference:System.IO.Compression.FileSystem.dll')
+    if (Test-Path -LiteralPath $icoPath) { $uOpts += "/win32icon:$icoPath" }
+    if (Test-Path -LiteralPath $manifestPath) { $uOpts += "/win32manifest:$manifestPath" }
+    & $csc @uOpts "/out:$uninstOut" (Join-Path $repoRoot 'installer\Setup.cs')
+    if ($LASTEXITCODE -ne 0) { throw 'Uninstall.exe 轻量卸载器编译失败。' }
 
     # 2. Stage payload files
     $topFiles = @('WordTeX.pyw', 'run_WordTeX.bat', 'requirements.txt', 'pyproject.toml', 'README.md', 'LICENSE', 'Install.cmd', 'Uninstall.cmd')
@@ -100,8 +111,8 @@ try {
     if (Test-Path -LiteralPath $payloadZipPath) { Remove-Item -LiteralPath $payloadZipPath -Force }
     [IO.Compression.ZipFile]::CreateFromDirectory($stage, $payloadZipPath, [IO.Compression.CompressionLevel]::Optimal, $false)
 
-    # 4. Compile standalone graphical WordTeX.Setup.exe (with manifest + single payload.zip embedded!)
-    $setupStageOut = Join-Path $stage 'WordTeX.Setup.exe'
+    # 4. Compile standalone graphical WordTeX.Setup.exe outside $stage so portable ZIP never double-packs it
+    $setupStageOut = Join-Path $work 'WordTeX.Setup.exe'
     $sOpts = @('/nologo', '/codepage:65001', '/optimize+', '/target:winexe',
                '/reference:System.Windows.Forms.dll', '/reference:System.Drawing.dll', '/reference:System.Web.Extensions.dll',
                '/reference:System.IO.Compression.dll', '/reference:System.IO.Compression.FileSystem.dll',
@@ -113,7 +124,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'WordTeX.Setup.exe 安装向导编译失败。' }
 
     # 5. Export dist artifacts + standalone font pack + SHA256SUMS.txt
-    $pkgSuffix = if ($Standalone) { '-Standalone' } else { '' }
+    $pkgSuffix = if ($Standalone -and -not $PlainName) { '-Standalone' } else { '' }
     $finalSetupExe = Join-Path $dist "WordTeX-$version$pkgSuffix-Setup.exe"
     $finalZip = Join-Path $dist "WordTeX-$version$pkgSuffix-windows.zip"
     Copy-Item -LiteralPath $setupStageOut -Destination $finalSetupExe -Force

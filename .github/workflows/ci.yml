@@ -41,6 +41,42 @@ jobs:
       - name: Run unit, OMML, updater & UI tests
         run: pytest tests/test_omml_engine.py tests/test_updater.py tests/test_completion_and_ui.py -q
 
+      - name: Smoke-test silent Setup.exe install & Uninstall.exe cleanup
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\package.ps1
+          $setupExe = Get-ChildItem -LiteralPath .\dist -Filter 'WordTeX-*-Setup.exe' | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $setupExe) { throw 'Setup.exe not produced by package.ps1' }
+
+          # Test a path containing spaces and '&' to guard against cmd.exe quoting regressions
+          $smokeRoot = Join-Path $env:RUNNER_TEMP 'WordTeX CI & Smoke'
+          if (Test-Path -LiteralPath $smokeRoot) { Remove-Item -LiteralPath $smokeRoot -Recurse -Force }
+
+          $instProc = Start-Process -FilePath $setupExe -ArgumentList '--silent', '--install-dir', "`"$smokeRoot`"", '--no-shortcuts', '--no-autostart', '--no-launch' -Wait -PassThru
+          if ($instProc.ExitCode -ne 0) { throw "Silent install failed with exit code $($instProc.ExitCode)" }
+
+          foreach ($rel in @('WordTeX.exe', 'Uninstall.exe', 'WordTeX.pyw', 'runtime.json')) {
+            $p = Join-Path $smokeRoot $rel
+            if (-not (Test-Path -LiteralPath $p)) { throw "Missing installed file: $p" }
+          }
+          $uninstBytes = (Get-Item -LiteralPath (Join-Path $smokeRoot 'Uninstall.exe')).Length
+          if ($uninstBytes -gt 512000) { throw "Expected lightweight Uninstall.exe (<500 KB), got $uninstBytes bytes" }
+          Write-Host "Silent install OK (Uninstall.exe = $uninstBytes bytes)"
+
+          $uninstExe = Join-Path $smokeRoot 'Uninstall.exe'
+          $unProc = Start-Process -FilePath $uninstExe -ArgumentList '--uninstall', '--silent', '--purge-config', '--install-dir', "`"$smokeRoot`"" -Wait -PassThru
+          if ($unProc.ExitCode -ne 0) { throw "Silent uninstall failed with exit code $($unProc.ExitCode)" }
+
+          $removed = $false
+          for ($i = 0; $i -lt 30; $i++) {
+            if (-not (Test-Path -LiteralPath $smokeRoot)) { $removed = $true; break }
+            Start-Sleep -Milliseconds 500
+          }
+          if (-not $removed) { throw "Install directory was not fully removed after silent uninstall: $smokeRoot" }
+          if (Test-Path -LiteralPath 'HKCU:\Software\WordTeX') { throw 'HKCU:\Software\WordTeX was not cleaned up' }
+          Write-Host 'Silent uninstall & special-character path cleanup OK'
+
   build-windows:
     name: Build Windows Installer & Portable Package
     runs-on: windows-latest

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "WordTeX"
-version = "0.3.0"
+version = "0.3.1"
 description = "Type LaTeX in Microsoft Word with VS Code-style autocomplete, live preview, and native OpenType LaTeX math fonts."
 readme = "README.md"
 requires-python = ">=3.10"

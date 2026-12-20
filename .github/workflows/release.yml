@@ -14,36 +14,30 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build-lightweight:
-    name: Build Lightweight Windows Packages
+  build-standalone:
+    name: Build Zero-Python Standalone Windows Packages
     runs-on: windows-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Build lightweight Setup.exe, portable ZIP, and font pack
+      - name: Verify tag matches package version
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          TAG_REF_NAME: ${{ github.ref_name }}
         shell: pwsh
         run: |
-          powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\package.ps1
-          Get-ChildItem -LiteralPath .\dist | Select-Object Name, Length | Format-Table -AutoSize
-
-      - name: Upload lightweight release assets
-        uses: actions/upload-artifact@v7
-        with:
-          name: release-lightweight
-          path: |
-            dist/WordTeX-*-Setup.exe
-            dist/WordTeX-*-windows.zip
-            dist/WordTeX-Fonts-LatinModernMath.zip
-          if-no-files-found: error
-          retention-days: 14
-
-  build-standalone:
-    name: Build Standalone Zero-Python Windows Packages
-    runs-on: windows-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
+          $ErrorActionPreference = 'Stop'
+          $initText = [IO.File]::ReadAllText((Join-Path $PWD 'wordtex\__init__.py'))
+          if ($initText -notmatch '__version__\s*=\s*"([^"]+)"') {
+            throw 'Failed to read __version__ from wordtex/__init__.py'
+          }
+          $pkgVer = $Matches[1]
+          $tagVer = $env:TAG_REF_NAME.TrimStart('v', 'V')
+          if ($pkgVer -ne $tagVer) {
+            throw "Tag version ($tagVer) does not match wordtex/__init__.py ($pkgVer)"
+          }
+          Write-Host "Verified release version: v$pkgVer"
 
       - name: Prepare trimmed Python 3.12 embeddable runtime
         shell: pwsh
@@ -81,47 +75,54 @@ jobs:
             Get-ChildItem -Path (Join-Path $sp $dropGlob) -Force -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
           }
           Remove-Item -Path (Join-Path $rtDir 'Scripts') -Recurse -Force -ErrorAction SilentlyContinue
-          Get-ChildItem -LiteralPath $rtDir -Recurse -File -Include '*.pdb', '*.pyi' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+          # NOTE: Never combine -LiteralPath with -Include in PowerShell 5.1 (it ignores -Include and matches ALL files!)
+          Get-ChildItem -LiteralPath $rtDir -Recurse -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.Extension -in '.pdb', '.pyi' } |
+            Remove-Item -Force -ErrorAction SilentlyContinue
           Get-ChildItem -LiteralPath $rtDir -Recurse -Directory -Filter '__pycache__' -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
 
-          # Smoke-test core imports (including PyQt5.QtNetwork for single-instance IPC)
-          & (Join-Path $rtDir 'python.exe') -c "import PyQt5.QtCore, PyQt5.QtGui, PyQt5.QtWidgets, PyQt5.QtNetwork, win32com.client, lxml.etree, latex2mathml; print('EMBED_OK')"
+          # Ensure required Qt plugins remain present
+          foreach ($pluginRel in @('PyQt5\Qt5\plugins\platforms\qwindows.dll', 'PyQt5\Qt5\plugins\imageformats\qjpeg.dll')) {
+            $pluginPath = Join-Path $sp $pluginRel
+            if (-not (Test-Path -LiteralPath $pluginPath)) {
+              throw "Missing required Qt plugin in embedded runtime: $pluginPath"
+            }
+          }
+
+          # Smoke-test core runtime & WordTeX module imports inside embeddable Python
+          $smokeCode = "import os, sys, ssl, urllib.request, PyQt5.QtCore, PyQt5.QtGui, PyQt5.QtWidgets, PyQt5.QtNetwork, win32com.client, pythoncom, pywintypes, lxml.etree, latex2mathml; sys.path.insert(0, os.getcwd()); import wordtex.omml_engine, wordtex.latex_catalog, wordtex.updater; print('EMBED_OK')"
+          & (Join-Path $rtDir 'python.exe') -c $smokeCode
           if ($LASTEXITCODE -ne 0) { throw 'Embedded runtime import verification failed' }
 
           $sizeMb = [Math]::Round(((Get-ChildItem -LiteralPath $rtDir -Recurse -File | Measure-Object -Property Length -Sum).Sum / 1MB), 1)
           Write-Host "Trimmed embedded runtime size: ${sizeMb} MB"
 
-      - name: Build standalone Setup.exe and portable ZIP
+      - name: Build zero-Python Setup.exe, portable ZIP, and font pack
         shell: pwsh
         run: |
-          powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\package.ps1 -Standalone -EmbedRuntimeDir .\runtime
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\package.ps1 -Standalone -EmbedRuntimeDir .\runtime -PlainName
           Get-ChildItem -LiteralPath .\dist | Select-Object Name, Length | Format-Table -AutoSize
 
-      - name: Upload standalone release assets
+      - name: Upload release assets
         uses: actions/upload-artifact@v7
         with:
           name: release-standalone
           path: |
-            dist/WordTeX-*-Standalone-Setup.exe
-            dist/WordTeX-*-Standalone-windows.zip
+            dist/WordTeX-*-Setup.exe
+            dist/WordTeX-*-windows.zip
+            dist/WordTeX-Fonts-LatinModernMath.zip
           if-no-files-found: error
           retention-days: 14
 
   publish-release:
     name: Publish GitHub Release
-    needs: [build-lightweight, build-standalone]
+    needs: [build-standalone]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - name: Download lightweight assets
-        uses: actions/download-artifact@v8
-        with:
-          name: release-lightweight
-          path: release-assets
-
-      - name: Download standalone assets
+      - name: Download release assets
         uses: actions/download-artifact@v8
         with:
           name: release-standalone
