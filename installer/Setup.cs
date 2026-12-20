@@ -307,28 +307,64 @@ namespace WordTeXSetup
                 }
             }
 
+            var ranked = new List<Tuple<int, string>>();
             foreach (string py in candidates.Distinct(StringComparer.OrdinalIgnoreCase))
             {
-                if (VerifyPythonVersion(py)) return py;
+                int minor = ProbePythonMinorVersion(py);
+                if (minor < 10) continue;
+                // Strongly prefer Python 3.10-3.13 (official PyQt5 prebuilt wheels) over 3.14+
+                int rank;
+                if (minor == 12) rank = 0;
+                else if (minor == 13) rank = 1;
+                else if (minor == 11) rank = 2;
+                else if (minor == 10) rank = 3;
+                else rank = 10 + minor;
+                ranked.Add(Tuple.Create(rank, py));
             }
-            return null;
+            return ranked.OrderBy(item => item.Item1).Select(item => item.Item2).FirstOrDefault();
         }
 
-        private static bool VerifyPythonVersion(string pyExe)
+        private static int ProbePythonMinorVersion(string pyExe)
         {
             try
             {
                 var psi = new ProcessStartInfo
                 {
                     FileName = pyExe,
-                    Arguments = "-c \"import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)\"",
+                    Arguments = "-c \"import sys; print(sys.version_info[1] if sys.version_info[0] == 3 else -1)\"",
                     UseShellExecute = false,
-                    CreateNoWindow = true
+                    CreateNoWindow = true,
+                    RedirectStandardOutput = true
                 };
                 using (var p = Process.Start(psi))
                 {
+                    if (p == null) return -1;
+                    string outTxt = p.StandardOutput.ReadToEnd();
+                    if (!p.WaitForExit(4000)) { try { p.Kill(); } catch { } return -1; }
+                    int minor;
+                    if (p.ExitCode == 0 && int.TryParse((outTxt ?? "").Trim(), out minor))
+                        return minor;
+                }
+            }
+            catch { }
+            return -1;
+        }
+
+        private static bool HasRequiredDeps(string pyExe)
+        {
+            try
+            {
+                var checkPsi = new ProcessStartInfo
+                {
+                    FileName = pyExe,
+                    Arguments = "-c \"import PyQt5.QtWidgets, PyQt5.QtNetwork, win32com.client, lxml.etree, latex2mathml\"",
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                };
+                using (var p = Process.Start(checkPsi))
+                {
                     if (p == null) return false;
-                    p.WaitForExit(4000);
+                    if (!p.WaitForExit(8000)) { try { p.Kill(); } catch { } return false; }
                     return p.ExitCode == 0;
                 }
             }
@@ -338,31 +374,64 @@ namespace WordTeXSetup
             }
         }
 
-        internal static void EnsurePythonDependencies(string pyExe, string installDir, Action<string> log)
+        private static string TryCreateIsolatedVenv(string basePyExe, string installDir, Action<string> log)
         {
-            var checkPsi = new ProcessStartInfo
+            string venvDir = Path.Combine(installDir, "runtime");
+            string venvPy = Path.Combine(venvDir, "Scripts", "python.exe");
+            string venvPyw = Path.Combine(venvDir, "Scripts", "pythonw.exe");
+            if (File.Exists(venvPy) && File.Exists(venvPyw))
+                return venvPy;
+
+            log("正在安装目录创建独立运行环境（不改动系统 Python）：" + venvDir);
+            try
             {
-                FileName = pyExe,
-                Arguments = "-c \"import PyQt5, win32com.client, lxml, latex2mathml\"",
-                UseShellExecute = false,
-                CreateNoWindow = true
-            };
-            using (var p = Process.Start(checkPsi))
-            {
-                if (p != null)
+                var psi = new ProcessStartInfo
                 {
-                    p.WaitForExit(8000);
-                    if (p.ExitCode == 0)
-                    {
-                        log("已确认 Python 依赖包（PyQt5、pywin32、lxml、latex2mathml）就绪。");
-                        return;
-                    }
+                    FileName = basePyExe,
+                    Arguments = "-m venv \"" + venvDir + "\"",
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardError = true
+                };
+                using (var p = Process.Start(psi))
+                {
+                    if (p == null) return null;
+                    p.StandardError.ReadToEnd();
+                    if (!p.WaitForExit(60000)) { try { p.Kill(); } catch { } return null; }
+                    if (p.ExitCode == 0 && File.Exists(venvPy))
+                        return venvPy;
                 }
+            }
+            catch { }
+            return null;
+        }
+
+        internal static bool EnsurePythonDependencies(string pyExe, string installDir, Action<string> log, out string finalPyExe)
+        {
+            finalPyExe = pyExe;
+            if (HasRequiredDeps(pyExe))
+            {
+                log("已确认 Python 依赖包（PyQt5、pywin32、lxml、latex2mathml）就绪。");
+                return true;
             }
 
             string reqFile = Path.Combine(installDir, "requirements.txt");
-            if (!File.Exists(reqFile)) return;
-            log("正在补齐轻量运行依赖（PyQt5、pywin32、lxml、latex2mathml）...");
+            if (!File.Exists(reqFile)) return false;
+
+            // Prefer creating an isolated `<InstallDir>\runtime` venv so we never fail on PEP 668
+            // or pollute the user's global Python environment.
+            string venvPy = TryCreateIsolatedVenv(pyExe, installDir, log);
+            if (!string.IsNullOrEmpty(venvPy))
+            {
+                finalPyExe = venvPy;
+                if (HasRequiredDeps(venvPy))
+                {
+                    log("已确认独立运行环境依赖就绪。");
+                    return true;
+                }
+            }
+
+            log("正在安装轻量运行依赖（PyQt5、pywin32、lxml、latex2mathml）...");
 
             string[] pipAttempts = new[]
             {
@@ -373,15 +442,16 @@ namespace WordTeXSetup
             string lastErr = "";
             foreach (string pipArgs in pipAttempts)
             {
-                if (RunPipCommand(pyExe, pipArgs, out lastErr))
+                if (RunPipCommand(finalPyExe, pipArgs, out lastErr) && HasRequiredDeps(finalPyExe))
                 {
                     log("Python 依赖包安装完成。");
-                    return;
+                    return true;
                 }
                 log("当前源安装未成功，正在尝试备用源...");
             }
             string detail = string.IsNullOrWhiteSpace(lastErr) ? "" : ("（" + lastErr.Trim() + "）");
-            log("警告：Python 依赖包安装失败，请检查网络或手动执行 pip install -r requirements.txt " + detail);
+            log("错误：Python 依赖包安装失败，WordTeX 暂时无法启动 " + detail);
+            return false;
         }
 
         private static bool RunPipCommand(string pyExe, string pipArgs, out string errTail)
@@ -664,9 +734,13 @@ namespace WordTeXSetup
             // Silently install bundled OpenType TeX math font (Latin Modern Math) per-user
             InstallBundledMathFonts(fullInstall, log);
 
-            // Bind Python runtime into runtime.json (preferring embedded `<InstallDir>\runtime\python.exe` first!)
+            // Bind Python runtime into runtime.json (preferring embedded `runtime\python*.exe` or venv `runtime\Scripts\python*.exe` first!)
+            bool envReady = false;
             string embeddedPy = Path.Combine(fullInstall, "runtime", "python.exe");
             string embeddedPyw = Path.Combine(fullInstall, "runtime", "pythonw.exe");
+            string venvPy = Path.Combine(fullInstall, "runtime", "Scripts", "python.exe");
+            string venvPyw = Path.Combine(fullInstall, "runtime", "Scripts", "pythonw.exe");
+
             if (File.Exists(embeddedPyw) || File.Exists(embeddedPy))
             {
                 string usePy = File.Exists(embeddedPy) ? embeddedPy : embeddedPyw;
@@ -679,27 +753,45 @@ namespace WordTeXSetup
                 });
                 File.WriteAllText(Path.Combine(fullInstall, "runtime.json"), rtJson, new UTF8Encoding(false));
                 log("已启用内置独立 Python 运行时（离线免环境配置）：" + usePyw);
+                envReady = HasRequiredDeps(usePy);
+            }
+            else if (File.Exists(venvPyw) || File.Exists(venvPy))
+            {
+                string usePy = File.Exists(venvPy) ? venvPy : venvPyw;
+                string boundPy;
+                envReady = EnsurePythonDependencies(usePy, fullInstall, log, out boundPy);
+                string usePyw = Path.Combine(Path.GetDirectoryName(boundPy) ?? "", "pythonw.exe");
+                if (!File.Exists(usePyw)) usePyw = boundPy;
+                var ser = new JavaScriptSerializer();
+                string rtJson = ser.Serialize(new Dictionary<string, string>
+                {
+                    { "python", boundPy },
+                    { "pythonw", usePyw }
+                });
+                File.WriteAllText(Path.Combine(fullInstall, "runtime.json"), rtJson, new UTF8Encoding(false));
+                log("已绑定独立虚拟环境 Python 运行时：" + usePyw);
             }
             else
             {
                 string pyExe = FindPythonExe();
                 if (!string.IsNullOrEmpty(pyExe))
                 {
-                    string pywExe = Path.Combine(Path.GetDirectoryName(pyExe) ?? "", "pythonw.exe");
-                    if (!File.Exists(pywExe)) pywExe = pyExe;
+                    string boundPy;
+                    envReady = EnsurePythonDependencies(pyExe, fullInstall, log, out boundPy);
+                    string pywExe = Path.Combine(Path.GetDirectoryName(boundPy) ?? "", "pythonw.exe");
+                    if (!File.Exists(pywExe)) pywExe = boundPy;
                     var ser = new JavaScriptSerializer();
                     string rtJson = ser.Serialize(new Dictionary<string, string>
                     {
-                        { "python", pyExe },
+                        { "python", boundPy },
                         { "pythonw", pywExe }
                     });
                     File.WriteAllText(Path.Combine(fullInstall, "runtime.json"), rtJson, new UTF8Encoding(false));
                     log("已绑定 Python 运行时：" + pywExe);
-                    EnsurePythonDependencies(pyExe, fullInstall, log);
                 }
                 else
                 {
-                    log("提示：尚未在 PATH 中检测到 Python 3.10+，请安装 Python 后运行。");
+                    log("错误：尚未检测到可用的 Python 3.10+ 环境（推荐使用免环境的 Standalone 独立版安装包）。");
                 }
             }
 
@@ -759,6 +851,14 @@ namespace WordTeXSetup
                     else
                         runKey.DeleteValue(AppName, false);
                 }
+            }
+
+            if (!envReady)
+            {
+                throw new InvalidOperationException(
+                    "程序文件已部署，但 Python 3.10+ 运行环境或依赖包（PyQt5、pywin32、lxml、latex2mathml）未能自动就绪。\n" +
+                    "注意：Python 3.14 可能尚无预编译 PyQt5 wheel。\n" +
+                    "请检查网络后重试、改用 Python 3.12，或直接下载免环境的 WordTeX Standalone 独立版安装包。");
             }
 
             log("安装完成！");
