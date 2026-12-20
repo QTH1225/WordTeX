@@ -1,7 +1,8 @@
 ﻿[CmdletBinding()]
 param(
     [switch]$Standalone,
-    [string]$EmbedRuntimeDir
+    [string]$EmbedRuntimeDir,
+    [switch]$PlainName
 )
 
 $ErrorActionPreference = 'Stop'
@@ -113,7 +114,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'WordTeX.Setup.exe 安装向导编译失败。' }
 
     # 5. Export dist artifacts + standalone font pack + SHA256SUMS.txt
-    $pkgSuffix = if ($Standalone) { '-Standalone' } else { '' }
+    $pkgSuffix = if ($Standalone -and -not $PlainName) { '-Standalone' } else { '' }
     $finalSetupExe = Join-Path $dist "WordTeX-$version$pkgSuffix-Setup.exe"
     $finalZip = Join-Path $dist "WordTeX-$version$pkgSuffix-windows.zip"
     Copy-Item -LiteralPath $setupStageOut -Destination $finalSetupExe -Force
