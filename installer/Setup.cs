@@ -720,10 +720,12 @@ namespace WordTeXSetup
                 log("已从本地安装目录复制程序文件。");
             }
 
-            // Copy self as Uninstall.exe inside installDir
+            // Keep the lightweight payload-free Uninstall.exe (~60 KB) extracted from the package;
+            // only fall back to copying self when no standalone Uninstall.exe was deployed.
             string selfExe = Assembly.GetExecutingAssembly().Location;
             string uninstExe = Path.Combine(fullInstall, "Uninstall.exe");
-            if (!string.Equals(Path.GetFullPath(selfExe), Path.GetFullPath(uninstExe), StringComparison.OrdinalIgnoreCase))
+            if (!File.Exists(uninstExe)
+                && !string.Equals(Path.GetFullPath(selfExe), Path.GetFullPath(uninstExe), StringComparison.OrdinalIgnoreCase))
             {
                 File.Copy(selfExe, uninstExe, true);
             }
@@ -1054,19 +1056,29 @@ namespace WordTeXSetup
                         }
                     }
 
-                    // Schedule deferred self-delete of Uninstall.exe (and folder if empty or dedicated install)
+                    // Schedule deferred self-delete of Uninstall.exe via PowerShell + env vars so
+                    // paths with &, %, !, ^, (), spaces, or Chinese characters never break parsing.
                     if (isSelfInsideInstall)
                     {
-                        string rmDirCmd = (purgeConfig && isDedicatedInstall)
-                            ? (" & rmdir /s /q \"" + fullInstall + "\"")
-                            : (" & rmdir \"" + fullInstall + "\" 2>nul");
-                        Process.Start(new ProcessStartInfo
+                        string rmDirPs = (purgeConfig && isDedicatedInstall)
+                            ? "Remove-Item -LiteralPath $env:WTX_INSTALL_DIR -Recurse -Force -ErrorAction SilentlyContinue"
+                            : "if ((Test-Path -LiteralPath $env:WTX_INSTALL_DIR) -and -not (Get-ChildItem -LiteralPath $env:WTX_INSTALL_DIR -Force -ErrorAction SilentlyContinue)) { Remove-Item -LiteralPath $env:WTX_INSTALL_DIR -Force -ErrorAction SilentlyContinue }";
+                        string psCmd =
+                            "for ($i = 0; $i -lt 30 -and (Test-Path -LiteralPath $env:WTX_SELF_EXE); $i++) { " +
+                            "Start-Sleep -Milliseconds 500; " +
+                            "Remove-Item -LiteralPath $env:WTX_SELF_EXE -Force -ErrorAction SilentlyContinue }; " +
+                            rmDirPs;
+                        var delPsi = new ProcessStartInfo
                         {
-                            FileName = "cmd.exe",
-                            Arguments = "/c ping 127.0.0.1 -n 2 >nul & del /f /q \"" + selfExe + "\"" + rmDirCmd,
+                            FileName = "powershell.exe",
+                            Arguments = "-NoProfile -NonInteractive -WindowStyle Hidden -Command \"" + psCmd + "\"",
+                            WorkingDirectory = Path.GetTempPath(),
                             UseShellExecute = false,
                             CreateNoWindow = true
-                        });
+                        };
+                        delPsi.EnvironmentVariables["WTX_SELF_EXE"] = selfExe;
+                        delPsi.EnvironmentVariables["WTX_INSTALL_DIR"] = fullInstall;
+                        Process.Start(delPsi);
                     }
                     else if (purgeConfig && isDedicatedInstall)
                     {

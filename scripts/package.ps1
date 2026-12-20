@@ -42,6 +42,16 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'WordTeX.exe 启动器编译失败。' }
     Copy-Item -LiteralPath $launcherOut -Destination (Join-Path $repoRoot 'WordTeX.exe') -Force
 
+    # 1b. Compile lightweight payload-free Uninstall.exe (~60 KB) so installed folder never carries a bloated Setup.exe copy
+    $uninstOut = Join-Path $stage 'Uninstall.exe'
+    $uOpts = @('/nologo', '/codepage:65001', '/optimize+', '/target:winexe',
+               '/reference:System.Windows.Forms.dll', '/reference:System.Drawing.dll', '/reference:System.Web.Extensions.dll',
+               '/reference:System.IO.Compression.dll', '/reference:System.IO.Compression.FileSystem.dll')
+    if (Test-Path -LiteralPath $icoPath) { $uOpts += "/win32icon:$icoPath" }
+    if (Test-Path -LiteralPath $manifestPath) { $uOpts += "/win32manifest:$manifestPath" }
+    & $csc @uOpts "/out:$uninstOut" (Join-Path $repoRoot 'installer\Setup.cs')
+    if ($LASTEXITCODE -ne 0) { throw 'Uninstall.exe 轻量卸载器编译失败。' }
+
     # 2. Stage payload files
     $topFiles = @('WordTeX.pyw', 'run_WordTeX.bat', 'requirements.txt', 'pyproject.toml', 'README.md', 'LICENSE', 'Install.cmd', 'Uninstall.cmd')
     foreach ($f in $topFiles) {
