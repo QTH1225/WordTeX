@@ -115,6 +115,7 @@ class TrayFlyoutMenu(QWidget):
     convert_latex_requested = pyqtSignal()
     export_latex_requested = pyqtSignal()
     unify_font_requested = pyqtSignal()
+    refresh_fields_requested = pyqtSignal()
     pause_toggled = pyqtSignal(bool)  # True = paused
     settings_requested = pyqtSignal()
     quit_requested = pyqtSignal()
@@ -163,6 +164,10 @@ class TrayFlyoutMenu(QWidget):
         self.row_unify.clicked.connect(self._trigger_and_close(self.unify_font_requested))
         root.addWidget(self.row_unify)
 
+        self.row_refresh_fields = MinimalMenuRow("刷新全文编号与引用", parent=self)
+        self.row_refresh_fields.clicked.connect(self._trigger_and_close(self.refresh_fields_requested))
+        root.addWidget(self.row_refresh_fields)
+
         self.row_pause = MinimalMenuRow("暂停监听 Word", parent=self)
         self.row_pause.clicked.connect(self._on_toggle_pause_clicked)
         root.addWidget(self.row_pause)
@@ -177,6 +182,7 @@ class TrayFlyoutMenu(QWidget):
             self.row_convert,
             self.row_export,
             self.row_unify,
+            self.row_refresh_fields,
             self.row_pause,
             self.row_quit,
         ]

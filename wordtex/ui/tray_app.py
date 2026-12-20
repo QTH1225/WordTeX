@@ -11,13 +11,19 @@ from typing import TYPE_CHECKING, Any, Optional, Tuple
 
 from PyQt5.QtCore import QTimer
 from PyQt5.QtGui import QCursor
+from PyQt5.QtNetwork import QLocalServer
 from PyQt5.QtWidgets import QApplication, QSystemTrayIcon
 
 from wordtex import __version__
 from wordtex.config import WordTeXConfig, WordTeXUsageStore, format_hotkey_display
 from wordtex.keyboard_hook import WordKeyboardHook, send_synthetic_backslash_key
+from wordtex.logger import get_logger
 from wordtex.ui.icons import create_wordtex_icon
 from wordtex.ui.win11_dwm import trim_process_working_set
+
+# Must match wordtex.__main__.IPC_SERVER_NAME
+IPC_SERVER_NAME = "WordTeX_IPC_v1"
+_log = get_logger("tray_app")
 
 if TYPE_CHECKING:
     from wordtex.ui.floating_window import WordTeXPopup
@@ -38,6 +44,7 @@ class WordTeXTrayApp:
         self._popup: Optional["WordTeXPopup"] = None
         self._flyout: Optional["TrayFlyoutMenu"] = None
         self._settings_dlg: Optional[Any] = None
+        self._ipc_server: Optional[QLocalServer] = None
 
         self.hook = WordKeyboardHook(
             trigger_mode=self.config.trigger_mode,
@@ -90,6 +97,7 @@ class WordTeXTrayApp:
             self._flyout.convert_latex_requested.connect(self.batch_convert_selection_latex)
             self._flyout.export_latex_requested.connect(self.export_selection_as_latex)
             self._flyout.unify_font_requested.connect(lambda: self.batch_unify_font(self.config.math_font))
+            self._flyout.refresh_fields_requested.connect(self.refresh_document_fields)
             self._flyout.pause_toggled.connect(self.toggle_pause)
             self._flyout.settings_requested.connect(self.open_settings)
             self._flyout.quit_requested.connect(self.quit)
@@ -110,7 +118,42 @@ class WordTeXTrayApp:
         self.tray.activated.connect(self._on_tray_activated)
         self.tray.show()
 
+    def _setup_ipc_server(self) -> None:
+        if self._ipc_server is not None:
+            return
+        try:
+            QLocalServer.removeServer(IPC_SERVER_NAME)
+            server = QLocalServer(self.app)
+            server.setSocketOptions(QLocalServer.UserAccessOption)
+            server.newConnection.connect(self._on_ipc_connection)
+            if server.listen(IPC_SERVER_NAME):
+                self._ipc_server = server
+            else:
+                _log.warning("Failed to listen on IPC server %s: %s", IPC_SERVER_NAME, server.errorString())
+                server.deleteLater()
+        except Exception as exc:
+            _log.warning("IPC server initialization failed: %s", exc)
+
+    def _on_ipc_connection(self) -> None:
+        if self._ipc_server is None:
+            return
+        while self._ipc_server.hasPendingConnections():
+            sock = self._ipc_server.nextPendingConnection()
+            if sock is None:
+                continue
+            try:
+                sock.waitForReadyRead(120)
+                data = bytes(sock.read(256))
+                if b"show_settings" in data:
+                    QTimer.singleShot(0, self.open_settings)
+                sock.disconnectFromServer()
+            except Exception:
+                pass
+            finally:
+                sock.deleteLater()
+
     def start(self) -> None:
+        self._setup_ipc_server()
         ok = self.hook.start()
         hotkey_disp = format_hotkey_display(self.config.edit_hotkey)
         trig_desc = {
@@ -120,6 +163,7 @@ class WordTeXTrayApp:
         }.get(self.config.trigger_mode, r"按 \ 键")
 
         if ok:
+            _log.info("Keyboard hook active (mode=%s, hotkey=%s)", self.config.trigger_mode, self.config.edit_hotkey)
             self.tray.showMessage(
                 "WordTeX 已就绪",
                 f"在 Word / WPS 正文中{trig_desc}即可输入 LaTeX 公式（字体：{self.config.math_font}）。",
@@ -127,6 +171,7 @@ class WordTeXTrayApp:
                 2200,
             )
         else:
+            _log.warning("Failed to register global keyboard hook")
             self.tray.showMessage(
                 "WordTeX 键盘钩子注册失败",
                 "未能注册全局键盘监听，请检查安全软件设置。",
@@ -147,14 +192,15 @@ class WordTeXTrayApp:
             )
             if diag.get("uipi_mismatch"):
                 host_label = str(diag.get("host_name") or "Word / WPS")
+                _log.warning("UIPI elevation mismatch detected for host: %s", host_label)
                 self.tray.showMessage(
                     "WordTeX 权限隔离提示 (UIPI)",
                     f"检测到 {host_label} 以管理员身份运行，Windows 安全隔离会拦截普通权限进程的快捷键；建议以相同权限启动 WordTeX。",
                     QSystemTrayIcon.Warning,
                     4500,
                 )
-        except Exception:
-            pass
+        except Exception as exc:
+            _log.debug("Silent UIPI health check skipped: %s", exc)
 
     def on_word_backslash(self) -> None:
         px, py, ph = self.bridge.get_caret_screen_rect()
@@ -232,6 +278,13 @@ class WordTeXTrayApp:
         self.tray.showMessage(title, msg, icon, 2800)
         return ok, msg, count
 
+    def refresh_document_fields(self) -> Tuple[bool, str, int]:
+        ok, msg, count = self.bridge.update_all_fields()
+        icon = QSystemTrayIcon.Information if ok else QSystemTrayIcon.Warning
+        title = "编号与交叉引用已刷新" if ok else "刷新编号与引用提示"
+        self.tray.showMessage(title, msg, icon, 2800)
+        return ok, msg, count
+
     def toggle_pause(self, paused: bool) -> None:
         self.hook.paused = paused
         self.tray.setIcon(self._make_tray_icon(paused=paused))
@@ -300,6 +353,13 @@ class WordTeXTrayApp:
             self.flyout.popup_at_cursor(QCursor.pos())
 
     def quit(self) -> None:
+        if self._ipc_server is not None:
+            try:
+                self._ipc_server.close()
+                QLocalServer.removeServer(IPC_SERVER_NAME)
+            except Exception:
+                pass
+            self._ipc_server = None
         if self._settings_dlg is not None:
             self._settings_dlg.close()
             self._settings_dlg = None

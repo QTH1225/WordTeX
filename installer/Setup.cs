@@ -433,6 +433,27 @@ namespace WordTeXSetup
             }
         }
 
+        private static void RemoveIfCaseMismatch(string targetPath)
+        {
+            try
+            {
+                if (!File.Exists(targetPath)) return;
+                string dir = Path.GetDirectoryName(targetPath);
+                string wantName = Path.GetFileName(targetPath);
+                if (string.IsNullOrEmpty(dir) || string.IsNullOrEmpty(wantName)) return;
+                foreach (string existing in Directory.GetFiles(dir, wantName))
+                {
+                    string actualName = Path.GetFileName(existing);
+                    if (string.Equals(actualName, wantName, StringComparison.OrdinalIgnoreCase)
+                        && !string.Equals(actualName, wantName, StringComparison.Ordinal))
+                    {
+                        File.Delete(existing);
+                    }
+                }
+            }
+            catch { }
+        }
+
         private static string SafeResolveUnderRoot(string rootFull, string relPath)
         {
             string normRoot = Path.GetFullPath(rootFull).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
@@ -535,6 +556,7 @@ namespace WordTeXSetup
                                 string destFile = SafeResolveUnderRoot(fullInstall, rel);
                                 string destParent = Path.GetDirectoryName(destFile);
                                 if (!string.IsNullOrEmpty(destParent)) Directory.CreateDirectory(destParent);
+                                RemoveIfCaseMismatch(destFile);
                                 ze.ExtractToFile(destFile, true);
                                 string expHash;
                                 if (expectedHashes.TryGetValue(rel, out expHash) && !string.IsNullOrEmpty(expHash))
@@ -555,6 +577,7 @@ namespace WordTeXSetup
                             string destFile = SafeResolveUnderRoot(fullInstall, rel);
                             string destParent = Path.GetDirectoryName(destFile);
                             if (!string.IsNullOrEmpty(destParent)) Directory.CreateDirectory(destParent);
+                            RemoveIfCaseMismatch(destFile);
                             using (var rs = asm.GetManifestResourceStream(entry.Resource))
                             {
                                 if (rs == null) throw new InvalidOperationException("安装包资源缺失：" + entry.Resource);
@@ -921,7 +944,10 @@ namespace WordTeXSetup
                 if (name.EndsWith(".pdb", StringComparison.OrdinalIgnoreCase)) continue;
                 string dst = Path.Combine(destDir, name);
                 if (!string.Equals(Path.GetFullPath(file), Path.GetFullPath(dst), StringComparison.OrdinalIgnoreCase))
+                {
+                    RemoveIfCaseMismatch(dst);
                     File.Copy(file, dst, true);
+                }
             }
             foreach (string dir in Directory.GetDirectories(sourceDir))
             {

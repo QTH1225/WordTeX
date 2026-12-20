@@ -17,7 +17,10 @@ import win32com.client
 import win32gui
 
 import wordtex._focus_tracker as _ft
+from wordtex.logger import get_logger
 from wordtex.omml_engine import M_NS, OMMLEngine, PKG_NS, W15_NS, W_NS, WORDTEX_TAG_PREFIX
+
+_log = get_logger("word_bridge")
 
 GUITHREADINFO = _ft.GUITHREADINFO
 get_hwnd_class_name = _ft.get_hwnd_class_name
@@ -993,6 +996,7 @@ class WordBridge:
                 self.focus_word_window()
             return True, "OK"
         except Exception as exc:
+            _log.exception("Word equation insertion failed (mode=%s)", mode)
             return False, f"Word 写入失败: {exc}"
         finally:
             try:
@@ -1817,6 +1821,7 @@ class WordBridge:
             suffix = f"（跳过 {skipped} 处非标准片段）" if skipped else ""
             return True, f"已在{scope_label}内将 {converted} 处 LaTeX 文本转换为原生公式{suffix}", converted
         except Exception as exc:
+            _log.exception("Batch LaTeX conversion failed (converted=%d)", converted)
             return False, f"批量转换公式失败: {exc}", converted
         finally:
             try:
@@ -2091,7 +2096,78 @@ class WordBridge:
 
             return True, f"已将文档中全部 {count} 个公式统一设置为 {math_font}", count
         except Exception as exc:
+            _log.exception("Batch math font unification failed (font=%s, count=%d)", math_font, count)
             return False, f"批量转换失败: {exc}", count
+        finally:
+            try:
+                app.ScreenUpdating = prev_su
+            except Exception:
+                pass
+            if undo is not None:
+                try:
+                    undo.EndCustomRecord()
+                except Exception:
+                    pass
+
+    def update_all_fields(self, target_doc=None) -> Tuple[bool, str, int]:
+        """Refresh all Word/WPS fields (equation SEQ numbers, STYLEREF chapters, and REF
+        cross-references) across body, headers, footers, footnotes, and text frames."""
+        app = target_doc.Application if target_doc is not None else self._get_active_word()
+        if app is None or app.Documents.Count == 0:
+            return False, "未检测到已打开的 Word / WPS 文档", 0
+
+        doc = target_doc if target_doc is not None else app.ActiveDocument
+        undo = None
+        try:
+            undo = app.UndoRecord
+            undo.StartCustomRecord("WordTeX 刷新全文编号与引用")
+        except Exception:
+            undo = None
+
+        prev_su = True
+        try:
+            prev_su = bool(app.ScreenUpdating)
+            app.ScreenUpdating = False
+        except Exception:
+            prev_su = True
+
+        updated_count = 0
+        try:
+            visited_stories = False
+            try:
+                stories = doc.StoryRanges
+                for s_idx in range(1, int(stories.Count) + 1):
+                    story = stories.Item(s_idx)
+                    hops = 0
+                    while story is not None and hops < 128:
+                        hops += 1
+                        try:
+                            f_cnt = int(story.Fields.Count)
+                            if f_cnt > 0:
+                                story.Fields.Update()
+                                updated_count += f_cnt
+                        except Exception:
+                            pass
+                        try:
+                            story = story.NextStoryRange
+                        except Exception:
+                            break
+                visited_stories = True
+            except Exception:
+                visited_stories = False
+
+            if not visited_stories:
+                f_cnt = int(doc.Fields.Count)
+                if f_cnt > 0:
+                    doc.Fields.Update()
+                    updated_count = f_cnt
+
+            if updated_count == 0:
+                return True, "当前文档中没有需要刷新的域或编号", 0
+            return True, f"已刷新全文 {updated_count} 个域（编号与交叉引用）", updated_count
+        except Exception as exc:
+            _log.exception("Failed to refresh document fields")
+            return False, f"刷新全文域失败: {exc}", updated_count
         finally:
             try:
                 app.ScreenUpdating = prev_su

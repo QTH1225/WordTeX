@@ -88,6 +88,7 @@ from wordtex.config import (
     set_autostart_enabled,
     split_hotkey_tokens,
 )
+from wordtex.logger import format_diagnostic_report, get_log_path
 from wordtex.ui.icons import (
     FluentToggleSwitch,
     create_wordtex_icon,
@@ -1548,6 +1549,24 @@ class SettingsDialog(QDialog):
         cd_title.setFont(make_ui_font(13, QFont.Normal))
         cd_hdr.addWidget(cd_title, 1)
 
+        self._last_diag: dict = {}
+
+        self.btn_open_log = QPushButton("打开日志")
+        self.btn_open_log.setProperty("secondaryBtn", "true")
+        self.btn_open_log.setFont(make_ui_font(12, QFont.Normal))
+        self.btn_open_log.setCursor(Qt.PointingHandCursor)
+        self.btn_open_log.setFixedHeight(28)
+        self.btn_open_log.clicked.connect(self._on_open_log_clicked)
+        cd_hdr.addWidget(self.btn_open_log)
+
+        self.btn_copy_diag = QPushButton("复制诊断报告")
+        self.btn_copy_diag.setProperty("secondaryBtn", "true")
+        self.btn_copy_diag.setFont(make_ui_font(12, QFont.Normal))
+        self.btn_copy_diag.setCursor(Qt.PointingHandCursor)
+        self.btn_copy_diag.setFixedHeight(28)
+        self.btn_copy_diag.clicked.connect(self._on_copy_diag_clicked)
+        cd_hdr.addWidget(self.btn_copy_diag)
+
         self.btn_refresh_diag = QPushButton("重新检测")
         self.btn_refresh_diag.setProperty("secondaryBtn", "true")
         self.btn_refresh_diag.setFont(make_ui_font(12, QFont.Normal))
@@ -1561,6 +1580,12 @@ class SettingsDialog(QDialog):
         self._diag_rows_box.setContentsMargins(0, 2, 0, 0)
         self._diag_rows_box.setSpacing(4)
         cd_v.addLayout(self._diag_rows_box)
+
+        self._diag_feedback_lbl = QLabel("")
+        self._diag_feedback_lbl.setProperty("role", "rowSub")
+        self._diag_feedback_lbl.setFont(make_ui_font(11, QFont.Normal))
+        self._diag_feedback_lbl.hide()
+        cd_v.addWidget(self._diag_feedback_lbl)
 
         return self._wrap_scroll_page(
             "快捷键与诊断",
@@ -2964,7 +2989,8 @@ class SettingsDialog(QDialog):
         except Exception as exc:
             diag = {"rows": [("运行诊断", f"检测异常：{exc}", False)]}
 
-        rows = diag.get("rows", []) if isinstance(diag, dict) else []
+        self._last_diag = diag if isinstance(diag, dict) else {}
+        rows = self._last_diag.get("rows", [])
         for label, status_txt, is_ok in rows:
             row_w = QWidget()
             rh = QHBoxLayout(row_w)
@@ -2981,6 +3007,37 @@ class SettingsDialog(QDialog):
             rh.addWidget(k_lbl, 1)
             rh.addWidget(v_lbl, 0, Qt.AlignRight)
             self._diag_rows_box.addWidget(row_w)
+
+    def _on_open_log_clicked(self) -> None:
+        log_path = get_log_path()
+        try:
+            if log_path.exists():
+                os.startfile(str(log_path))
+                self._diag_feedback_lbl.setText(f"已打开日志：{log_path.name}")
+            elif log_path.parent.exists():
+                os.startfile(str(log_path.parent))
+                self._diag_feedback_lbl.setText("日志文件尚未生成（当前尚无记录），已打开所在目录。")
+            else:
+                log_path.parent.mkdir(parents=True, exist_ok=True)
+                os.startfile(str(log_path.parent))
+                self._diag_feedback_lbl.setText("日志文件尚未生成，已打开配置目录。")
+        except OSError as exc:
+            self._diag_feedback_lbl.setText(f"无法打开日志：{exc}")
+        self._diag_feedback_lbl.show()
+
+    def _on_copy_diag_clicked(self) -> None:
+        report = format_diagnostic_report(
+            self._last_diag,
+            math_font=self._selected_font_name(),
+            config_dir=WordTeXConfig.data_dir(),
+        )
+        clip = QApplication.clipboard()
+        if clip is not None:
+            clip.setText(report)
+        msg = "✓ 已复制诊断报告到剪贴板（可用于提交 Issue）。"
+        self._diag_feedback_lbl.setText(msg)
+        self._diag_feedback_lbl.show()
+        self.status_hint.setText(msg)
 
     def _on_reset_all_defaults(self) -> None:
         ans = QMessageBox.question(

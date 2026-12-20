@@ -75,6 +75,18 @@ function Find-WordExecutable {
     return $null
 }
 
+function Remove-IfCaseMismatch {
+    param([string]$TargetPath)
+    if (-not (Test-Path -LiteralPath $TargetPath -PathType Leaf)) { return }
+    $parent = Split-Path -Parent $TargetPath
+    $wantName = Split-Path -Leaf $TargetPath
+    Get-ChildItem -LiteralPath $parent -Filter $wantName -File -ErrorAction SilentlyContinue | ForEach-Object {
+        if ($_.Name -ieq $wantName -and $_.Name -cne $wantName) {
+            Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
 function Stop-RunningWordTeX {
     Get-Process -Name 'WordTeX' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
     Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
@@ -216,7 +228,9 @@ if (-not $sourceRoot.TrimEnd('\').Equals($targetDir.TrimEnd('\'), [StringCompari
     foreach ($file in @('WordTeX.pyw', 'run_WordTeX.bat', 'requirements.txt', 'README.md', 'pyproject.toml')) {
         $src = Join-Path $sourceRoot $file
         if (Test-Path -LiteralPath $src) {
-            Copy-Item -LiteralPath $src -Destination (Join-Path $targetDir $file) -Force
+            $dstFile = Join-Path $targetDir $file
+            Remove-IfCaseMismatch -TargetPath $dstFile
+            Copy-Item -LiteralPath $src -Destination $dstFile -Force
         }
     }
     $wordtexDst = Join-Path $targetDir 'wordtex'
@@ -231,7 +245,9 @@ if (-not $sourceRoot.TrimEnd('\').Equals($targetDir.TrimEnd('\'), [StringCompari
     foreach ($assetName in @('wordtex-logo.ico', 'sponsor-qr.jpg')) {
         $assetSrc = Join-Path $sourceRoot ("docs\assets\" + $assetName)
         if (Test-Path -LiteralPath $assetSrc) {
-            Copy-Item -LiteralPath $assetSrc -Destination (Join-Path $assetsDst $assetName) -Force
+            $dstAsset = Join-Path $assetsDst $assetName
+            Remove-IfCaseMismatch -TargetPath $dstAsset
+            Copy-Item -LiteralPath $assetSrc -Destination $dstAsset -Force
         }
     }
 }
@@ -298,6 +314,7 @@ $launcherExe = Join-Path $targetDir 'WordTeX.exe'
 $uninstExe = Join-Path $targetDir 'Uninstall.exe'
 
 if ((Test-Path -LiteralPath $csc) -and (Test-Path -LiteralPath $launcherSrc)) {
+    Remove-IfCaseMismatch -TargetPath $launcherExe
     $cscArgs = @('/nologo', '/codepage:65001', '/optimize+', '/target:winexe', '/reference:System.Windows.Forms.dll', '/reference:System.Web.Extensions.dll')
     if (Test-Path -LiteralPath $icoPath) { $cscArgs += "/win32icon:$icoPath" }
     if (Test-Path -LiteralPath $launcherManifestSrc) { $cscArgs += "/win32manifest:$launcherManifestSrc" }
@@ -305,6 +322,7 @@ if ((Test-Path -LiteralPath $csc) -and (Test-Path -LiteralPath $launcherSrc)) {
     & $csc @cscArgs "/out:$launcherExe" $launcherSrc | Out-Null
 }
 if ((Test-Path -LiteralPath $csc) -and (Test-Path -LiteralPath $setupSrc)) {
+    Remove-IfCaseMismatch -TargetPath $uninstExe
     $uArgs = @('/nologo', '/codepage:65001', '/optimize+', '/target:winexe', '/reference:System.Windows.Forms.dll', '/reference:System.Drawing.dll', '/reference:System.Web.Extensions.dll', '/reference:System.IO.Compression.dll', '/reference:System.IO.Compression.FileSystem.dll')
     if (Test-Path -LiteralPath $icoPath) { $uArgs += "/win32icon:$icoPath" }
     if (Test-Path -LiteralPath $manifestSrc) { $uArgs += "/win32manifest:$manifestSrc" }

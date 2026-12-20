@@ -223,6 +223,19 @@ DEFAULT_MACRO_CATEGORIES: Dict[str, str] = {
     cmd: cat for cat, grp in DEFAULT_MACRO_GROUPS.items() for cmd in grp
 }
 
+
+def merge_new_default_macros(
+    current_macros: Dict[str, str],
+    new_keys: Tuple[str, ...] | List[str],
+) -> Dict[str, str]:
+    """Incrementally add only newly introduced preset keys for a release migration,
+    never resurrecting older default macros that a user deliberately deleted."""
+    merged = dict(current_macros or {})
+    for key in new_keys:
+        if key not in merged and key in DEFAULT_MACROS:
+            merged[key] = DEFAULT_MACROS[key]
+    return merged
+
 _GREEK_EXPANSIONS = frozenset({
     r"\alpha", r"\beta", r"\gamma", r"\delta", r"\epsilon", r"\varepsilon",
     r"\zeta", r"\eta", r"\theta", r"\vartheta", r"\iota", r"\kappa", r"\lambda",

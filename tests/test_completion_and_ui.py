@@ -35,7 +35,8 @@ def test_fuzzy_completion_ranking():
     catalog = build_catalog(DEFAULT_MACROS)
 
     res_fr = search_completions(r"\fr", catalog)
-    assert res_fr and res_fr[0].trigger == r"\frac"
+    assert res_fr and res_fr[0].trigger == r"\fr"
+    assert any(it.trigger == r"\frac" for it in res_fr[:2])
 
     res_veps = search_completions(r"\veps", catalog)
     assert any(it.trigger == r"\varepsilon" for it in res_veps[:3])
@@ -1065,3 +1066,89 @@ def test_config_overwrite_protections_and_corrupt_backup(tmp_path):
     assert bak_usage.exists() and bak_usage.read_bytes() == corrupt_u_bytes
     fallback_u.save(corrupt_usage)
     assert bak_usage.read_bytes() == corrupt_u_bytes
+
+
+def test_logging_incremental_macros_fr_shorthand_refresh_and_diag_buttons(tmp_path):
+    from wordtex.config import DEFAULT_MACROS, merge_new_default_macros
+    from wordtex.logger import (
+        configure_logging,
+        format_diagnostic_report,
+        get_logger,
+        read_log_tail,
+    )
+
+    # 1. Lightweight rotating logger + tail + diagnostic report formatting
+    log_file = tmp_path / "wordtex.log"
+    configure_logging(log_file)
+    get_logger("test").warning("WordTeX diagnostic test line")
+    tail = read_log_tail(max_lines=10, log_path=log_file)
+    assert "WordTeX diagnostic test line" in tail
+    report = format_diagnostic_report(
+        {
+            "host_name": "Microsoft Word",
+            "xsl_ok": True,
+            "uipi_ok": True,
+            "rows": [("钩子", "运行正常", True)],
+        },
+        math_font="Latin Modern Math",
+        config_dir=tmp_path,
+    )
+    assert "WordTeX v" in report
+    assert "Microsoft Word" in report
+    assert "[OK] 钩子: 运行正常" in report
+
+    # 2. Incremental macro migration adds only specified new keys without resurrecting deleted presets
+    user_macros = {r"\mycustom": r"\mathrm{foo}"}
+    merged = merge_new_default_macros(user_macros, (r"\R", r"\lscr"))
+    assert merged[r"\mycustom"] == r"\mathrm{foo}"
+    assert merged[r"\R"] == DEFAULT_MACROS[r"\R"]
+    assert merged[r"\lscr"] == DEFAULT_MACROS[r"\lscr"]
+    assert r"\C" not in merged  # User-deleted preset must NOT be resurrected!
+
+    # 3. `\fr` lives in BUILTIN_ITEMS (NOT DEFAULT_MACROS) and expands cleanly on Tab & Enter
+    assert r"\fr" not in DEFAULT_MACROS
+    popup = WordTeXPopup(WordTeXConfig(theme="light", popup_skin="mono_light"))
+    submitted = []
+    popup.formula_submitted.connect(lambda tex, mode, _ctx: submitted.append((tex, mode)))
+    for trigger_key, text_key in ((Qt.Key_Tab, "\t"), (Qt.Key_Return, "\r")):
+        submitted.clear()
+        popup.summon(200, 180, initial_text="\\", opened_via_backslash=True)
+        _type_chars(popup.editor, "fr")
+        _send_key(popup.editor, trigger_key, text_key)
+        _app.processEvents()
+        assert popup.editor.text() == r"\frac{}{}"
+        assert popup.editor.cursorPosition() == 6
+        assert submitted == []
+    popup.hide()
+    popup.shutdown()
+
+    # 4. TrayFlyoutMenu includes `刷新全文编号与引用` row & emits signal
+    flyout = TrayFlyoutMenu(WordTeXConfig())
+    refresh_hits = []
+    flyout.refresh_fields_requested.connect(lambda: refresh_hits.append(True))
+    assert flyout.row_refresh_fields in flyout._rows
+    assert flyout.row_refresh_fields.row_title == "刷新全文编号与引用"
+    flyout.row_refresh_fields.click()
+    _app.processEvents()
+    assert refresh_hits == [True]
+    flyout.close()
+
+    # 5. SettingsDialog diagnostic buttons instantiate & copy report cleanly
+    dlg = SettingsDialog(
+        config=WordTeXConfig(theme="dark"),
+        on_save_cb=lambda _c: None,
+        on_batch_font_cb=lambda _f: (True, "OK", 0),
+        on_diag_cb=lambda: {
+            "host_name": "WPS 文字",
+            "xsl_ok": False,
+            "uipi_ok": True,
+            "rows": [("引擎", "内置纯 Python 引擎已就绪", True)],
+        },
+        auto_persist=False,
+    )
+    assert dlg.btn_open_log.text() == "打开日志"
+    assert dlg.btn_copy_diag.text() == "复制诊断报告"
+    dlg._on_copy_diag_clicked()
+    clip_text = _app.clipboard().text()
+    assert "WPS 文字" in clip_text and "内置纯 Python 引擎已就绪" in clip_text
+    dlg.close()

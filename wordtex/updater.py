@@ -23,6 +23,9 @@ from typing import Callable, Collection, Dict, List, Optional, Tuple
 
 from wordtex import __version__
 from wordtex.config import WordTeXConfig
+from wordtex.logger import get_logger
+
+_log = get_logger("updater")
 
 GITHUB_REPO = "QTH1225/WordTeX"
 GITHUB_REPO_URL = f"https://github.com/{GITHUB_REPO}"
@@ -433,6 +436,7 @@ def download_update_installer(
         _cleanup_empty_temp()
         return False, "已取消下载更新。", None
     except Exception as exc:
+        _log.warning("Failed to download update installer %s: %s", safe_name, exc)
         part_path.unlink(missing_ok=True)
         _cleanup_empty_temp()
         return False, f"下载安装包失败：{exc}", None
@@ -475,6 +479,7 @@ def download_update_installer(
             _cleanup_empty_temp()
             return False, "校验文件 SHA256SUMS.txt 中未找到该安装包记录，已中止升级。", None
         if actual_sha != expected_sha:
+            _log.warning("SHA-256 mismatch for %s (expected=%s, actual=%s)", safe_name, expected_sha, actual_sha)
             part_path.unlink(missing_ok=True)
             _cleanup_empty_temp()
             return False, "安装包 SHA-256 校验未通过，已自动丢弃以保障安全。", None
@@ -531,6 +536,7 @@ def launch_silent_upgrade(
         )
         return True, f"正在升级 WordTeX 至 {target_dir} ..."
     except OSError as exc:
+        _log.exception("Failed to launch silent upgrade installer %s", exe)
         return False, f"启动升级程序失败：{exc}"
 
 

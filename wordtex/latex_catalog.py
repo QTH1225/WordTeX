@@ -653,6 +653,7 @@ BUILTIN_ITEMS: List[CompletionItem] = [
     CompletionItem(r"\larr", r"\left\{\begin{array}{${1:l}} $2 \end{array}\right.$0", "{arr", "左花括号数组 Left-Braced Array", "快捷片段", 83),
     CompletionItem(r"\rarr", r"\left.\begin{array}{${1:l}} $2 \end{array}\right\}$0", "arr}", "右花括号数组 Right-Braced Array", "快捷片段", 82),
     CompletionItem(r"\dsp", r"{\displaystyle $1}$0", "disp", "展式大字型速写 Display Style", "快捷片段", 87),
+    CompletionItem(r"\fr", r"\frac{$1}{$2}$0", "𝑎/𝑏", "分式速写 Fraction Shorthand", "快捷片段", 99),
 ]
 
 
