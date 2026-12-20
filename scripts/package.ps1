@@ -111,8 +111,8 @@ try {
     if (Test-Path -LiteralPath $payloadZipPath) { Remove-Item -LiteralPath $payloadZipPath -Force }
     [IO.Compression.ZipFile]::CreateFromDirectory($stage, $payloadZipPath, [IO.Compression.CompressionLevel]::Optimal, $false)
 
-    # 4. Compile standalone graphical WordTeX.Setup.exe (with manifest + single payload.zip embedded!)
-    $setupStageOut = Join-Path $stage 'WordTeX.Setup.exe'
+    # 4. Compile standalone graphical WordTeX.Setup.exe outside $stage so portable ZIP never double-packs it
+    $setupStageOut = Join-Path $work 'WordTeX.Setup.exe'
     $sOpts = @('/nologo', '/codepage:65001', '/optimize+', '/target:winexe',
                '/reference:System.Windows.Forms.dll', '/reference:System.Drawing.dll', '/reference:System.Web.Extensions.dll',
                '/reference:System.IO.Compression.dll', '/reference:System.IO.Compression.FileSystem.dll',

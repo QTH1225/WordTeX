@@ -366,8 +366,9 @@ def download_update_installer(
     progress_cb: Optional[Callable[[int, int], None]] = None,
     status_cb: Optional[Callable[[str], None]] = None,
     cancel_check: Optional[Callable[[], bool]] = None,
-    timeout: float = 30.0,
+    timeout: float = 60.0,
     allowed_hosts: Optional[Collection[str]] = _ALLOWED_DOWNLOAD_HOSTS,
+    max_attempts: int = 2,
 ) -> Tuple[bool, str, Optional[Path]]:
     """Stream-download `release.installer_url` to a temporary directory and verify SHA-256."""
     if not _is_trusted_https_url(release.installer_url, allowed_hosts=allowed_hosts):
@@ -407,39 +408,59 @@ def download_update_installer(
         method="GET",
     )
 
+    attempts = max(1, int(max_attempts))
     hasher = hashlib.sha256()
     downloaded = 0
     total = int(release.installer_size or 0)
+    last_exc: Optional[Exception] = None
 
-    try:
-        if status_cb:
-            status_cb(f"正在下载 {safe_name} ...")
-        with urllib.request.urlopen(req, timeout=timeout) as resp, open(part_path, "wb") as out_f:
-            if not _is_trusted_https_url(resp.geturl(), allowed_hosts=allowed_hosts):
-                raise ValueError("下载重定向到了不受信任的地址")
-            cl_header = resp.headers.get("Content-Length")
-            if cl_header and cl_header.isdigit():
-                total = int(cl_header)
-            while True:
-                if cancel_check and cancel_check():
-                    raise InterruptedError("用户已取消下载")
-                chunk = resp.read(_CHUNK_SIZE)
-                if not chunk:
-                    break
-                out_f.write(chunk)
-                hasher.update(chunk)
-                downloaded += len(chunk)
-                if progress_cb:
-                    progress_cb(downloaded, total)
-    except InterruptedError:
+    for attempt in range(1, attempts + 1):
+        hasher = hashlib.sha256()
+        downloaded = 0
+        try:
+            if status_cb:
+                msg = f"正在下载 {safe_name} ..." if attempt == 1 else f"网络波动，正在重试下载 {safe_name}（第 {attempt}/{attempts} 次）..."
+                status_cb(msg)
+            with urllib.request.urlopen(req, timeout=timeout) as resp, open(part_path, "wb") as out_f:
+                if not _is_trusted_https_url(resp.geturl(), allowed_hosts=allowed_hosts):
+                    raise ValueError("下载重定向到了不受信任的地址")
+                cl_header = resp.headers.get("Content-Length")
+                if cl_header and cl_header.isdigit():
+                    total = int(cl_header)
+                while True:
+                    if cancel_check and cancel_check():
+                        raise InterruptedError("用户已取消下载")
+                    chunk = resp.read(_CHUNK_SIZE)
+                    if not chunk:
+                        break
+                    out_f.write(chunk)
+                    hasher.update(chunk)
+                    downloaded += len(chunk)
+                    if progress_cb:
+                        progress_cb(downloaded, total)
+            last_exc = None
+            break
+        except InterruptedError:
+            part_path.unlink(missing_ok=True)
+            _cleanup_empty_temp()
+            return False, "已取消下载更新。", None
+        except ValueError as exc:
+            _log.warning("Blocked unsafe update download %s: %s", safe_name, exc)
+            part_path.unlink(missing_ok=True)
+            _cleanup_empty_temp()
+            return False, f"下载安装包失败：{exc}", None
+        except Exception as exc:
+            last_exc = exc
+            _log.warning("Attempt %d/%d failed downloading %s: %s", attempt, attempts, safe_name, exc)
+            part_path.unlink(missing_ok=True)
+            if attempt >= attempts:
+                _cleanup_empty_temp()
+                return False, f"下载安装包失败：{exc}", None
+
+    if last_exc is not None:
         part_path.unlink(missing_ok=True)
         _cleanup_empty_temp()
-        return False, "已取消下载更新。", None
-    except Exception as exc:
-        _log.warning("Failed to download update installer %s: %s", safe_name, exc)
-        part_path.unlink(missing_ok=True)
-        _cleanup_empty_temp()
-        return False, f"下载安装包失败：{exc}", None
+        return False, f"下载安装包失败：{last_exc}", None
 
     if downloaded < 1024:
         part_path.unlink(missing_ok=True)

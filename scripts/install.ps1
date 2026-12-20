@@ -389,7 +389,7 @@ Install-BundledMathFonts -AppRoot $targetDir
 
 # Read version from wordtex/__init__.py
 $initContent = [IO.File]::ReadAllText((Join-Path $targetDir 'wordtex\__init__.py'))
-$version = if ($initContent -match '__version__\s*=\s*"([^"]+)"') { $Matches[1] } else { '0.3.0' }
+$version = if ($initContent -match '__version__\s*=\s*"([^"]+)"') { $Matches[1] } else { '0.3.1' }
 
 if (-not $NoShortcuts) {
     $wsh = New-Object -ComObject WScript.Shell

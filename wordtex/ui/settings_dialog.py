@@ -1530,7 +1530,7 @@ class SettingsDialog(QDialog):
         btn_open_dir.setFont(make_ui_font(12, QFont.Normal))
         btn_open_dir.setCursor(Qt.PointingHandCursor)
         btn_open_dir.setFixedHeight(32)
-        btn_open_dir.clicked.connect(lambda: os.startfile(str(WordTeXConfig.data_dir())))
+        btn_open_dir.clicked.connect(lambda: self._open_directory_safely(WordTeXConfig.data_dir(), "配置目录"))
         ci_top.addWidget(btn_open_dir)
 
         ci_v.addLayout(ci_top)
@@ -1701,7 +1701,7 @@ class SettingsDialog(QDialog):
         btn_open_app.setFont(make_ui_font(12, QFont.Normal))
         btn_open_app.setCursor(Qt.PointingHandCursor)
         btn_open_app.setFixedSize(88, 30)
-        btn_open_app.clicked.connect(lambda: os.startfile(str(app_root_path)))
+        btn_open_app.clicked.connect(lambda: self._open_directory_safely(app_root_path, "程序目录"))
         cp_v.addWidget(
             _make_setting_row(
                 f"当前运行版本 · {edition_str}",
@@ -3007,6 +3007,15 @@ class SettingsDialog(QDialog):
             rh.addWidget(k_lbl, 1)
             rh.addWidget(v_lbl, 0, Qt.AlignRight)
             self._diag_rows_box.addWidget(row_w)
+
+    def _open_directory_safely(self, target_dir: Path, label: str = "目录") -> None:
+        try:
+            if not target_dir.exists():
+                QMessageBox.warning(self, f"无法打开{label}", f"{label}不存在或暂时无法访问：\n{target_dir}")
+                return
+            os.startfile(str(target_dir))
+        except OSError as exc:
+            QMessageBox.warning(self, f"无法打开{label}", f"打开{label}失败：\n{target_dir}\n\n{exc}")
 
     def _on_open_log_clicked(self) -> None:
         log_path = get_log_path()

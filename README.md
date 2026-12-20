@@ -94,7 +94,7 @@
 | 资源 | 说明 | 使用方式 |
 | --- | --- | --- |
 | **`WordTeX-0.3.1-Setup.exe`** | Windows 免 Python 图形安装向导（推荐） | 已内置精简 Python 3.12 运行时与全部依赖，离线双击即装即用，支持自选安装路径、迁移旧配置并自动部署数学字体 |
-| **`WordTeX-0.3.1-windows.zip`** | 免 Python 便携压缩包 | 内置运行环境，解压后运行 `WordTeX.Setup.exe` 或 `Install.cmd` 即可 |
+| **`WordTeX-0.3.1-windows.zip`** | 免 Python 便携压缩包 | 内置运行环境，解压后直接运行 `WordTeX.exe`（或运行 `Install.cmd` 创建快捷方式与自启） |
 | **`WordTeX-Fonts-LatinModernMath.zip`** | **独立数学字体包**（约 `476 KB`，免装主程序） | 解压后双击 **`Install-Font.cmd`** 即可免管理员一键安装（供协作者或仅需字体的电脑使用）；也可直接下载单个字体文件 [`latinmodern-math.otf`](wordtex/assets/fonts/latinmodern-math.otf) 右键安装（[GFL 许可](wordtex/assets/fonts/FONT-LICENSE.txt)） |
 
 - **环境要求**：Windows 10 / 11 x64（仅写 `HKCU` 用户目录，免管理员） · 桌面版 Microsoft Word 2016–365 或 WPS 文字（无 Office 时自动切换内置纯 Python MathML→OMML 引擎） · **无需安装 Python，无需联网配置环境**。
