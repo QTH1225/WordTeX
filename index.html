@@ -1,0 +1,2144 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>WordTeX 在线对比体验 — 免下载感受装与没装的区别</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" />
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script src="data.js"></script>
+<style>
+  @font-face {
+    font-family: "Latin Modern Math";
+    src: url("fonts/latinmodern-math.otf") format("opentype");
+    font-style: normal;
+    font-weight: 400;
+    font-display: swap;
+  }
+
+  :root {
+    --paper: #F7F6F2;
+    --surface: #FFFFFF;
+    --surface-soft: #FAFAF8;
+    --surface-wt: #F5F8FF;
+    --surface-wt-line: #DCE5FC;
+    --topbar-bg: rgba(247, 246, 242, 0.97);
+    --ink: #14161A;
+    --ink-2: #4B5563;
+    --ink-3: #7A828E;
+    --line: #E2E0D8;
+    --line-soft: #F0EFEA;
+    --btn-bg: #FFFFFF;
+    --btn-hover: #F1F0EC;
+    --btn-hover-line: #CFCBC0;
+    --btn-pri-bg: #14161A;
+    --btn-pri-fg: #FFFFFF;
+    --btn-pri-hover: #2D313A;
+    --chip-code-bg: #EFECE4;
+    --chip-code-fg: #14161A;
+    --chip-wt-bg: #E6EEFE;
+    --chip-wt-fg: #1E3A8A;
+    --accent: #1D4ED8;
+    --accent-soft: #EFF6FF;
+    --accent-line: #BFDBFE;
+    --accent-ink: #1E3A8A;
+    --green: #059669;
+    --green-soft: #ECFDF5;
+    --green-line: #A7F3D0;
+    --keycap-bg: #14161A;
+    --keycap-fg: #FFFFFF;
+    --pane-wt-line: #C7D2FE;
+    --footer-bg: #FFFFFF;
+    --footer-note: #8A929E;
+    --mono: "Consolas", "JetBrains Mono", Menlo, Monaco, monospace;
+    --sans: "Microsoft YaHei UI", "PingFang SC", -apple-system, BlinkMacSystemFont, sans-serif;
+    /* Authentic Word Office LIGHT theme */
+    --wd-top: #F3F2F1;
+    --wd-top-line: #E1DFDD;
+    --wd-top-fg: #252423;
+    --wd-top-muted: #605E5C;
+    --wd-rib: #F8F8F8;
+    --wd-rib-top: #E5E5E5;
+    --wd-rib-bot: #D2D0CE;
+    --wd-line: #D2D0CE;
+    --wd-text: #252423;
+    --wd-muted: #605E5C;
+    --wd-hover: #E1DFDD;
+    --wd-active: #D2D0CE;
+    --wd-hover-line: #C8C6C4;
+    --wd-well: #FFFFFF;
+    --wd-well-line: #D2D0CE;
+    --wd-eq-bg: rgba(24, 90, 189, 0.09);
+    --wd-eq-fg: #185ABD;
+    --wd-accent: #185ABD;
+    --wd-pi: #185ABD;
+    --wd-strip-bg: #F3F7FE;
+    --wd-strip-top: #D9E5F8;
+    --wd-strip-bot: #CCDDF5;
+    --wd-strip-fg: #334155;
+    --wd-strip-accent: #185ABD;
+    --wd-strip-card: #FFFFFF;
+    --wd-strip-card-line: #D4E0F3;
+    --wd-desk: #E6E6E6;
+    --wd-status-bg: #F3F2F1;
+    --wd-status-line: #DCDADA;
+    --wd-status-fg: #484644;
+    --wt-shadow: 0 12px 28px rgba(15, 23, 42, 0.14);
+    --topbar-h: 50px;
+    --wd-ribbon-h: 98px;
+  }
+
+  [data-theme="dark"] {
+    --paper: #121417;
+    --surface: #1B1E24;
+    --surface-soft: #20242C;
+    --surface-wt: #192131;
+    --surface-wt-line: #2B3B59;
+    --topbar-bg: rgba(18, 20, 23, 0.97);
+    --ink: #F1F3F5;
+    --ink-2: #B4BCC8;
+    --ink-3: #86909F;
+    --line: #2D323B;
+    --line-soft: #252A33;
+    --btn-bg: #22262E;
+    --btn-hover: #2C313C;
+    --btn-hover-line: #3E4554;
+    --btn-pri-bg: #F1F3F5;
+    --btn-pri-fg: #121417;
+    --btn-pri-hover: #DCE1E8;
+    --chip-code-bg: #262B35;
+    --chip-code-fg: #E5E7EB;
+    --chip-wt-bg: #1E2E4E;
+    --chip-wt-fg: #BFDBFE;
+    --accent: #3B82F6;
+    --accent-soft: #17233B;
+    --accent-line: #2B4573;
+    --accent-ink: #DBEAFE;
+    --green: #34D399;
+    --green-soft: #112A22;
+    --green-line: #1E5443;
+    --keycap-bg: #E5E7EB;
+    --keycap-fg: #111827;
+    --pane-wt-line: #30497A;
+    --footer-bg: #16181D;
+    --footer-note: #7E8796;
+    /* Authentic Word Office BLACK theme */
+    --wd-top: #1E1E1E;
+    --wd-top-line: #2C2C2C;
+    --wd-top-fg: #E5E5E5;
+    --wd-top-muted: #A8A8A8;
+    --wd-rib: #2B2B2B;
+    --wd-rib-top: #3B3B3B;
+    --wd-rib-bot: #1A1A1A;
+    --wd-line: #444444;
+    --wd-text: #F0F0F0;
+    --wd-muted: #B8B8B8;
+    --wd-hover: #3E3E3E;
+    --wd-active: #4B4B4B;
+    --wd-hover-line: #5E5E5E;
+    --wd-well: #222222;
+    --wd-well-line: #3F3F3F;
+    --wd-eq-bg: rgba(79, 141, 247, 0.16);
+    --wd-eq-fg: #9CC2FF;
+    --wd-accent: #4F8DF7;
+    --wd-pi: #60A5FA;
+    --wd-strip-bg: #222733;
+    --wd-strip-top: #31394A;
+    --wd-strip-bot: #191D26;
+    --wd-strip-fg: #CBD5E1;
+    --wd-strip-accent: #93C5FD;
+    --wd-strip-card: #1A1F2A;
+    --wd-strip-card-line: #323D54;
+    --wd-desk: #17191D;
+    --wd-status-bg: #232323;
+    --wd-status-line: #171717;
+    --wd-status-fg: #BEBEBE;
+    --wt-shadow: 0 14px 32px rgba(0, 0, 0, 0.42);
+  }
+
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: var(--paper); color: var(--ink); font-family: var(--sans); }
+  body { min-height: 100vh; display: flex; flex-direction: column; }
+
+  /* Single slim top bar — NO pill tabs! Scroll down inside the Word pages like vimtutor */
+  .topbar {
+    background: var(--topbar-bg);
+    backdrop-filter: blur(8px);
+    border-bottom: 1px solid var(--line);
+    position: sticky; top: 0; z-index: 50;
+    height: var(--topbar-h);
+    display: flex; align-items: center;
+  }
+  .topbar-inner {
+    width: 100%; max-width: 1400px; margin: 0 auto; padding: 0 20px;
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  }
+  .brand { display: flex; align-items: center; gap: 9px; white-space: nowrap; }
+  .brand-mark {
+    width: 28px; height: 28px; border-radius: 7px;
+    background: var(--btn-pri-bg); color: var(--btn-pri-fg);
+    display: grid; place-items: center;
+    font-family: "Latin Modern Math", "Cambria Math", Georgia, serif;
+    font-weight: 700; font-size: 17px;
+  }
+  .brand-title { font-size: 15.5px; font-weight: 700; }
+  .brand-ver { font-size: 11px; color: var(--ink-3); margin-left: 5px; font-weight: 400; }
+  .top-tip { font-size: 12px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  @media (max-width: 1020px) { .top-tip { display: none; } }
+
+  .top-actions { display: flex; align-items: center; gap: 7px; flex-shrink: 0; }
+  .btn {
+    display: inline-flex; align-items: center; gap: 5px;
+    border: 1px solid var(--line); background: var(--btn-bg); color: var(--ink);
+    padding: 5px 11px; border-radius: 6px; font-size: 12px; cursor: pointer;
+    text-decoration: none; font-family: inherit; white-space: nowrap;
+  }
+  .btn:hover { background: var(--btn-hover); border-color: var(--btn-hover-line); }
+  .btn-primary { background: var(--btn-pri-bg); color: var(--btn-pri-fg); border-color: var(--btn-pri-bg); font-weight: 600; }
+  .btn-primary:hover { background: var(--btn-pri-hover); border-color: var(--btn-pri-hover); }
+  .btn-accent { background: var(--accent); color: #FFFFFF; border-color: var(--accent); font-weight: 600; }
+  .btn-accent:hover { background: #1E40AF; border-color: #1E40AF; }
+  .btn-theme { min-width: 66px; justify-content: center; }
+
+  .container { max-width: 1460px; width: 100%; margin: 0 auto; padding: 12px 16px 26px; flex: 1; }
+
+  /* Twin independent Jupyter-style columns: [gutter][Left Word] [gutter][Right WordTeX] */
+  .sticky-heads {
+    position: sticky;
+    top: var(--topbar-h);
+    z-index: 30;
+    display: grid;
+    grid-template-columns: 34px 1fr 38px 1fr;
+    gap: 0;
+    background: var(--paper);
+    padding-top: 2px;
+  }
+  .gutter-head {
+    display: flex; align-items: flex-end; justify-content: center;
+    padding-bottom: 8px;
+    font-size: 9.5px; color: var(--ink-3); font-variant-numeric: tabular-nums;
+    user-select: none;
+  }
+  @media (max-width: 1120px) {
+    .sticky-heads, .lesson-row, .foot-row { grid-template-columns: 1fr !important; }
+    .sticky-heads { position: static; }
+    .gutter-head { display: none; }
+    .jupyter-gutter { flex-direction: row !important; justify-content: flex-start !important; padding: 6px 8px 2px !important; }
+  }
+
+  .pane-top-card {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-bottom: none;
+    border-radius: 11px 11px 0 0;
+    display: flex; flex-direction: column;
+  }
+  .pane-top-card.wt { border-color: var(--pane-wt-line); }
+
+  .pane-hdr {
+    height: 38px; padding: 0 14px; border-bottom: 1px solid var(--line);
+    border-radius: 10px 10px 0 0;
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    background: var(--surface-soft);
+  }
+  .pane-top-card.wt .pane-hdr { background: var(--surface-wt); border-bottom-color: var(--surface-wt-line); }
+  .pane-title { font-size: 13.5px; font-weight: 700; display: flex; align-items: center; gap: 7px; white-space: nowrap; }
+  .dot-gray { width: 8px; height: 8px; border-radius: 50%; background: #9CA3AF; }
+  .dot-blue { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
+  .hdr-right { display: flex; align-items: center; gap: 8px; }
+
+  .font-badge {
+    display: inline-flex; align-items: center; font-size: 11px; padding: 2px 7px; border-radius: 4px; white-space: nowrap;
+  }
+  .font-badge.cambria { background: var(--chip-code-bg); color: var(--ink-2); border: 1px solid var(--line); font-family: "Cambria Math", Cambria, serif; }
+  .font-badge.lm { background: var(--chip-wt-bg); color: var(--chip-wt-fg); border: 1px solid var(--accent-line); font-family: "Latin Modern Math", serif; }
+  .skin-picker { position: relative; }
+  .skin-pill-btn {
+    height: 22px; display: inline-flex; align-items: center; gap: 5px;
+    font-family: inherit; font-size: 11px; color: var(--ink-2);
+    background: var(--surface); border: 1px solid var(--surface-wt-line);
+    border-radius: 999px; padding: 0 9px 0 6px; cursor: pointer; white-space: nowrap;
+  }
+  .skin-pill-btn:hover, .skin-pill-btn.open { border-color: var(--accent-line); color: var(--ink); background: var(--btn-hover); }
+  .skin-dot {
+    width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0;
+    border: 1px solid rgba(127, 127, 127, 0.35);
+    display: inline-block;
+  }
+  .skin-menu {
+    display: none; position: absolute; top: calc(100% + 5px); right: 0; z-index: 70;
+    min-width: 186px; padding: 5px;
+    background: var(--surface); border: 1px solid var(--line); border-radius: 9px;
+    box-shadow: 0 12px 28px rgba(0, 0, 0, 0.18);
+  }
+  .skin-menu.open { display: flex; flex-direction: column; gap: 2px; }
+  .skin-opt {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    border: none; background: transparent; color: var(--ink);
+    font-family: inherit; font-size: 11.5px; padding: 6px 8px; border-radius: 6px;
+    cursor: pointer; text-align: left; width: 100%;
+  }
+  .skin-opt:hover { background: var(--btn-hover); }
+  .skin-opt.active { background: var(--accent-soft); color: var(--accent-ink); font-weight: 600; }
+  .skin-opt-left { display: flex; align-items: center; gap: 7px; }
+  .skin-check { font-size: 11px; color: var(--accent); opacity: 0; }
+  .skin-opt.active .skin-check { opacity: 1; }
+
+  .stats {
+    height: 40px; display: grid; grid-template-columns: repeat(3, 1fr);
+    border-bottom: 1px solid var(--line); background: var(--surface);
+  }
+  .stat { padding: 3px 14px; border-right: 1px solid var(--line-soft); display: flex; flex-direction: column; justify-content: center; }
+  .stat:last-child { border-right: none; }
+  .stat-k { font-size: 10px; color: var(--ink-3); line-height: 1.2; }
+  .stat-v { font-size: 14px; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.25; }
+  .stat-v.good { color: var(--green); }
+  .stat-v.accent { color: var(--accent); }
+  .stat-sub { font-size: 10px; font-weight: 400; color: var(--ink-3); margin-left: 4px; }
+
+  /* Authentic Word chrome — ONLY "公式" tab kept on the left! */
+  .wd-chrome {
+    background: var(--wd-top); color: var(--wd-top-fg);
+    user-select: none; font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif;
+    border-top: 1px solid var(--wd-top-line); position: relative;
+  }
+  .wd-titlebar {
+    height: 26px; padding: 0 10px;
+    display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 10px;
+    font-size: 11px; color: var(--wd-top-fg); border-bottom: 1px solid var(--wd-top-line);
+  }
+  .wd-qat { display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--wd-top-muted); }
+  .wd-winbtns { display: flex; align-items: center; gap: 11px; font-size: 10.5px; color: var(--wd-top-muted); }
+  .wd-title-mid { display: flex; align-items: center; justify-content: center; gap: 8px; }
+  .wd-eq-banner { font-size: 10px; color: var(--wd-eq-fg); background: var(--wd-eq-bg); border-top: 2px solid var(--wd-accent); padding: 1px 7px; border-radius: 0 0 2px 2px; }
+  .wd-tabs {
+    height: 26px; display: flex; align-items: flex-end; gap: 4px;
+    padding: 0 8px; font-size: 11px; color: var(--wd-top-muted);
+  }
+  .wd-tab-active {
+    height: 23px; padding: 0 12px; display: inline-flex; align-items: center;
+    background: var(--wd-rib); color: var(--wd-text); font-weight: 700;
+    border-top: 2px solid var(--wd-accent); border-radius: 2px 2px 0 0; font-size: 11px;
+  }
+  .wd-tab-note { font-size: 10.5px; color: var(--wd-top-muted); margin-bottom: 4px; padding-left: 4px; }
+  .wd-tab-wt {
+    margin-left: auto; background: var(--accent); color: #FFFFFF; font-weight: 600;
+    height: 21px; padding: 0 9px; border-radius: 3px 3px 0 0; font-size: 10.5px;
+    display: inline-flex; align-items: center;
+  }
+
+  /* Left full Equation Ribbon — exact height var(--wd-ribbon-h) */
+  .wd-ribbon {
+    height: var(--wd-ribbon-h);
+    background: var(--wd-rib);
+    border-top: 1px solid var(--wd-rib-top);
+    border-bottom: 1px solid var(--wd-rib-bot);
+    padding: 6px 6px 5px;
+    display: flex; align-items: stretch; gap: 5px;
+    overflow-x: auto; overflow-y: hidden;
+  }
+  .wd-group {
+    display: flex; flex-direction: column; justify-content: space-between;
+    border-right: 1px solid var(--wd-line); padding-right: 5px; flex-shrink: 0;
+  }
+  .wd-group:last-child { border-right: none; padding-right: 0; flex: 1; }
+  .wd-group-body { display: flex; align-items: center; gap: 2px; flex: 1; }
+  .wd-group-label { text-align: center; font-size: 9.5px; color: var(--wd-muted); padding-top: 3px; line-height: 1.1; white-space: nowrap; }
+  .rib-big-btn {
+    background: transparent; border: 1px solid transparent; color: var(--wd-text);
+    border-radius: 3px; padding: 3px 2px; cursor: pointer;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 2px; min-width: 29px; height: 60px; font-family: inherit;
+  }
+  .rib-big-btn:hover, .rib-big-btn.open { background: var(--wd-hover); border-color: var(--wd-hover-line); }
+  .rib-big-btn:active { background: var(--wd-active); }
+  .rib-glyph { font-family: "Cambria Math", Cambria, serif; font-size: 15px; line-height: 1.05; color: var(--wd-text); height: 22px; display: grid; place-items: center; }
+  .rib-glyph.pi { color: var(--wd-pi); font-size: 19px; }
+  .rib-lbl { font-size: 8.5px; color: var(--wd-text); white-space: nowrap; line-height: 1.15; }
+  .rib-arr { font-size: 7px; color: var(--wd-muted); line-height: 1; margin-top: 1px; }
+  .rib-conv-col { display: flex; flex-direction: column; gap: 2px; justify-content: center; }
+  .rib-mode-btn {
+    background: transparent; border: 1px solid transparent; color: var(--wd-text);
+    border-radius: 2px; padding: 1px 4px; font-size: 9px; text-align: left;
+    cursor: pointer; white-space: nowrap; font-family: inherit; line-height: 1.3;
+  }
+  .rib-mode-btn.on { background: var(--wd-active); border-color: var(--wd-hover-line); font-weight: 600; }
+  .rib-mode-btn:hover { background: var(--wd-hover); }
+  .rib-sym-wrap { display: flex; align-items: stretch; gap: 1px; }
+  .rib-sym-grid {
+    display: grid; grid-template-rows: repeat(2, 24px); grid-auto-flow: column; gap: 1px;
+    background: var(--wd-well); border: 1px solid var(--wd-well-line);
+    padding: 2px; border-radius: 2px 0 0 2px;
+  }
+  .rib-sym {
+    width: 19px; height: 24px; border: 1px solid transparent; background: transparent;
+    color: var(--wd-text); cursor: pointer; border-radius: 2px;
+    font-family: "Cambria Math", Cambria, serif; font-size: 12.5px; display: grid; place-items: center; padding: 0;
+  }
+  .rib-sym:hover { background: var(--wd-hover); border-color: var(--wd-hover-line); }
+  .rib-sym-more {
+    width: 16px; border: 1px solid var(--wd-well-line); border-left: none;
+    background: var(--wd-well); color: var(--wd-muted); cursor: pointer;
+    border-radius: 0 2px 2px 0; font-size: 9px; padding: 0; display: grid; place-items: center;
+  }
+  .rib-sym-more:hover, .rib-sym-more.open { background: var(--wd-hover); color: var(--wd-text); }
+
+  /* Right WordTeX keyboard bar — EXACT SAME height var(--wd-ribbon-h) */
+  .wd-wt-band {
+    height: var(--wd-ribbon-h);
+    background: var(--wd-strip-bg);
+    border-top: 1px solid var(--wd-strip-top);
+    border-bottom: 1px solid var(--wd-strip-bot);
+    padding: 9px 12px;
+    display: flex; flex-direction: column; justify-content: space-between; gap: 6px;
+    color: var(--wd-strip-fg);
+  }
+  .wd-wt-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11.5px; }
+  .wd-wt-pill { display: inline-flex; align-items: center; gap: 5px; color: var(--wd-strip-accent); font-weight: 600; white-space: nowrap; }
+  .wd-wt-macros { display: flex; align-items: center; gap: 6px; overflow-x: auto; }
+  .wt-chip-mini {
+    background: var(--wd-strip-card); border: 1px solid var(--wd-strip-card-line);
+    border-radius: 5px; padding: 4px 8px; font-size: 11px; color: var(--wd-strip-fg);
+    display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; cursor: pointer; font-family: inherit;
+  }
+  .wt-chip-mini:hover { border-color: var(--wd-accent); }
+  .wt-chip-mini code { font-family: var(--mono); color: var(--wd-strip-accent); font-weight: 700; font-size: 11px; }
+  .wd-mini-btn {
+    border: 1px solid var(--wd-strip-accent); background: transparent; color: var(--wd-strip-accent);
+    border-radius: 4px; padding: 2px 9px; font-size: 11px; cursor: pointer; font-family: inherit; font-weight: 600; white-space: nowrap;
+  }
+  .wd-mini-btn:hover { background: var(--wd-strip-accent); color: #FFFFFF; }
+
+  /* Floating Word Ribbon Dropdown Galleries (work at ANY scroll position!) */
+  .wd-popover {
+    display: none; position: absolute; top: calc(100% - 2px); left: 6px; right: 6px; z-index: 60;
+    background: var(--wd-rib); color: var(--wd-text);
+    border: 1px solid var(--wd-hover-line); border-radius: 4px;
+    box-shadow: 0 14px 32px rgba(0, 0, 0, 0.30);
+    padding: 8px; max-height: 340px; overflow-y: auto;
+  }
+  .wd-popover.open { display: block; }
+  .wd-pop-hdr { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-bottom: 6px; margin-bottom: 6px; border-bottom: 1px solid var(--wd-line); flex-wrap: wrap; }
+  .wd-pop-title { font-size: 11.5px; font-weight: 700; }
+  .wd-pop-cats { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+  .wd-cat-btn { border: 1px solid var(--wd-line); background: var(--wd-well); color: var(--wd-text); font-size: 10.5px; padding: 2px 7px; border-radius: 3px; cursor: pointer; font-family: inherit; }
+  .wd-cat-btn:hover { background: var(--wd-hover); }
+  .wd-cat-btn.active { background: var(--wd-accent); border-color: var(--wd-accent); color: #FFFFFF; font-weight: 600; }
+  .wd-pop-close { border: none; background: transparent; color: var(--wd-muted); font-size: 14px; cursor: pointer; padding: 0 4px; line-height: 1; }
+  .wd-full-sym-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(28px, 1fr)); gap: 3px; }
+  .wd-full-sym { height: 28px; border: 1px solid var(--wd-well-line); background: var(--wd-well); color: var(--wd-text); border-radius: 2px; cursor: pointer; font-family: "Cambria Math", Cambria, serif; font-size: 14px; display: grid; place-items: center; padding: 0; }
+  .wd-full-sym:hover { background: var(--wd-hover); border-color: var(--wd-accent); }
+  .wd-struct-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 5px; }
+  .wd-struct-card { border: 1px solid var(--wd-well-line); background: var(--wd-well); color: var(--wd-text); border-radius: 3px; padding: 6px 6px 5px; cursor: pointer; display: flex; flex-direction: column; align-items: center; gap: 3px; text-align: center; font-family: inherit; }
+  .wd-struct-card:hover { background: var(--wd-hover); border-color: var(--wd-accent); }
+  .wd-struct-math { font-family: "Cambria Math", Cambria, serif; font-size: 15px; min-height: 30px; display: flex; align-items: center; justify-content: center; }
+  .wd-struct-math math, .wd-struct-math math * { font-family: "Cambria Math", "STIX Two Math", Cambria, serif !important; color: var(--wd-text) !important; }
+  .wd-struct-name { font-size: 10px; color: var(--wd-muted); line-height: 1.2; }
+  .wd-struct-code { font-family: var(--mono); font-size: 9px; color: var(--wd-muted); opacity: 0.78; word-break: break-all; }
+
+  /* Continuous Tall Scrollable Word Document — Independent Left & Right Jupyter Cell Gutters! */
+  .lesson-row {
+    display: grid;
+    grid-template-columns: 34px 1fr 38px 1fr;
+    gap: 0;
+    align-items: stretch;
+  }
+  .jupyter-gutter {
+    display: flex; flex-direction: column; align-items: center; justify-content: flex-start;
+    gap: 5px; padding-top: 22px;
+    user-select: none;
+  }
+  .jupyter-gutter.right { padding-left: 4px; }
+  .jp-btn {
+    width: 26px; height: 26px; border-radius: 50%;
+    border: 1px solid var(--line); background: var(--surface); color: var(--ink-2);
+    display: grid; place-items: center; cursor: pointer; padding: 0;
+    font-size: 10px; line-height: 1; font-family: inherit;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+  }
+  .jp-btn.play { padding-left: 2px; }
+  .jp-btn.play.left:hover, .jp-btn.play.left.running { background: #374151; border-color: #374151; color: #FFFFFF; }
+  .jp-btn.play.right { color: var(--accent); border-color: var(--accent-line); }
+  .jp-btn.play.right:hover, .jp-btn.play.right.running { background: var(--accent); border-color: var(--accent); color: #FFFFFF; }
+  .jp-btn.reset { width: 22px; height: 22px; font-size: 11px; color: var(--ink-3); }
+  .jp-btn.reset:hover { background: var(--btn-hover); color: var(--ink); border-color: var(--btn-hover-line); }
+  .jp-idx {
+    font-family: var(--mono); font-size: 9px; color: var(--ink-3);
+    font-variant-numeric: tabular-nums;
+  }
+  .jp-idx.done { color: var(--green); font-weight: 700; }
+  .doc-desk-cell {
+    background: var(--wd-desk);
+    border-left: 1px solid var(--line);
+    border-right: 1px solid var(--line);
+    padding: 0 16px;
+    display: flex;
+    flex-direction: column;
+  }
+  .doc-desk-cell.wt { border-color: var(--pane-wt-line); }
+  .lesson-row:first-of-type .doc-desk-cell { padding-top: 16px; }
+  .lesson-row:last-of-type .doc-desk-cell { padding-bottom: 16px; }
+
+  .paper-seg {
+    background: #FFFFFF;
+    color: #1F2937;
+    border-left: 1px solid #CFCFCF;
+    border-right: 1px solid #CFCFCF;
+    padding: 22px 32px 24px;
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 11px;
+    position: relative;
+    cursor: text;
+    border-bottom: 1px dashed #E2E5EB;
+  }
+  .lesson-row:first-of-type .paper-seg { border-top: 1px solid #CFCFCF; padding-top: 30px; }
+  .lesson-row:last-of-type .paper-seg { border-bottom: 1px solid #CFCFCF; padding-bottom: 34px; }
+  .paper-seg.active-sec { box-shadow: inset 3px 0 0 #3B82F6; }
+  .doc-desk-cell:not(.wt) .paper-seg.active-sec { box-shadow: inset 3px 0 0 #9CA3AF; }
+  .paper-seg.left-seg { font-family: "DengXian", "Microsoft YaHei UI", "Calibri", sans-serif; }
+  .paper-seg.right-seg { font-family: "Microsoft YaHei UI", "SimSun", "Times New Roman", sans-serif; }
+
+  /* Margin crop marks on top of first row & bottom of last row */
+  .crop { position: absolute; width: 14px; height: 14px; pointer-events: none; }
+  .crop.tl { top: 13px; left: 15px; border-right: 1px solid #B8B8B8; border-bottom: 1px solid #B8B8B8; }
+  .crop.tr { top: 13px; right: 15px; border-left: 1px solid #B8B8B8; border-bottom: 1px solid #B8B8B8; }
+  .crop.bl { bottom: 13px; left: 15px; border-right: 1px solid #B8B8B8; border-top: 1px solid #B8B8B8; }
+  .crop.br { bottom: 13px; right: 15px; border-left: 1px solid #B8B8B8; border-top: 1px solid #B8B8B8; }
+
+  /* Real OpenType MATH fonts — BLACK ON WHITE inside the continuous Word pages */
+  .math-cambria math, .math-cambria math * { font-family: "Cambria Math", "STIX Two Math", Cambria, serif !important; color: #111827; }
+  .math-lm math, .math-lm math * { font-family: "Latin Modern Math", "STIX Two Math", serif !important; color: #111827; }
+  .wt-preview math, .wt-preview math * { font-family: "Latin Modern Math", "STIX Two Math", serif !important; color: var(--wt-text, #181818) !important; }
+  .cheat-math math, .cheat-math math * { font-family: "Latin Modern Math", "STIX Two Math", serif !important; color: var(--ink) !important; }
+
+  .sec-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    border-bottom: 1px solid #EFEFEF; padding-bottom: 6px; cursor: default; flex-wrap: wrap;
+  }
+  .sec-head-right { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .sec-bottom-grid {
+    margin-top: auto;
+    padding-top: 9px;
+    border-top: 1px dashed #E5E7EB;
+    display: grid;
+    grid-template-columns: 1fr 94px;
+    gap: 10px;
+    align-items: stretch;
+  }
+  .sec-bottom-main {
+    display: flex; flex-direction: column; gap: 6px; min-width: 0;
+  }
+  .sec-side-stat {
+    display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 3px;
+    padding: 7px 6px; border-radius: 7px;
+    background: #F8FAFC; border: 1px solid #E5E7EB; color: #374151;
+    font-variant-numeric: tabular-nums; text-align: center;
+    min-height: 62px; cursor: default; user-select: none;
+  }
+  .sec-side-stat.running { background: #FFFBEB; border-color: #FCD34D; color: #92400E; }
+  .sec-side-stat.wt.running { background: #EFF6FF; border-color: #93C5FD; color: #1E40AF; }
+  .sec-side-stat.paused { background: #F3F4F6; border-color: #D1D5DB; color: #6B7280; }
+  .sec-side-stat.done { background: #ECFDF5; border-color: #A7F3D0; color: #065F46; }
+  .ss-state { font-size: 9.5px; font-weight: 600; opacity: 0.88; line-height: 1.2; white-space: nowrap; }
+  .ss-time { font-size: 15px; font-weight: 700; line-height: 1.2; font-family: var(--mono); white-space: nowrap; }
+  .ss-meta { font-size: 10px; line-height: 1.3; opacity: 0.88; white-space: nowrap; }
+  @media (max-width: 560px) {
+    .sec-bottom-grid { grid-template-columns: 1fr; }
+    .sec-side-stat { flex-direction: row; justify-content: space-between; min-height: 0; padding: 6px 10px; }
+  }
+  .sec-mini-reset {
+    border: none; background: transparent; color: #9CA3AF; font-size: 12px;
+    cursor: pointer; padding: 0 2px; line-height: 1; font-family: inherit;
+  }
+  .sec-mini-reset:hover { color: #374151; }
+  .sec-title { margin: 0; font-size: 15px; font-weight: 700; color: #1F2937; display: flex; align-items: center; gap: 7px; }
+  .sec-badge { font-size: 10.5px; font-weight: 700; padding: 1px 6px; border-radius: 4px; background: #F3F4F6; color: #4B5563; }
+  .sec-badge.done { background: #ECFDF5; color: #059669; }
+  .sec-font-tag { font-size: 10.5px; color: #6B7280; background: #F3F4F6; border: 1px solid #E5E7EB; border-radius: 4px; padding: 2px 6px; white-space: nowrap; }
+  .sec-font-tag.lm { background: #EFF6FF; border-color: #BFDBFE; color: #1E40AF; }
+
+  .target-box {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 9px 14px; border-radius: 5px; background: #FAFAFA; border: 1px solid #EBEBEB;
+    min-height: 76px; cursor: default;
+  }
+  .right-seg .target-box { background: #F7FAFF; border-color: #E1EBFC; }
+  .target-lbl { font-size: 11px; color: #6B7280; line-height: 1.4; min-width: 110px; }
+  .target-lbl strong { color: #374151; display: block; font-size: 11.5px; }
+  .target-math { font-size: 22px; flex: 1; display: flex; justify-content: center; align-items: center; overflow-x: auto; overflow-y: hidden; }
+
+  .vim-guide {
+    border-left: 3px solid #D1D5DB; background: #F9FAFB;
+    padding: 7px 11px; border-radius: 0 5px 5px 0;
+    font-size: 12px; color: #374151;
+    display: flex; flex-direction: column; gap: 3px; cursor: default; user-select: none;
+  }
+  .right-seg .vim-guide { border-left-color: #3B82F6; background: #F6F9FF; }
+  .vim-guide.hidden { display: none; }
+  .vim-step { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; padding: 2px 4px; border-radius: 3px; line-height: 1.5; }
+  .vim-step-text { display: flex; align-items: flex-start; gap: 6px; flex-wrap: nowrap; min-width: 0; flex: 1; }
+  .vim-step-body { flex: 1; min-width: 0; word-break: break-word; }
+  .vim-step code { font-family: var(--mono); font-size: 11px; background: #EAECEF; color: #111827; padding: 0 5px; border-radius: 3px; font-weight: 600; }
+  .right-seg .vim-step code { background: #E3EEFF; color: #1E3A8A; }
+  .vim-step.active { background: #EFF6FF; color: #1E3A8A; font-weight: 600; }
+  .left-seg .vim-step.active { background: #F1F5F9; color: #111827; }
+  .vim-step.done { color: #059669; text-decoration: line-through; opacity: 0.78; }
+  .vim-marker { font-family: var(--mono); font-size: 11px; font-weight: 700; width: 14px; flex-shrink: 0; padding-top: 1px; }
+  .vim-fill-btn { border: 1px solid #BFDBFE; background: #FFFFFF; color: #1D4ED8; border-radius: 4px; padding: 1px 7px; font-size: 10.5px; cursor: pointer; font-family: inherit; white-space: nowrap; flex-shrink: 0; }
+  .vim-fill-btn:hover { background: #1D4ED8; color: #FFFFFF; }
+  .vim-done-row { color: #059669; font-weight: 700; font-size: 11.5px; padding-top: 3px; border-top: 1px dashed #A7F3D0; }
+
+  .sec-editor-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+  .doc-editor { outline: none; flex: 1; min-height: 46px; font-size: 14px; color: #262626; line-height: 2.05; white-space: pre-wrap; word-break: break-word; padding: 2px 2px; }
+  .doc-editor p { margin: 0 0 4px 0; min-height: 1.5em; }
+  .sec-action-btn {
+    border: 1px solid #D1D5DB; background: #FFFFFF; color: #374151;
+    border-radius: 5px; padding: 4px 9px; font-size: 11.5px; cursor: pointer;
+    font-family: inherit; white-space: nowrap; margin-top: 2px; flex-shrink: 0;
+  }
+  .sec-action-btn:hover { background: #F3F4F6; border-color: #9CA3AF; }
+  .sec-action-btn.wt { border-color: #BFDBFE; color: #1D4ED8; background: #F8FAFF; }
+  .sec-action-btn.wt:hover { background: #1D4ED8; color: #FFFFFF; border-color: #1D4ED8; }
+
+  .inserted-eq { display: flex; align-items: center; justify-content: space-between; padding: 8px 14px; margin: 4px 0; border-radius: 4px; font-size: 20px; cursor: pointer; user-select: none; }
+  .inserted-eq:hover { outline: 1px dashed #93C5FD; }
+  .left-seg .inserted-eq { background: #FBFBFB; border: 1px solid #EDEDED; }
+  .right-seg .inserted-eq { background: #F8FAFC; border: 1px solid #E5EAF3; }
+  .eq-center { flex: 1; text-align: center; }
+  .eq-num { font-size: 14.5px; color: #222; margin-left: 12px; }
+  .left-seg .eq-num { font-family: "Cambria Math", Cambria, serif; }
+  .right-seg .eq-num { font-family: "Latin Modern Math", serif; }
+  .inline-eq-chip { display: inline-flex; align-items: center; padding: 1px 6px; margin: 0 3px; border-radius: 2px; vertical-align: middle; font-size: 16.5px; cursor: pointer; user-select: none; }
+  .inline-eq-chip:hover { outline: 1px dashed #60A5FA; }
+  .left-seg .inline-eq-chip { background: #F1F1F1; border: 1px solid #DCDCDC; }
+  .right-seg .inline-eq-chip { background: #F3F6FC; border: 1px solid #DCE5FC; }
+
+  /* Single shared movable Word equation box & WordTeX floating popup (moves into the active lesson!) */
+  .wd-eq-box { display: none; align-items: stretch; border: 1px solid #A6A6A6; background: #FFFFFF; margin: 4px 0; cursor: default; }
+  .wd-eq-box.open { display: flex; }
+  .wd-eq-grip { width: 11px; background: #EAEAEA; border-right: 1px solid #D4D4D4; display: flex; align-items: center; justify-content: center; color: #888; font-size: 10px; user-select: none; }
+  .wd-eq-body { flex: 1; display: flex; flex-direction: column; justify-content: center; background: #F4F4F4; padding: 6px 10px; }
+  .wd-eq-input { width: 100%; border: none; outline: none; background: transparent; font-family: var(--mono); font-size: 12.5px; color: #1F2937; padding: 2px 0; }
+  .wd-eq-input::placeholder { font-family: "Cambria Math", "DengXian", sans-serif; color: #6B7280; font-size: 13px; }
+  .wd-eq-preview { margin-top: 4px; padding-top: 5px; border-top: 1px solid #E2E2E2; min-height: 44px; display: flex; align-items: center; justify-content: center; font-size: 21px; }
+  .wd-eq-caret { width: 16px; background: #EAEAEA; border-left: 1px solid #D4D4D4; display: flex; align-items: flex-end; justify-content: center; padding-bottom: 5px; color: #555; font-size: 10px; user-select: none; }
+  .wd-eq-actions { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 4px; font-size: 11px; color: #6B7280; }
+  .plain-warn { font-size: 11px; color: #B45309; min-height: 14px; }
+
+  .wt-popup {
+    display: none; border: 1px solid var(--wt-border, #D4D8E0); border-radius: 10px;
+    background: var(--wt-bg, #FFFFFF); color: var(--wt-text, #181818);
+    overflow: hidden; box-shadow: var(--wt-shadow); margin: 4px 0; cursor: default;
+  }
+  .wt-popup.open { display: block; }
+  .wt-star-btn {
+    border: none; background: transparent; color: var(--wt-muted, #6B7280);
+    font-size: 16px; cursor: pointer; padding: 0 4px; line-height: 1; flex-shrink: 0;
+  }
+  .wt-star-btn:hover { color: #F59E0B; }
+  .wt-star-btn.on { color: #F59E0B; }
+  .wt-toast { font-size: 10.5px; color: #059669; font-weight: 600; }
+  .wt-input-row { display: flex; align-items: center; gap: 8px; padding: 8px 12px; background: var(--wt-input, #FFFFFF); border-bottom: 1px solid var(--wt-border, #E5E7EB); }
+  .wt-sigma { font-family: "Latin Modern Math", Georgia, serif; font-weight: 700; font-size: 17px; color: var(--wt-text, #181818); user-select: none; }
+  .wt-input { flex: 1; border: none; outline: none; background: transparent; font-family: var(--mono); font-size: 13px; color: var(--wt-text, #181818); }
+  .wt-preview { min-height: 58px; padding: 8px 12px; display: flex; align-items: center; justify-content: center; font-size: 22px; color: var(--wt-text, #181818); border-bottom: 1px solid var(--wt-border, #E5E7EB); }
+  .wt-compl { max-height: 156px; overflow-y: auto; }
+  .wt-item { display: grid; grid-template-columns: 34px 1fr auto; gap: 8px; align-items: center; padding: 5px 12px; font-size: 12.5px; cursor: pointer; color: var(--wt-text, #181818); }
+  .wt-item.active { background: var(--wt-accent, #14161A); color: var(--wt-accent-fg, #FFFFFF); }
+  .wt-item:not(.active):hover { background: var(--wt-hover, #F3F4F6); }
+  .wt-sym { text-align: center; font-family: "Latin Modern Math", Georgia, serif; font-size: 14px; }
+  .wt-trig { font-family: var(--mono); font-weight: 600; }
+  .wt-snip { font-family: var(--mono); font-size: 11px; opacity: 0.65; margin-left: 6px; }
+  .wt-det { font-size: 11px; opacity: 0.78; white-space: nowrap; }
+  .wt-foot { padding: 5px 12px; font-size: 10.5px; color: var(--wt-muted, #6B7280); display: flex; justify-content: space-between; gap: 8px; background: var(--wt-bg, #FFFFFF); }
+  .kbd { font-family: var(--mono); font-size: 10px; border: 1px solid currentColor; opacity: 0.8; border-radius: 3px; padding: 0 4px; }
+
+  .sec-summary {
+    display: none; padding: 6px 10px; border-radius: 5px;
+    background: #EFF6FF; border: 1px solid #BFDBFE; color: #1E3A8A; font-size: 12px;
+  }
+  .sec-summary.show { display: block; }
+
+  .foot-row { display: grid; grid-template-columns: 34px 1fr 38px 1fr; gap: 0; }
+  .pane-bot-card {
+    border: 1px solid var(--line); border-top: none; border-radius: 0 0 11px 11px; overflow: hidden;
+  }
+  .pane-bot-card.wt { border-color: var(--pane-wt-line); }
+  .wd-statusbar {
+    height: 22px; background: var(--wd-status-bg); color: var(--wd-status-fg);
+    border-top: 1px solid var(--wd-status-line); font-size: 10.5px; padding: 0 12px;
+    display: flex; align-items: center; justify-content: space-between;
+  }
+
+  /* Per-section bottom live keystroke trace + expandable full 键入总览 */
+  .sec-keys-wrap {
+    display: flex; flex-direction: column; gap: 5px;
+    cursor: default; user-select: none;
+  }
+  .sec-keys-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+    min-height: 24px;
+  }
+  .keys-wrap { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; flex: 1; min-width: 0; }
+  .key-label { font-size: 10.5px; color: #6B7280; margin-right: 3px; white-space: nowrap; }
+  .keycap {
+    font-family: var(--mono); font-size: 10px; font-weight: 600;
+    background: #FFFFFF; color: #1F2937;
+    border: 1px solid #D1D5DB; box-shadow: 0 1px 0 #E5E7EB;
+    padding: 1px 5px; border-radius: 3px;
+    line-height: 1.45;
+  }
+  .keycap.tab { background: #EFF6FF; color: #1D4ED8; border-color: #BFDBFE; box-shadow: 0 1px 0 #DBEAFE; }
+  .keycap.click { background: #FFFBEB; color: #B45309; border-color: #FDE68A; box-shadow: 0 1px 0 #FEF3C7; }
+  .keycap.exp { background: #ECFDF5; color: #065F46; border-color: #A7F3D0; box-shadow: none; }
+  .keycap.latest { border-color: #3B82F6; box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.22); }
+  .keys-toggle {
+    border: 1px solid #E5E7EB; background: #FFFFFF; color: #4B5563;
+    border-radius: 4px; padding: 1px 7px; font-size: 10px; cursor: pointer;
+    font-family: inherit; white-space: nowrap;
+  }
+  .keys-toggle:hover { background: #F3F4F6; color: #111827; border-color: #CBD5E1; }
+  .expand-pill {
+    font-size: 10.5px; font-weight: 600; color: #065F46;
+    background: #ECFDF5; border: 1px solid #A7F3D0;
+    padding: 1px 7px; border-radius: 999px; font-family: var(--mono); white-space: nowrap;
+  }
+  .expand-pill.empty { display: none; }
+  .sec-keylog-full {
+    display: none; padding: 6px 8px; border-radius: 5px;
+    background: #F8FAFC; border: 1px solid #E5E7EB;
+    font-size: 10.5px; color: #374151;
+    flex-direction: column; gap: 4px;
+  }
+  .sec-keylog-full.open { display: flex; }
+  .sec-keylog-hdr {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    font-size: 10.5px; color: #6B7280; font-weight: 600;
+  }
+  .sec-keylog-caps { display: flex; flex-wrap: wrap; gap: 3px; align-items: center; }
+
+  .modal-backdrop { display: none; position: fixed; inset: 0; z-index: 100; background: rgba(0,0,0,0.45); backdrop-filter: blur(2px); padding: 28px 18px; overflow-y: auto; align-items: flex-start; justify-content: center; }
+  .modal-backdrop.open { display: flex; }
+  .modal-card { width: 100%; max-width: 900px; background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 20px 48px rgba(0,0,0,0.25); overflow: hidden; }
+  .modal-hdr { padding: 14px 20px; border-bottom: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between; background: var(--surface-soft); }
+  .modal-title { font-size: 15px; font-weight: 700; }
+  .modal-tools { padding: 10px 20px; border-bottom: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+  .modal-search { border: 1px solid var(--line); background: var(--btn-bg); color: var(--ink); border-radius: 7px; padding: 6px 10px; font-size: 13px; width: 220px; outline: none; font-family: inherit; }
+  .modal-search:focus { border-color: var(--accent); }
+  .modal-cats { display: flex; gap: 6px; flex-wrap: wrap; }
+  .modal-body { max-height: 58vh; overflow-y: auto; padding: 12px 20px 18px; }
+  .cheat-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 8px; }
+  .cheat-row { border: 1px solid var(--line); background: var(--surface-soft); border-radius: 8px; padding: 8px 10px; display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .cheat-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .cheat-key { font-family: var(--mono); font-size: 13px; font-weight: 700; color: var(--accent); }
+  .cheat-exp { font-family: var(--mono); font-size: 11px; color: var(--ink-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .cheat-desc { font-size: 11px; color: var(--ink-2); }
+  .cheat-math { font-size: 18px; min-width: 48px; text-align: center; color: var(--ink); }
+  .cheat-try { border: 1px solid var(--line); background: var(--btn-bg); color: var(--ink); border-radius: 6px; padding: 4px 8px; font-size: 11px; cursor: pointer; font-family: inherit; white-space: nowrap; }
+  .cheat-try:hover { background: var(--accent); border-color: var(--accent); color: #FFFFFF; }
+
+  footer { border-top: 1px solid var(--line); background: var(--footer-bg); padding: 12px 20px; text-align: center; font-size: 11.5px; color: var(--ink-2); }
+  footer a { color: var(--accent); text-decoration: none; }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="brand">
+      <div class="brand-mark">∑</div>
+      <div><span class="brand-title">WordTeX</span><span class="brand-ver">v0.3.1 在线对比体验</span></div>
+    </div>
+    <div class="top-tip">像 VimTutor 一样下滑逐节练习 · 左侧与右侧各有独立 Jupyter 式 <strong>▶</strong> 播放演示</div>
+    <div class="top-actions">
+      <button class="btn" id="btnCheatSheet" type="button">速查练习</button>
+      <button class="btn btn-theme" id="btnThemeToggle" type="button">☾ 深色</button>
+      <a class="btn btn-primary" href="https://github.com/QTH1225/WordTeX/releases/tag/v0.3.1" target="_blank" rel="noopener">下载 v0.3.1</a>
+    </div>
+  </div>
+</header>
+
+<main class="container">
+  <!-- STICKY dual Word headers & full 公式 Ribbon (stays pinned as you scroll all 6 sections!) -->
+  <div class="sticky-heads">
+    <div class="gutter-head"></div>
+    <div class="pane-top-card">
+      <div class="pane-hdr">
+        <div class="pane-title"><span class="dot-gray"></span>没有 WordTeX</div>
+        <div class="hdr-right"><span class="font-badge cambria">Cambria Math · Word 默认</span></div>
+      </div>
+      <div class="wd-chrome" id="leftWordChrome">
+        <div class="wd-titlebar">
+          <div class="wd-qat" aria-hidden="true"><span>💾</span><span>↶</span><span>↷</span></div>
+          <div class="wd-title-mid"><span class="wd-eq-banner">公式工具</span><span class="wd-docname">WordTeX对比练习.docx - Word</span></div>
+          <div class="wd-winbtns" aria-hidden="true"><span>—</span><span>□</span><span>×</span></div>
+        </div>
+        <div class="wd-tabs">
+          <span class="wd-tab-active">公式</span>
+          <span class="wd-tab-note">（已固定保留完整公式栏，点任一符号/结构插入当前激活节）</span>
+        </div>
+        <div class="wd-ribbon" id="wordRibbon" aria-label="Word 原生公式功能区">
+          <div class="wd-group">
+            <div class="wd-group-body">
+              <button class="rib-big-btn" type="button" id="ribEqMenuBtn" title="内置公式模板">
+                <span class="rib-glyph pi">π</span><span class="rib-lbl">公式</span><span class="rib-arr">▾</span>
+              </button>
+              <button class="rib-big-btn" type="button" data-ins="" title="演示占位：墨迹公式">
+                <span class="rib-glyph" style="font-size:13px;">✎</span><span class="rib-lbl">墨迹</span>
+              </button>
+            </div>
+            <div class="wd-group-label">工具</div>
+          </div>
+          <div class="wd-group">
+            <div class="wd-group-body">
+              <div class="rib-conv-col">
+                <button class="rib-mode-btn" type="button" data-mode="Unicode">/ Unicode</button>
+                <button class="rib-mode-btn on" type="button" data-mode="LaTeX">{ } LaTeX</button>
+                <button class="rib-mode-btn" type="button" data-mode="文本">abc 文本</button>
+              </div>
+              <button class="rib-big-btn" type="button" id="ribConvertBtn" title="转换为专业公式">
+                <span class="rib-glyph" style="font-size:12px;">eˣ</span><span class="rib-lbl">转换</span>
+              </button>
+            </div>
+            <div class="wd-group-label">转换</div>
+          </div>
+          <div class="wd-group">
+            <div class="wd-group-body">
+              <div class="rib-sym-wrap">
+                <div class="rib-sym-grid" id="ribSymGrid"></div>
+                <button class="rib-sym-more" type="button" id="ribSymMoreBtn" title="展开全部符号（5 大类）">▾</button>
+              </div>
+            </div>
+            <div class="wd-group-label">符号（点 ▾）</div>
+          </div>
+          <div class="wd-group">
+            <div class="wd-group-body" id="ribStructBar"></div>
+            <div class="wd-group-label">结构（全部 11 类）</div>
+          </div>
+        </div>
+        <div class="wd-popover" id="wdPopover" role="dialog" aria-label="Word 公式栏下拉面板"></div>
+      </div>
+    </div>
+
+    <div class="gutter-head" id="gutterProgress" title="已掌握节数">0/5</div>
+
+    <div class="pane-top-card wt">
+      <div class="pane-hdr">
+        <div class="pane-title"><span class="dot-blue"></span>装了 WordTeX</div>
+        <div class="hdr-right">
+          <span class="font-badge lm">Latin Modern Math · 562 补全</span>
+          <div class="skin-picker" id="skinPicker">
+            <button type="button" class="skin-pill-btn" id="skinPillBtn" title="切换真实内置 8 套浮窗皮肤">
+              <span class="skin-dot" id="skinActiveDot"></span>
+              <span id="skinActiveName">极简纯白</span>
+              <span style="opacity:0.65;font-size:9px;">▾</span>
+            </button>
+            <div class="skin-menu" id="skinMenu" role="menu"></div>
+          </div>
+        </div>
+      </div>
+      <div class="wd-chrome">
+        <div class="wd-titlebar">
+          <div class="wd-qat" aria-hidden="true"><span>💾</span><span>↶</span><span>↷</span></div>
+          <div class="wd-title-mid"><span class="wd-docname">WordTeX对比练习.docx - Word</span></div>
+          <div class="wd-winbtns" aria-hidden="true"><span>—</span><span>□</span><span>×</span></div>
+        </div>
+        <div class="wd-tabs">
+          <span class="wd-tab-note">正文任意节直接按 \ 唤出，无需打开公式功能区</span>
+          <span class="wd-tab-wt">∑ WordTeX</span>
+        </div>
+        <div class="wd-wt-band">
+          <div class="wd-wt-top">
+            <span class="wd-wt-pill">● 已接管正文键盘流 · 562 补全 + 104 速写宏</span>
+            <button type="button" class="wd-mini-btn" id="btnRightInvoke">在当前节按 \ 唤出</button>
+          </div>
+          <div class="wd-wt-macros" title="点击填入当前节试打">
+            <button type="button" class="wt-chip-mini" data-try="\aa"><code>\aa</code>→α</button>
+            <button type="button" class="wt-chip-mini" data-try="\fr"><code>\fr</code>+Tab</button>
+            <button type="button" class="wt-chip-mini" data-try="\bmat22"><code>\bmat22</code></button>
+            <button type="button" class="wt-chip-mini" id="chipFavBtn" title="打开收藏列表 (\fav)">★ 收藏 <span id="favCountTxt">(0)</span></button>
+            <button type="button" class="wt-chip-mini" id="chipHistBtn" title="回溯上次插入公式 (Alt+↑)">↻ 历史 <span id="histCountTxt">(0)</span></button>
+            <button type="button" class="wt-chip-mini" data-try="\ref" title="交叉引用已编号公式 (\ref)"><code>\ref</code></button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Continuous tall scrollable Word document rows (all 6 lessons stacked, aligned pixel-for-pixel!) -->
+  <div id="docRows"></div>
+
+  <div class="foot-row">
+    <div></div>
+    <div class="pane-bot-card"><div class="wd-statusbar"><span>共 7 节连续练习 · Cambria Math</span><span>中文（中国）</span></div></div>
+    <div></div>
+    <div class="pane-bot-card wt"><div class="wd-statusbar"><span>共 7 节连续练习 · Latin Modern Math</span><span>中文（中国）</span></div></div>
+  </div>
+</main>
+
+<footer>
+  WordTeX v0.3.1 · 开源 GPL-3.0-or-later · Windows 10/11（Microsoft Word 与 WPS 文字通用） ·
+  <a href="https://github.com/QTH1225/WordTeX" target="_blank" rel="noopener">GitHub 源码</a> ·
+  <a href="https://github.com/QTH1225/WordTeX/releases/tag/v0.3.1" target="_blank" rel="noopener">下载 v0.3.1</a>
+</footer>
+
+<!-- Single shared Word equation box & WordTeX floating popup (dynamically mounted into the active lesson row!) -->
+<div style="display:none;">
+  <div class="wd-eq-box" id="leftEqBox">
+    <div class="wd-eq-grip" title="公式拖拽柄">⋮</div>
+    <div class="wd-eq-body">
+      <input class="wd-eq-input" id="leftInput" autocomplete="off" spellcheck="false" placeholder="在此处键入公式，也可点顶部固定「公式」栏符号 / 结构" />
+      <div class="wd-eq-preview math-cambria" id="leftPreview"></div>
+      <div class="wd-eq-actions">
+        <span>Enter 插入正文 · Esc 取消</span>
+        <button class="btn" type="button" id="btnLeftCommit" style="padding:2px 9px;font-size:11px;">完成插入</button>
+      </div>
+    </div>
+    <div class="wd-eq-caret" title="公式选项">▾</div>
+  </div>
+
+  <div class="wt-popup" id="wtPopup">
+    <div class="wt-input-row">
+      <span class="wt-sigma">∑</span>
+      <input class="wt-input" id="rightInput" autocomplete="off" spellcheck="false" placeholder="输 \aa / \fr / \fav / \ref 或按 Alt+↑ 回溯历史…" />
+      <button type="button" class="wt-star-btn" id="wtStarBtn" title="收藏 / 取消收藏当前公式 (Ctrl+D)">☆</button>
+    </div>
+    <div class="wt-preview math-lm" id="rightPreview"></div>
+    <div class="wt-compl" id="complList"></div>
+    <div class="wt-foot">
+      <span id="wtFootLeft">Enter 行内 · Ctrl+Enter 行间 · Ctrl+Shift+Enter 编号</span>
+      <span>Ctrl+D 收藏 · Alt+↑ 历史 · Tab 补全</span>
+    </div>
+  </div>
+</div>
+
+<!-- Cheat sheet modal -->
+<div class="modal-backdrop" id="cheatModal" role="dialog" aria-modal="true" aria-label="WordTeX 速查与练习册">
+  <div class="modal-card">
+    <div class="modal-hdr">
+      <span class="modal-title">WordTeX 速查练习册（来自真实内置 104 速写宏与语法糖）</span>
+      <button class="btn" id="btnCloseCheat" type="button" style="padding:4px 10px;">关闭 ×</button>
+    </div>
+    <div class="modal-tools">
+      <div class="modal-cats" id="cheatCats"></div>
+      <input class="modal-search" id="cheatSearch" placeholder="搜索简写或命令，如 \aa / frac / 矩阵" />
+    </div>
+    <div class="modal-body"><div class="cheat-grid" id="cheatGrid"></div></div>
+  </div>
+</div>
+
+<script>
+(function () {
+  const DATA = window.WORDTEX_DEMO_DATA || { skins: [], macros: {}, items: [] };
+  const MACROS = DATA.macros || {};
+  const ITEMS = DATA.items || [];
+  const SKINS = DATA.skins || [];
+
+  const LESSONS = [
+    {
+      id: "greek", num: "1/6", label: "希腊字母与上下标",
+      goalTex: "\\alpha^{2} + \\beta^{3} = \\infty",
+      leftDemo: "\\alpha^{2} + \\beta^{3} = \\infty",
+      leftSteps: [
+        { tip: "点本节「插入公式」（或按 <code>Alt+=</code>）", check: s => s.lOpened },
+        { tip: "手敲 <code>\\alpha^{2} + \\beta^{3} = \\infty</code>（或点上方公式栏）", check: (s, v) => v.includes("\\alpha") && v.includes("\\infty") },
+        { tip: "按 <code>Enter</code> 写入正文", check: (s, v, ev) => ev === "insert" }
+      ],
+      rightSteps: [
+        { tip: "在本节正文按 <code>\\</code> 唤出浮窗", demo: "\\", check: (s, v) => elPopup.classList.contains("open") && activeSecId === "greek" && v.includes("\\") },
+        { tip: "敲 <code>\\aa</code> 按 <code>空格</code> → 自动展开 <code>\\alpha</code>", demo: "\\alpha ", check: (s, v) => v.includes("\\alpha") },
+        { tip: "续敲 <code>\\sr + \\bb\\cb = \\ooo</code>（空格展开）", demo: "\\alpha^{2} + \\beta^{3} = \\infty", check: (s, v) => v.includes("\\beta") && v.includes("\\infty") },
+        { tip: "按 <code>Enter</code> 插入正文并收起浮窗", demo: null, check: (s, v, ev) => ev === "insert" }
+      ],
+      rightDemoSteps: [
+        { k: "\\", v: "\\" }, { k: "a", v: "\\a" }, { k: "a", v: "\\aa" },
+        { k: "\\", v: "\\alpha\\", exp: "\\aa → \\alpha" },
+        { k: "s", v: "\\alpha\\s" }, { k: "r", v: "\\alpha\\sr" },
+        { k: "Space", v: "\\alpha^{2} ", exp: "\\sr → ^{2}" },
+        { k: "+", v: "\\alpha^{2} +" }, { k: "Space", v: "\\alpha^{2} + " },
+        { k: "\\", v: "\\alpha^{2} + \\" }, { k: "b", v: "\\alpha^{2} + \\b" }, { k: "b", v: "\\alpha^{2} + \\bb" },
+        { k: "\\", v: "\\alpha^{2} + \\beta\\", exp: "\\bb → \\beta" },
+        { k: "c", v: "\\alpha^{2} + \\beta\\c" }, { k: "b", v: "\\alpha^{2} + \\beta\\cb" },
+        { k: "Space", v: "\\alpha^{2} + \\beta^{3} ", exp: "\\cb → ^{3}" },
+        { k: "=", v: "\\alpha^{2} + \\beta^{3} =" }, { k: "Space", v: "\\alpha^{2} + \\beta^{3} = " },
+        { k: "\\", v: "\\alpha^{2} + \\beta^{3} = \\" }, { k: "o", v: "\\alpha^{2} + \\beta^{3} = \\o" },
+        { k: "o", v: "\\alpha^{2} + \\beta^{3} = \\oo" }, { k: "o", v: "\\alpha^{2} + \\beta^{3} = \\ooo" },
+        { k: "Enter", v: "\\alpha^{2} + \\beta^{3} = \\infty", exp: "\\ooo → \\infty", done: true }
+      ]
+    },
+    {
+      id: "dirichlet", num: "2/6", label: "狄利克雷积分",
+      goalTex: "\\int_0^\\infty \\frac{\\sin x}{x}\\,\\mathrm{d}x",
+      leftDemo: "\\int_0^\\infty \\frac{\\sin x}{x}\\,\\mathrm{d}x",
+      leftSteps: [
+        { tip: "点本节「插入公式」（或按 <code>Alt+=</code>）", check: s => s.lOpened },
+        { tip: "手敲 <code>\\int_0^\\infty \\frac{\\sin x}{x}\\,\\mathrm{d}x</code>（43 键）", check: (s, v) => v.includes("\\int") && v.includes("\\frac") },
+        { tip: "按 <code>Enter</code> 写入正文", check: (s, v, ev) => ev === "insert" }
+      ],
+      rightSteps: [
+        { tip: "按 <code>\\</code> 输 <code>\\int_0^\\ooo</code> + <code>空格</code>", demo: "\\int_0^\\infty ", check: (s, v) => v.includes("\\int") && v.includes("\\infty") },
+        { tip: "输 <code>\\fr</code> 按 <code>Tab</code> 生成分式空位", demo: "\\int_0^\\infty \\frac{}{}", check: (s, v) => v.includes("\\frac{") },
+        { tip: "填分子 <code>\\sin x</code>，<code>Tab</code> 跳分母填 <code>x</code>", demo: "\\int_0^\\infty \\frac{\\sin x}{x}", check: (s, v) => v.includes("\\sin") && v.includes("}{x}") },
+        { tip: "输 <code>\\,\\dd</code> + <code>空格</code> 展开 <code>\\mathrm{d}</code>，补 <code>x</code>", demo: "\\int_0^\\infty \\frac{\\sin x}{x}\\,\\mathrm{d}x", check: (s, v) => v.includes("\\mathrm{d}") && v.trim().endsWith("x") },
+        { tip: "按 <code>Ctrl+Shift+Enter</code> 插入编号公式", demo: null, check: (s, v, ev) => ev === "insert" }
+      ],
+      rightDemoSteps: [
+        { k: "\\", v: "\\" }, { k: "i", v: "\\i" }, { k: "n", v: "\\in" }, { k: "t", v: "\\int" },
+        { k: "_", v: "\\int_" }, { k: "0", v: "\\int_0" }, { k: "^", v: "\\int_0^" },
+        { k: "\\", v: "\\int_0^\\" }, { k: "o", v: "\\int_0^\\o" }, { k: "o", v: "\\int_0^\\oo" }, { k: "o", v: "\\int_0^\\ooo" },
+        { k: "Space", v: "\\int_0^\\infty ", exp: "\\ooo → \\infty" },
+        { k: "\\", v: "\\int_0^\\infty \\" }, { k: "f", v: "\\int_0^\\infty \\f" }, { k: "r", v: "\\int_0^\\infty \\fr" },
+        { k: "Tab", v: "\\int_0^\\infty \\frac{}{}", exp: "\\fr + Tab → \\frac{}{}" },
+        { k: "\\", v: "\\int_0^\\infty \\frac{\\}{}" }, { k: "s", v: "\\int_0^\\infty \\frac{\\s}{}" }, { k: "i", v: "\\int_0^\\infty \\frac{\\si}{}" },
+        { k: "n", v: "\\int_0^\\infty \\frac{\\sin}{}" }, { k: "Space", v: "\\int_0^\\infty \\frac{\\sin }{}" }, { k: "x", v: "\\int_0^\\infty \\frac{\\sin x}{}" },
+        { k: "Tab", v: "\\int_0^\\infty \\frac{\\sin x}{}", exp: "Tab 跳入分母 {}" },
+        { k: "x", v: "\\int_0^\\infty \\frac{\\sin x}{x}" },
+        { k: "Tab", v: "\\int_0^\\infty \\frac{\\sin x}{x}" },
+        { k: "\\", v: "\\int_0^\\infty \\frac{\\sin x}{x}\\" }, { k: ",", v: "\\int_0^\\infty \\frac{\\sin x}{x}\\," },
+        { k: "\\", v: "\\int_0^\\infty \\frac{\\sin x}{x}\\,\\" }, { k: "d", v: "\\int_0^\\infty \\frac{\\sin x}{x}\\,\\d" }, { k: "d", v: "\\int_0^\\infty \\frac{\\sin x}{x}\\,\\dd" },
+        { k: "Space", v: "\\int_0^\\infty \\frac{\\sin x}{x}\\,\\mathrm{d} ", exp: "\\dd → \\mathrm{d}" },
+        { k: "x", v: "\\int_0^\\infty \\frac{\\sin x}{x}\\,\\mathrm{d}x" },
+        { k: "Ctrl+Shift+Enter", v: "\\int_0^\\infty \\frac{\\sin x}{x}\\,\\mathrm{d}x", done: true, mode: "numbered" }
+      ]
+    },
+    {
+      id: "cases", num: "3/6", label: "动态分段函数",
+      goalTex: "f(x)=\\begin{cases}x^{2},&x>0\\\\0,&x=0\\\\-x,&x<0\\end{cases}",
+      leftDemo: "f(x)=\\begin{cases}x^{2},&x>0\\\\0,&x=0\\\\-x,&x<0\\end{cases}",
+      leftSteps: [
+        { tip: "点顶部「括号 ▾」选分段函数（或点本节「插入公式」）", check: s => s.lOpened },
+        { tip: "手动补齐 3 个分支与 <code>&amp;</code>、<code>\\\\</code> 分隔符", check: (s, v) => v.includes("\\begin{cases}") && v.includes("-x") },
+        { tip: "按 <code>Enter</code> 写入正文", check: (s, v, ev) => ev === "insert" }
+      ],
+      rightSteps: [
+        { tip: "按 <code>\\</code> 输 <code>f(x)=\\cases3</code> + <code>Tab</code> 生成 3 分支框架", demo: "f(x)=\\begin{cases} , &  \\\\ , &  \\\\ , &  \\end{cases}", check: (s, v) => v.includes("\\begin{cases}") },
+        { tip: "分支内输 <code>x\\sr</code> + <code>空格</code> 展开 <code>x^{2}</code>，<code>Tab</code> 跳条件位填 <code>x&gt;0</code>", demo: "f(x)=\\begin{cases} x^{2}, & x>0 \\\\ , &  \\\\ , &  \\end{cases}", check: (s, v) => v.includes("^{2}") && v.includes("x>0") },
+        { tip: "连按 <code>Tab</code> 填完后两行（<code>0, x=0</code> 与 <code>-x, x&lt;0</code>）", demo: "f(x)=\\begin{cases} x^{2}, & x>0 \\\\ 0, & x=0 \\\\ -x, & x<0 \\end{cases}", check: (s, v) => v.includes("x=0") && v.includes("-x") },
+        { tip: "按 <code>Ctrl+Enter</code> 居中插入正文", demo: null, check: (s, v, ev) => ev === "insert" }
+      ],
+      rightDemoSteps: [
+        { k: "f", v: "f" }, { k: "(", v: "f(" }, { k: "x", v: "f(x" }, { k: ")", v: "f(x)" }, { k: "=", v: "f(x)=" },
+        { k: "\\", v: "f(x)=\\" }, { k: "c", v: "f(x)=\\c" }, { k: "a", v: "f(x)=\\ca" }, { k: "s", v: "f(x)=\\cas" }, { k: "e", v: "f(x)=\\case" }, { k: "s", v: "f(x)=\\cases" }, { k: "3", v: "f(x)=\\cases3" },
+        { k: "Tab", v: "f(x)=\\begin{cases} , &  \\\\ , &  \\\\ , &  \\end{cases}", exp: "\\cases3 + Tab → 3 分支 cases" },
+        { k: "x", v: "f(x)=\\begin{cases} x, &  \\\\ , &  \\\\ , &  \\end{cases}" },
+        { k: "\\", v: "f(x)=\\begin{cases} x\\, &  \\\\ , &  \\\\ , &  \\end{cases}" },
+        { k: "s", v: "f(x)=\\begin{cases} x\\s, &  \\\\ , &  \\\\ , &  \\end{cases}" },
+        { k: "r", v: "f(x)=\\begin{cases} x\\sr, &  \\\\ , &  \\\\ , &  \\end{cases}" },
+        { k: "Space", v: "f(x)=\\begin{cases} x^{2}, &  \\\\ , &  \\\\ , &  \\end{cases}", exp: "\\sr → ^{2}" },
+        { k: "Tab", v: "f(x)=\\begin{cases} x^{2}, &  \\\\ , &  \\\\ , &  \\end{cases}", exp: "Tab 跳至条件位" },
+        { k: "x>0", v: "f(x)=\\begin{cases} x^{2}, & x>0 \\\\ , &  \\\\ , &  \\end{cases}" },
+        { k: "Tab", v: "f(x)=\\begin{cases} x^{2}, & x>0 \\\\ , &  \\\\ , &  \\end{cases}" },
+        { k: "0", v: "f(x)=\\begin{cases} x^{2}, & x>0 \\\\ 0, &  \\\\ , &  \\end{cases}" },
+        { k: "Tab", v: "f(x)=\\begin{cases} x^{2}, & x>0 \\\\ 0, &  \\\\ , &  \\end{cases}" },
+        { k: "x=0", v: "f(x)=\\begin{cases} x^{2}, & x>0 \\\\ 0, & x=0 \\\\ , &  \\end{cases}" },
+        { k: "Tab", v: "f(x)=\\begin{cases} x^{2}, & x>0 \\\\ 0, & x=0 \\\\ , &  \\end{cases}" },
+        { k: "-x", v: "f(x)=\\begin{cases} x^{2}, & x>0 \\\\ 0, & x=0 \\\\ -x, &  \\end{cases}" },
+        { k: "Tab", v: "f(x)=\\begin{cases} x^{2}, & x>0 \\\\ 0, & x=0 \\\\ -x, &  \\end{cases}" },
+        { k: "x<0", v: "f(x)=\\begin{cases} x^{2}, & x>0 \\\\ 0, & x=0 \\\\ -x, & x<0 \\end{cases}" },
+        { k: "Ctrl+Enter", v: "f(x)=\\begin{cases} x^{2}, & x>0 \\\\ 0, & x=0 \\\\ -x, & x<0 \\end{cases}", done: true, mode: "display" }
+      ]
+    },
+    {
+      id: "matrix", num: "4/6", label: "动态矩阵",
+      goalTex: "\\begin{bmatrix}\\alpha & \\beta\\\\ \\gamma & \\delta\\end{bmatrix}",
+      leftDemo: "\\begin{bmatrix}\\alpha & \\beta\\\\ \\gamma & \\delta\\end{bmatrix}",
+      leftSteps: [
+        { tip: "点顶部「矩阵 ▾」选 2×2 方括号（或点本节插入公式）", check: s => s.lOpened },
+        { tip: "填入 <code>\\alpha, \\beta, \\gamma, \\delta</code>", check: (s, v) => v.includes("\\begin{bmatrix}") && v.includes("\\delta") },
+        { tip: "按 <code>Enter</code> 写入正文", check: (s, v, ev) => ev === "insert" }
+      ],
+      rightSteps: [
+        { tip: "按 <code>\\</code> 输 <code>\\bmat22</code> + <code>Tab</code> 生成 2×2 矩阵", demo: "\\begin{bmatrix}  &  \\\\  &  \\end{bmatrix}", check: (s, v) => v.includes("\\begin{bmatrix}") },
+        { tip: "单元格内直接输 <code>\\aa</code>、<code>\\bb</code> 展开", demo: "\\begin{bmatrix} \\alpha & \\beta \\\\  &  \\end{bmatrix}", check: (s, v) => v.includes("\\alpha") && v.includes("\\beta") },
+        { tip: "按 <code>Tab</code> 跳第二行填 <code>\\gm</code>、<code>\\delta</code>", demo: "\\begin{bmatrix} \\alpha & \\beta \\\\ \\gamma & \\delta \\end{bmatrix}", check: (s, v) => v.includes("\\gamma") && v.includes("\\delta") },
+        { tip: "按 <code>Ctrl+Enter</code> 插入正文", demo: null, check: (s, v, ev) => ev === "insert" }
+      ],
+      rightDemoSteps: [
+        { k: "\\bmat22", v: "\\bmat22" },
+        { k: "Tab", v: "\\begin{bmatrix}  &  \\\\  &  \\end{bmatrix}", exp: "\\bmat22 → 2×2 bmatrix" },
+        { k: "\\aa", v: "\\begin{bmatrix} \\alpha &  \\\\  &  \\end{bmatrix}", exp: "\\aa → \\alpha（矩阵内免 Tab）" },
+        { k: "Tab", v: "\\begin{bmatrix} \\alpha &  \\\\  &  \\end{bmatrix}", exp: "Tab 跳至下一单元格" },
+        { k: "\\bb", v: "\\begin{bmatrix} \\alpha & \\beta \\\\  &  \\end{bmatrix}", exp: "\\bb → \\beta" },
+        { k: "Tab", v: "\\begin{bmatrix} \\alpha & \\beta \\\\  &  \\end{bmatrix}" },
+        { k: "\\gm", v: "\\begin{bmatrix} \\alpha & \\beta \\\\ \\gamma &  \\end{bmatrix}", exp: "\\gm → \\gamma" },
+        { k: "Tab", v: "\\begin{bmatrix} \\alpha & \\beta \\\\ \\gamma &  \\end{bmatrix}" },
+        { k: "\\delta", v: "\\begin{bmatrix} \\alpha & \\beta \\\\ \\gamma & \\delta \\end{bmatrix}" },
+        { k: "Ctrl+Enter", v: "\\begin{bmatrix} \\alpha & \\beta \\\\ \\gamma & \\delta \\end{bmatrix}", done: true, mode: "display" }
+      ]
+    },
+    {
+      id: "sugar", num: "5/6", label: "单位与化学式",
+      goalTex: "\\text{9.8 m/s}^2,\\;\\text{H}_2\\text{O}",
+      leftDemo: "\\text{9.8 m/s}^2,\\;\\text{H}_2\\text{O}",
+      leftSteps: [
+        { tip: "点本节「插入公式」（或按 <code>Alt+=</code>）", check: s => s.lOpened },
+        { tip: "手敲 <code>\\text{9.8 m/s}^2,\\;\\text{H}_2\\text{O}</code>", check: (s, v) => v.includes("\\text{") },
+        { tip: "按 <code>Enter</code> 写入正文", check: (s, v, ev) => ev === "insert" }
+      ],
+      rightSteps: [
+        { tip: "按 <code>\\</code> 输物理单位 <code>\\SI{9.8}{m/s^2}</code>", demo: "\\SI{9.8}{m/s^2}", check: (s, v) => v.includes("\\SI{") },
+        { tip: "续输化学式 <code>,\\;\\ce{H2O}</code>", demo: "\\SI{9.8}{m/s^2},\\;\\ce{H2O}", check: (s, v) => v.includes("\\ce{") },
+        { tip: "按 <code>Enter</code> 插入正文", demo: null, check: (s, v, ev) => ev === "insert" }
+      ],
+      rightDemoSteps: [
+        { k: "\\SI{9.8}{m/s^2}", v: "\\SI{9.8}{m/s^2}", exp: "\\SI 自动直立排版单位" },
+        { k: ",\\;\\ce{H2O}", v: "\\SI{9.8}{m/s^2},\\;\\ce{H2O}", exp: "\\ce 自动生成化学下标" },
+        { k: "Enter", v: "\\SI{9.8}{m/s^2},\\;\\ce{H2O}", done: true }
+      ]
+    },
+    {
+      id: "features", num: "6/6", label: "收藏、历史与交叉引用",
+      goalTex: "\\mathcal{L}(\\theta) = \\frac{1}{n}\\sum_{i=1}^{n}(y_i - \\hat{y}_i)^2",
+      leftDemo: "\\mathcal{L}(\\theta) = \\frac{1}{n}\\sum_{i=1}^{n}(y_i - \\hat{y}_i)^2",
+      leftSteps: [
+        { tip: "原生 Word 无公式收藏、无输入历史", check: s => s.lOpened },
+        { tip: "每次重复使用均需重新手敲或翻找文档复制", check: (s, v) => v.includes("\\sum") || v.includes("\\mathcal") },
+        { tip: "交叉引用需手动插入域并多次刷新", check: (s, v, ev) => ev === "insert" }
+      ],
+      rightSteps: [
+        { tip: "按 <code>\\</code> 输 <code>\\LL(\\the) = \\fr</code> + <code>Tab</code> 填 <code>1</code>/<code>n</code>，再 <code>\\sumi</code> + <code>Tab</code> 补 <code>(y_i-\\hat{y}_i)\\sr</code>", demo: "\\mathcal{L}(\\theta) = \\frac{1}{n}\\sum_{i=1}^{n}(y_i - \\hat{y}_i)^{2}", check: (s, v) => v.includes("\\sum") && v.includes("\\frac") },
+        { tip: "点右上角 <code>☆</code> 或按 <code>Ctrl+D</code> 收藏（之后输 <code>\\fav</code> 秒调）", demo: "\\fav", check: () => favFormulas.length > 0 },
+        { tip: "按 <code>Ctrl+Shift+Enter</code> 编号插入（历史自动保存，可按 <code>Alt+↑</code> 回溯、输 <code>\\ref</code> 引用）", demo: null, check: (s, v, ev) => ev === "insert" }
+      ],
+      rightDemoSteps: [
+        { k: "\\", v: "\\" }, { k: "L", v: "\\L" }, { k: "L", v: "\\LL" },
+        { k: "(", v: "\\mathcal{L}(", exp: "\\LL → \\mathcal{L}" },
+        { k: "\\", v: "\\mathcal{L}(\\" }, { k: "t", v: "\\mathcal{L}(\\t" }, { k: "h", v: "\\mathcal{L}(\\th" }, { k: "e", v: "\\mathcal{L}(\\the" },
+        { k: ")", v: "\\mathcal{L}(\\theta)", exp: "\\the → \\theta" },
+        { k: " ", v: "\\mathcal{L}(\\theta) " }, { k: "=", v: "\\mathcal{L}(\\theta) =" }, { k: " ", v: "\\mathcal{L}(\\theta) = " },
+        { k: "\\", v: "\\mathcal{L}(\\theta) = \\" }, { k: "f", v: "\\mathcal{L}(\\theta) = \\f" }, { k: "r", v: "\\mathcal{L}(\\theta) = \\fr" },
+        { k: "Tab", v: "\\mathcal{L}(\\theta) = \\frac{}{}", exp: "\\fr + Tab → \\frac{}{}" },
+        { k: "1", v: "\\mathcal{L}(\\theta) = \\frac{1}{}" }, { k: "Tab", v: "\\mathcal{L}(\\theta) = \\frac{1}{}" },
+        { k: "n", v: "\\mathcal{L}(\\theta) = \\frac{1}{n}" }, { k: "Tab", v: "\\mathcal{L}(\\theta) = \\frac{1}{n}" },
+        { k: "\\sumi", v: "\\mathcal{L}(\\theta) = \\frac{1}{n}\\sumi" },
+        { k: "Tab", v: "\\mathcal{L}(\\theta) = \\frac{1}{n}\\sum_{i=1}^{n} ", exp: "\\sumi + Tab → \\sum_{i=1}^{n}" },
+        { k: "(y_i - \\hat{y}_i)", v: "\\mathcal{L}(\\theta) = \\frac{1}{n}\\sum_{i=1}^{n}(y_i - \\hat{y}_i)" },
+        { k: "\\sr", v: "\\mathcal{L}(\\theta) = \\frac{1}{n}\\sum_{i=1}^{n}(y_i - \\hat{y}_i)\\sr" },
+        { k: "Space", v: "\\mathcal{L}(\\theta) = \\frac{1}{n}\\sum_{i=1}^{n}(y_i - \\hat{y}_i)^{2}", exp: "\\sr → ^{2}" },
+        { k: "Ctrl+D", v: "\\mathcal{L}(\\theta) = \\frac{1}{n}\\sum_{i=1}^{n}(y_i - \\hat{y}_i)^{2}", star: true, exp: "★ 已收藏，\\fav 随时复用" },
+        { k: "Ctrl+Shift+Enter", v: "\\mathcal{L}(\\theta) = \\frac{1}{n}\\sum_{i=1}^{n}(y_i - \\hat{y}_i)^{2}", done: true, mode: "numbered", exp: "已入历史（Alt+↑ · \\ref）" }
+      ]
+    },
+    {
+      id: "free", num: "自由", label: "自由练习区",
+      goalTex: "", leftDemo: "", leftSteps: [], rightSteps: [], rightDemoSteps: []
+    }
+  ];
+  const PRACTICE_IDS = ["greek", "dirichlet", "cases", "matrix", "sugar", "features"];
+
+  const RIBBON_QUICK_SYMS = [["±","\\pm "],["∞","\\infty"],["=","="],["≠","\\neq "],["α","\\alpha"],["β","\\beta"],["γ","\\gamma"],["π","\\pi"]];
+  const WORD_SYMBOL_CATS = {
+    "基础数学": [["±","\\pm "],["∞","\\infty"],["=","="],["≠","\\neq "],["~","\\sim "],["×","\\times "],["÷","\\div "],["!","!"],["∝","\\propto "],["<","<"],["≪","\\ll "],[">",">"],["≫","\\gg "],["≤","\\leq "],["≥","\\geq "],["∓","\\mp "],["≅","\\cong "],["≈","\\approx "],["≡","\\equiv "],["∀","\\forall "],["∁","\\complement "],["∂","\\partial "],["√","\\sqrt{}"],["∛","\\sqrt[3]{}"],["∜","\\sqrt[4]{}"],["∪","\\cup "],["∩","\\cap "],["∅","\\emptyset "],["%","\\%"],["°","^\\circ "],["℉","\\text{℉}"],["℃","\\text{℃}"],["∆","\\Delta "],["∇","\\nabla "],["∃","\\exists "],["∄","\\nexists "],["∈","\\in "],["∋","\\ni "],["←","\\leftarrow "],["↑","\\uparrow "],["→","\\rightarrow "],["↓","\\downarrow "],["↔","\\leftrightarrow "],["∴","\\therefore "],["+","+"],["−","-"],["¬","\\neg "],["α","\\alpha"],["β","\\beta"],["γ","\\gamma"],["δ","\\delta"],["ε","\\varepsilon"],["ϵ","\\epsilon"],["θ","\\theta"],["ϑ","\\vartheta"],["μ","\\mu"],["π","\\pi"],["ρ","\\rho"],["σ","\\sigma"],["τ","\\tau"],["φ","\\varphi"],["ω","\\omega"],["*","*"],["·","\\cdot "],["⋮","\\vdots "],["⋯","\\cdots "],["⋰","\\text{⋰}"],["⋱","\\ddots "],["ℵ","\\aleph "],["ℶ","\\beth "],["■","\\blacksquare "]],
+    "希腊字母": [["α","\\alpha"],["β","\\beta"],["γ","\\gamma"],["δ","\\delta"],["ε","\\varepsilon"],["ϵ","\\epsilon"],["ζ","\\zeta"],["η","\\eta"],["θ","\\theta"],["ϑ","\\vartheta"],["ι","\\iota"],["κ","\\kappa"],["λ","\\lambda"],["μ","\\mu"],["ν","\\nu"],["ξ","\\xi"],["π","\\pi"],["ρ","\\rho"],["σ","\\sigma"],["ς","\\varsigma"],["τ","\\tau"],["υ","\\upsilon"],["φ","\\varphi"],["ϕ","\\phi"],["χ","\\chi"],["ψ","\\psi"],["ω","\\omega"],["Γ","\\Gamma"],["Δ","\\Delta"],["Θ","\\Theta"],["Λ","\\Lambda"],["Ξ","\\Xi"],["Π","\\Pi"],["Σ","\\Sigma"],["Υ","\\Upsilon"],["Φ","\\Phi"],["Ψ","\\Psi"],["Ω","\\Omega"]],
+    "运算符": [["+","+"],["−","-"],["±","\\pm "],["∓","\\mp "],["×","\\times "],["÷","\\div "],["·","\\cdot "],["∗","\\ast "],["∘","\\circ "],["∙","\\bullet "],["⊕","\\oplus "],["⊗","\\otimes "],["⊙","\\odot "],["∧","\\wedge "],["∨","\\vee "],["¬","\\neg "],["∩","\\cap "],["∪","\\cup "],["∖","\\setminus "],["⊂","\\subset "],["⊆","\\subseteq "],["⊃","\\supset "],["⊇","\\supseteq "],["∅","\\emptyset "],["∈","\\in "],["∉","\\notin "],["∋","\\ni "],["∃","\\exists "],["∄","\\nexists "],["∀","\\forall "],["∴","\\therefore "],["∵","\\because "],["≅","\\cong "],["≈","\\approx "],["≡","\\equiv "],["≠","\\neq "],["≤","\\leq "],["≥","\\geq "],["≪","\\ll "],["≫","\\gg "],["∝","\\propto "],["∼","\\sim "],["≃","\\simeq "],["⊥","\\perp "],["∥","\\parallel "]],
+    "箭头": [["←","\\leftarrow "],["↑","\\uparrow "],["→","\\rightarrow "],["↓","\\downarrow "],["↔","\\leftrightarrow "],["↕","\\updownarrow "],["⇐","\\Leftarrow "],["⇑","\\Uparrow "],["⇒","\\Rightarrow "],["⇓","\\Downarrow "],["⇔","\\Leftrightarrow "],["⇕","\\Updownarrow "],["↦","\\mapsto "],["↪","\\hookrightarrow "],["⟶","\\longrightarrow "],["⟹","\\Longrightarrow "],["⟺","\\Longleftrightarrow "],["↗","\\nearrow "],["↘","\\searrow "],["↙","\\swarrow "],["↖","\\nwarrow "],["⇌","\\rightleftharpoons "]],
+    "字母类符号": [["ℝ","\\mathbb{R}"],["ℂ","\\mathbb{C}"],["ℕ","\\mathbb{N}"],["ℤ","\\mathbb{Z}"],["ℚ","\\mathbb{Q}"],["ℙ","\\mathbb{P}"],["ℍ","\\mathbb{H}"],["ℓ","\\ell "],["ℏ","\\hbar "],["℘","\\wp "],["ℜ","\\Re "],["ℑ","\\Im "],["ℵ","\\aleph "],["ℶ","\\beth "],["ℷ","\\gimel "],["∂","\\partial "],["∇","\\nabla "],["°","^\\circ "],["℃","\\text{℃}"],["℉","\\text{℉}"]]
+  };
+  const WORD_BUILTIN_EQS = [
+    { n: "圆的面积", t: "A = \\pi r^{2}" },
+    { n: "二项式定理", t: "(x+a)^{n} = \\sum_{k=0}^{n} \\binom{n}{k} x^{k} a^{n-k}" },
+    { n: "二次求根公式", t: "x = \\frac{-b \\pm \\sqrt{b^{2}-4ac}}{2a}" },
+    { n: "傅里叶级数", t: "f(x) = a_{0} + \\sum_{n=1}^{\\infty}\\left(a_{n}\\cos\\frac{n\\pi x}{L} + b_{n}\\sin\\frac{n\\pi x}{L}\\right)" }
+  ];
+  const RIBBON_STRUCTS = [
+    { id:"frac", g:"x/y", l:"分数", title:"分数", items:[{n:"上下式分数",p:"\\frac{x}{y}",ins:"\\frac{}{}"},{n:"斜式分数",p:"x/y",ins:"{}/{}"},{n:"大型分数",p:"\\dfrac{x}{y}",ins:"\\dfrac{}{}"},{n:"紧凑分数",p:"\\tfrac{x}{y}",ins:"\\tfrac{}{}"},{n:"偏导分数",p:"\\frac{\\partial y}{\\partial x}",ins:"\\frac{\\partial }{\\partial }"},{n:"常导分数",p:"\\frac{\\mathrm{d}y}{\\mathrm{d}x}",ins:"\\frac{\\mathrm{d}}{\\mathrm{d}x}"}]},
+    { id:"script", g:"eˣ", l:"上下标", title:"上下标", items:[{n:"上标",p:"x^{n}",ins:"^{}"},{n:"下标",p:"x_{i}",ins:"_{}"},{n:"上下标",p:"x_{i}^{n}",ins:"_{}^{}"},{n:"左上下标",p:"{}_{b}^{a}X",ins:"{}_{}^{}"},{n:"自然指数",p:"\\mathrm{e}^{x}",ins:"\\mathrm{e}^{}"}]},
+    { id:"rad", g:"√x", l:"根式", title:"根式", items:[{n:"平方根",p:"\\sqrt{x}",ins:"\\sqrt{}"},{n:"n 次根",p:"\\sqrt[n]{x}",ins:"\\sqrt[]{}"},{n:"立方根",p:"\\sqrt[3]{x}",ins:"\\sqrt[3]{}"},{n:"四次根",p:"\\sqrt[4]{x}",ins:"\\sqrt[4]{}"},{n:"二次公式",p:"\\frac{-b\\pm\\sqrt{b^2-4ac}}{2a}",ins:"\\frac{-b\\pm\\sqrt{b^{2}-4ac}}{2a}"}]},
+    { id:"int", g:"∫", l:"积分", title:"积分", items:[{n:"不定积分",p:"\\int f(x)\\,\\mathrm{d}x",ins:"\\int "},{n:"定积分",p:"\\int_{a}^{b}",ins:"\\int_{}^{}"},{n:"双重积分",p:"\\iint",ins:"\\iint "},{n:"带限双重积分",p:"\\iint_{D}",ins:"\\iint_{D}"},{n:"三重积分",p:"\\iiint",ins:"\\iiint "},{n:"环路积分",p:"\\oint",ins:"\\oint "}]},
+    { id:"bigop", g:"∑", l:"大型", title:"大型运算符", items:[{n:"求和",p:"\\sum",ins:"\\sum "},{n:"上下限求和",p:"\\sum_{i=1}^{n}",ins:"\\sum_{i=1}^{n}"},{n:"连乘",p:"\\prod",ins:"\\prod "},{n:"上下限连乘",p:"\\prod_{i=1}^{n}",ins:"\\prod_{i=1}^{n}"},{n:"并集",p:"\\bigcup_{i=1}^{n}",ins:"\\bigcup_{i=1}^{n}"},{n:"交集",p:"\\bigcap_{i=1}^{n}",ins:"\\bigcap_{i=1}^{n}"}]},
+    { id:"brack", g:"( )", l:"括号", title:"括号与分段函数", items:[{n:"圆括号",p:"\\left(x\\right)",ins:"\\left(\\right)"},{n:"方括号",p:"\\left[x\\right]",ins:"\\left[\\right]"},{n:"花括号",p:"\\left\\{x\\right\\}",ins:"\\left\\{\\right\\}"},{n:"绝对值",p:"\\left|x\\right|",ins:"\\left|\\right|"},{n:"范数",p:"\\left\\|x\\right\\|",ins:"\\left\\|\\right\\|"},{n:"尖括号",p:"\\langle x \\rangle",ins:"\\langle \\rangle"},{n:"分段函数",p:"\\begin{cases}a\\\\b\\end{cases}",ins:"\\begin{cases} , & \\\\ , & \\end{cases}"}]},
+    { id:"func", g:"sin", l:"函数", title:"三角与双曲函数", items:[{n:"sin",p:"\\sin\\theta",ins:"\\sin "},{n:"cos",p:"\\cos\\theta",ins:"\\cos "},{n:"tan",p:"\\tan\\theta",ins:"\\tan "},{n:"cot",p:"\\cot\\theta",ins:"\\cot "},{n:"sec",p:"\\sec\\theta",ins:"\\sec "},{n:"csc",p:"\\csc\\theta",ins:"\\csc "},{n:"arcsin",p:"\\arcsin x",ins:"\\arcsin "},{n:"arccos",p:"\\arccos x",ins:"\\arccos "},{n:"arctan",p:"\\arctan x",ins:"\\arctan "},{n:"sinh",p:"\\sinh x",ins:"\\sinh "},{n:"cosh",p:"\\cosh x",ins:"\\cosh "},{n:"tanh",p:"\\tanh x",ins:"\\tanh "}]},
+    { id:"acc", g:"ä", l:"标注", title:"标注符号", items:[{n:"上点",p:"\\dot{x}",ins:"\\dot{}"},{n:"双上点",p:"\\ddot{x}",ins:"\\ddot{}"},{n:"上横线",p:"\\bar{x}",ins:"\\bar{}"},{n:"尖帽",p:"\\hat{x}",ins:"\\hat{}"},{n:"宽尖帽",p:"\\widehat{AB}",ins:"\\widehat{}"},{n:"波浪线",p:"\\tilde{x}",ins:"\\tilde{}"},{n:"向量箭头",p:"\\vec{a}",ins:"\\vec{}"},{n:"长箭头",p:"\\overrightarrow{AB}",ins:"\\overrightarrow{}"},{n:"上花括号",p:"\\overbrace{x}^{n}",ins:"\\overbrace{}{}"}]},
+    { id:"lim", g:"lim", l:"极限", title:"极限和对数", items:[{n:"趋于 0 极限",p:"\\lim_{x\\to 0}",ins:"\\lim_{x\\to 0}"},{n:"趋于 ∞ 极限",p:"\\lim_{n\\to\\infty}",ins:"\\lim_{n\\to\\infty}"},{n:"对数 log",p:"\\log_{a}b",ins:"\\log_{}"},{n:"自然对数 ln",p:"\\ln x",ins:"\\ln "},{n:"常用对数 lg",p:"\\lg x",ins:"\\lg "},{n:"最大值 max",p:"\\max_{x}",ins:"\\max_{}"},{n:"最小值 min",p:"\\min_{x}",ins:"\\min_{}"},{n:"上确界 sup",p:"\\sup_{x}",ins:"\\sup_{}"},{n:"下确界 inf",p:"\\inf_{x}",ins:"\\inf_{}"}]},
+    { id:"op", g:"≜", l:"算符", title:"运算符与关系标注", items:[{n:"定义为",p:"\\triangleq",ins:"\\triangleq "},{n:"约等于",p:"\\approx",ins:"\\approx "},{n:"全等于",p:"\\equiv",ins:"\\equiv "},{n:"同构",p:"\\cong",ins:"\\cong "},{n:"带字箭头",p:"\\xrightarrow{f}",ins:"\\xrightarrow{}"},{n:"等号上方字",p:"\\overset{def}{=}",ins:"\\overset{}{=}"}]},
+    { id:"mat", g:"[⋮]", l:"矩阵", title:"矩阵", items:[{n:"2×1 列向量",p:"\\begin{bmatrix}a\\\\b\\end{bmatrix}",ins:"\\begin{bmatrix} \\\\ \\end{bmatrix}"},{n:"2×2 方括号",p:"\\begin{bmatrix}a&b\\\\c&d\\end{bmatrix}",ins:"\\begin{bmatrix} & \\\\ & \\end{bmatrix}"},{n:"2×3 矩阵",p:"\\begin{bmatrix}a&b&c\\\\d&e&f\\end{bmatrix}",ins:"\\begin{bmatrix} & & \\\\ & & \\end{bmatrix}"},{n:"3×3 方括号",p:"\\begin{bmatrix}1&0&0\\\\0&1&0\\\\0&0&1\\end{bmatrix}",ins:"\\begin{bmatrix} & & \\\\ & & \\\\ & & \\end{bmatrix}"},{n:"2×2 圆括号",p:"\\begin{pmatrix}a&b\\\\c&d\\end{pmatrix}",ins:"\\begin{pmatrix} & \\\\ & \\end{pmatrix}"},{n:"2×2 行列式",p:"\\begin{vmatrix}a&b\\\\c&d\\end{vmatrix}",ins:"\\begin{vmatrix} & \\\\ & \\end{vmatrix}"},{n:"3 阶单位阵",p:"\\begin{bmatrix}1&0&0\\\\0&1&0\\\\0&0&1\\end{bmatrix}",ins:"\\begin{bmatrix} 1 & 0 & 0 \\\\ 0 & 1 & 0 \\\\ 0 & 0 & 1 \\end{bmatrix}"},{n:"m×n 通式",p:"\\begin{bmatrix}a_{11}&\\cdots&a_{1n}\\\\\\vdots&\\ddots&\\vdots\\\\a_{m1}&\\cdots&a_{mn}\\end{bmatrix}",ins:"\\begin{bmatrix} a_{11} & \\cdots & a_{1n} \\\\ \\vdots & \\ddots & \\vdots \\\\ a_{m1} & \\cdots & a_{mn} \\end{bmatrix}"}]}
+  ];
+
+  function escHtml(str) { return String(str == null ? "" : str).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;"); }
+  function escRe(str) { return String(str).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"); }
+  function preprocessTeX(raw) {
+    let s = raw || "";
+    s = s.replace(/\\SI\{([^}]*)\}\{([^}]*)\}/g, (_, val, unit) => `\\mathrm{${val}\\,${unit}}`);
+    s = s.replace(/\\ce\{([^}]*)\}/g, (_, chem) => `\\mathrm{${chem.replace(/([A-Za-z\)\]])(\d+)/g, "$1_{$2}").replace(/->/g, "\\rightarrow ")}}`);
+    s = s.replace(/\$\d+/g, "\\square");
+    const opens = (s.match(/\{/g) || []).length, closes = (s.match(/\}/g) || []).length;
+    if (opens > closes) s += "}".repeat(opens - closes);
+    return s;
+  }
+  function renderMathML(el, tex, displayMode, placeholderText) {
+    const clean = preprocessTeX(tex);
+    if (!clean.trim()) { el.innerHTML = `<span style="opacity:0.46;font-size:12.5px;font-family:var(--sans);">${escHtml(placeholderText || "等待输入…")}</span>`; return; }
+    if (window.katex) {
+      try {
+        const str = katex.renderToString(clean, { displayMode: !!displayMode, output: "mathml", throwOnError: false, strict: false });
+        const m = str.match(/<math[\s\S]*<\/math>/);
+        el.innerHTML = m ? m[0] : str;
+        return;
+      } catch (e) {}
+    }
+    el.textContent = clean;
+  }
+  const DYN_MATRIX_META = {
+    "": ["matrix", "⋯", "无括号矩阵"],
+    "b": ["bmatrix", "[⋯]", "方括号矩阵"],
+    "p": ["pmatrix", "(⋯)", "圆括号矩阵"],
+    "v": ["vmatrix", "|⋯|", "行列式"],
+    "V": ["Vmatrix", "‖⋯‖", "范数矩阵"],
+    "B": ["Bmatrix", "{⋯}", "花括号矩阵"]
+  };
+  function buildDynamicItem(token) {
+    let m = token.match(/^\\(b|p|v|V|B)?mat(?:rix)?([1-8])(?:[xX*])?([1-8])$/);
+    if (m) {
+      const [env, sym, label] = DYN_MATRIX_META[m[1] || ""];
+      const r = parseInt(m[2], 10), c = parseInt(m[3], 10);
+      let idx = 1; const rows = [];
+      for (let i = 0; i < r; i++) { const cols = []; for (let j = 0; j < c; j++) cols.push("$" + idx++); rows.push(cols.join(" & ")); }
+      return { t: token, s: `\\begin{${env}} ${rows.join(" \\\\ ")} \\end{${env}}$0`, g: sym, d: `${r}×${c} ${label}（${env} 快捷生成）`, p: 108 };
+    }
+    m = token.match(/^\\cases([2-8])$/);
+    if (m) {
+      const rows = parseInt(m[1], 10); let idx = 1; const branches = [];
+      for (let i = 0; i < rows; i++) { branches.push(`$${idx}, & $${idx + 1}`); idx += 2; }
+      return { t: token, s: `\\begin{cases} ${branches.join(" \\\\ ")} \\end{cases}$0`, g: "{=", d: `${rows} 分支分段函数（cases 快捷生成）`, p: 106 };
+    }
+    m = token.match(/^\\align(?:ed)?([2-8])$/);
+    if (m) {
+      const rows = parseInt(m[1], 10); let idx = 1; const lines = [];
+      for (let i = 0; i < rows; i++) { lines.push(`$${idx} &= $${idx + 1}`); idx += 2; }
+      return { t: token, s: `\\begin{aligned} ${lines.join(" \\\\ ")} \\end{aligned}$0`, g: "≡", d: `${rows} 行等号对齐公式组（aligned 快捷生成）`, p: 106 };
+    }
+    m = token.match(/^\\iden([2-8])$/);
+    if (m) {
+      const n = parseInt(m[1], 10), rows = [];
+      for (let i = 0; i < n; i++) { const cols = []; for (let j = 0; j < n; j++) cols.push(i === j ? "1" : "0"); rows.push(cols.join(" & ")); }
+      return { t: token, s: `\\begin{pmatrix} ${rows.join(" \\\\ ")} \\end{pmatrix}$0`, g: `I${n}`, d: `${n}×${n} 单位矩阵（identity 快捷生成）`, p: 107 };
+    }
+    return null;
+  }
+  function currentToken(input) {
+    const pos = input.selectionStart || 0, before = input.value.slice(0, pos);
+    const mStar = before.match(/(\\(?:b|p|v|V|B)?mat(?:rix)?[1-8]\*[1-8])$/);
+    if (mStar) return { tok: mStar[1], start: pos - mStar[1].length, end: pos };
+    const m = before.match(/(\\[A-Za-z0-9_]*)$/);
+    return m ? { tok: m[1], start: pos - m[1].length, end: pos } : null;
+  }
+  function getCompletions(tok) {
+    if (!tok || tok === "\\") return ITEMS.slice(0, 6);
+    const low = tok.toLowerCase();
+    // Signature WordTeX feature: \fav lists saved favorite formulas!
+    if (low === "\\fav" || (low.length >= 2 && "\\fav".startsWith(low) && favFormulas.length)) {
+      const favs = favFormulas.map(tex => ({ t: "\\fav", s: tex, g: "★", d: "收藏公式（Tab 插入）", p: 200 }));
+      if (low === "\\fav") return favs.length ? favs : [{ t: "\\fav", s: "", g: "☆", d: "暂无收藏，按 Ctrl+D 添加", p: 200 }];
+    }
+    // Signature WordTeX feature: \ref lists numbered equations inserted in this document!
+    if (low === "\\ref") {
+      return numberedRefs.length
+        ? numberedRefs.map(r => ({ t: r.label, s: `式 ${r.label} `, g: "§", d: r.tex.slice(0, 22), p: 200 }))
+        : [{ t: "\\ref", s: "", g: "§", d: "暂无编号公式，按 Ctrl+Shift+Enter 插入", p: 200 }];
+    }
+    const out = [], dyn = buildDynamicItem(tok);
+    if (dyn) out.push(dyn);
+    for (const [k, v] of Object.entries(MACROS)) if (k.toLowerCase().startsWith(low)) out.push({ t:k, s:v, g:"宏", d:`速写 → ${v}`, p:k.toLowerCase()===low?110:95 });
+    for (const it of ITEMS) if (it.t.toLowerCase().startsWith(low)) out.push(it);
+    if (out.length < 4) {
+      const q = low.slice(1);
+      for (const it of ITEMS) if (!it.t.toLowerCase().startsWith(low) && it.t.toLowerCase().includes(q)) { out.push(it); if (out.length >= 8) break; }
+    }
+    out.sort((a,b) => (b.p||0)-(a.p||0) || a.t.length-b.t.length);
+    const seen = new Set();
+    return out.filter(x => { if (seen.has(x.t)) return false; seen.add(x.t); return true; }).slice(0, 6);
+  }
+
+  // DOM Refs
+  const elDocRows = document.getElementById("docRows");
+  const elGutterProgress = document.getElementById("gutterProgress");
+  const elSkinBtn = document.getElementById("skinPillBtn");
+  const elSkinDot = document.getElementById("skinActiveDot");
+  const elSkinName = document.getElementById("skinActiveName");
+  const elSkinMenu = document.getElementById("skinMenu");
+  const elStarBtn = document.getElementById("wtStarBtn");
+  const elWtFootLeft = document.getElementById("wtFootLeft");
+  const elFavCount = document.getElementById("favCountTxt");
+  const elHistCount = document.getElementById("histCountTxt");
+  let currentSkinId = "mono_light";
+  let favFormulas = [], formulaHistory = [], numberedRefs = [], histCursor = -1;
+  try {
+    const rf = localStorage.getItem("wtx_demo_favs"); if (rf) favFormulas = JSON.parse(rf);
+    const rh = localStorage.getItem("wtx_demo_hist"); if (rh) formulaHistory = JSON.parse(rh);
+  } catch (e) {}
+  function syncFavHistBadges() {
+    if (elFavCount) elFavCount.textContent = `(${favFormulas.length})`;
+    if (elHistCount) elHistCount.textContent = `(${formulaHistory.length})`;
+    const v = (elRightIn ? elRightIn.value : "").trim();
+    const isFav = !!v && favFormulas.includes(v);
+    if (elStarBtn) { elStarBtn.textContent = isFav ? "★" : "☆"; elStarBtn.classList.toggle("on", isFav); }
+  }
+  function showWtToast(msg) {
+    if (!elWtFootLeft) return;
+    elWtFootLeft.innerHTML = `<span class="wt-toast">${escHtml(msg)}</span>`;
+    clearTimeout(elWtFootLeft._t);
+    elWtFootLeft._t = setTimeout(() => { elWtFootLeft.textContent = "Enter 行内 · Ctrl+Enter 行间 · Ctrl+Shift+Enter 编号"; }, 2200);
+  }
+  function toggleFavoriteCurrent(forceAdd) {
+    const tex = elRightIn.value.trim();
+    if (!tex) { showWtToast("请先输入公式再收藏"); return; }
+    const idx = favFormulas.indexOf(tex);
+    if (idx >= 0 && !forceAdd) {
+      favFormulas.splice(idx, 1);
+      showWtToast("已取消收藏");
+    } else if (idx < 0) {
+      favFormulas.unshift(tex);
+      if (favFormulas.length > 20) favFormulas.pop();
+      showWtToast("★ 已收藏（输入 \\fav 随时复用）");
+    } else {
+      showWtToast("★ 已在收藏列表中");
+    }
+    try { localStorage.setItem("wtx_demo_favs", JSON.stringify(favFormulas)); } catch (e) {}
+    syncFavHistBadges();
+    advanceRightCoach(activeSecId, "fav");
+  }
+  function pushHistory(tex) {
+    const t = tex.trim(); if (!t) return;
+    formulaHistory = [t, ...formulaHistory.filter(x => x !== t)].slice(0, 20);
+    histCursor = -1;
+    try { localStorage.setItem("wtx_demo_hist", JSON.stringify(formulaHistory)); } catch (e) {}
+    syncFavHistBadges();
+  }
+  function recallHistory(dir) {
+    if (!formulaHistory.length) { showWtToast("暂无历史记录，先插入一条公式试试"); return; }
+    histCursor = dir > 0 ? Math.min(formulaHistory.length - 1, histCursor + 1) : Math.max(0, histCursor - 1);
+    elRightIn.value = formulaHistory[histCursor];
+    elRightIn.setSelectionRange(elRightIn.value.length, elRightIn.value.length);
+    updateRightPreview(); renderCompl(); syncFavHistBadges();
+    pushKey(dir > 0 ? "Alt+↑" : "Alt+↓", `历史 ${histCursor + 1}/${formulaHistory.length}`);
+    showWtToast(`已回溯历史 #${histCursor + 1}/${formulaHistory.length}`);
+  }
+  elStarBtn.addEventListener("click", () => toggleFavoriteCurrent(false));
+  document.getElementById("chipFavBtn").addEventListener("click", () => {
+    openRightPopup(activeSecId, "\\fav", null);
+    pushKey("\\fav", favFormulas.length ? `已列出 ${favFormulas.length} 条收藏` : "暂无收藏，按 Ctrl+D 添加");
+  });
+  document.getElementById("chipHistBtn").addEventListener("click", () => {
+    openRightPopup(activeSecId, "", null);
+    recallHistory(1);
+  });
+  const elLeftEqBox = document.getElementById("leftEqBox");
+  const elLeftIn = document.getElementById("leftInput");
+  const elLeftPrev = document.getElementById("leftPreview");
+  const elPopup = document.getElementById("wtPopup");
+  const elRightIn = document.getElementById("rightInput");
+  const elRightPrev = document.getElementById("rightPreview");
+  const elCompl = document.getElementById("complList");
+
+  // Per-section independent stats + keystroke log + auto-pause timers (pauses on close / tab blur / 5s idle)
+  const IDLE_PAUSE_MS = 5000;
+  const SEC = {};
+  function makeSecState() {
+    return {
+      lKeys:0, lClicks:0, lElapsed:0, lRunSince:null, lLastAct:0, lDone:false, lOpened:false, lStep:0, lLog:[], lLogOpen:false, lIsDemo:false,
+      rKeys:0, rElapsed:0, rRunSince:null, rLastAct:0, rDone:false, rExpands:0, rStep:0, rLog:[], rLastExp:"", rLogOpen:false, rIsDemo:false
+    };
+  }
+  LESSONS.forEach(l => { SEC[l.id] = makeSecState(); });
+  let activeSecId = "greek";
+  let complItems = [], complIdx = 0, recentKeys = [], eqCounter = 0;
+  let leftDemoTimers = [], rightDemoTimers = [];
+  let leftDemoRunningId = null, rightDemoRunningId = null;
+  let editingLeftChip = null, editingRightChip = null;
+  let mastered = new Set();
+  try { const raw = localStorage.getItem("wtx_demo_mastered"); if (raw) JSON.parse(raw).forEach(x => mastered.add(x)); } catch (e) {}
+
+  function touchTimer(id, side) {
+    const s = SEC[id], now = performance.now();
+    if (side === "left") { if (s.lDone) return; if (s.lRunSince == null) s.lRunSince = now; s.lLastAct = now; }
+    else { if (s.rDone) return; if (s.rRunSince == null) s.rRunSince = now; s.rLastAct = now; }
+  }
+  function pauseTimer(id, side) {
+    const s = SEC[id], now = performance.now();
+    if (side === "left") { if (s.lRunSince != null) { s.lElapsed += now - s.lRunSince; s.lRunSince = null; } }
+    else { if (s.rRunSince != null) { s.rElapsed += now - s.rRunSince; s.rRunSince = null; } }
+  }
+  function getElapsedSec(id, side) {
+    const s = SEC[id], now = performance.now();
+    const ms = side === "left"
+      ? s.lElapsed + (s.lRunSince != null ? now - s.lRunSince : 0)
+      : s.rElapsed + (s.rRunSince != null ? now - s.rRunSince : 0);
+    return (ms / 1000).toFixed(1);
+  }
+  function finishTimer(id, side) {
+    pauseTimer(id, side);
+    if (side === "left") SEC[id].lDone = true;
+    else SEC[id].rDone = true;
+  }
+
+  function saveMastered() { try { localStorage.setItem("wtx_demo_mastered", JSON.stringify([...mastered])); } catch (e) {} updateProgressUI(); }
+  function updateProgressUI() {
+    const cnt = PRACTICE_IDS.filter(id => mastered.has(id)).length;
+    if (elGutterProgress) elGutterProgress.textContent = `${cnt}/${PRACTICE_IDS.length}`;
+    LESSONS.forEach(l => {
+      const b = document.getElementById(`badge-r-${l.id}`);
+      const ji = document.getElementById(`jpidx-r-${l.id}`);
+      const ok = mastered.has(l.id);
+      if (b && PRACTICE_IDS.includes(l.id)) {
+        b.textContent = ok ? "已掌握 ✓" : l.num;
+        b.classList.toggle("done", ok);
+      }
+      if (ji && PRACTICE_IDS.includes(l.id)) {
+        ji.textContent = ok ? "✓" : `[${l.num.split("/")[0]}]`;
+        ji.classList.toggle("done", ok);
+      }
+    });
+  }
+
+  function setActiveSection(id, focusHighlight) {
+    activeSecId = id;
+    document.querySelectorAll(".paper-seg").forEach(p => p.classList.toggle("active-sec", p.dataset.sec === id));
+    renderSectionStats(id);
+    if (focusHighlight) {
+      const row = document.getElementById(`row-${id}`);
+      if (row) row.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+  }
+
+  function renderSectionStats(id) {
+    const s = SEC[id];
+    const lp = document.getElementById(`lstat-${id}`);
+    const rp = document.getElementById(`rstat-${id}`);
+    if (lp) {
+      const cls = s.lDone ? "done" : (s.lRunSince != null ? "running" : (s.lElapsed > 0 ? "paused" : ""));
+      const lTxt = s.lClicks > 0 ? `${s.lKeys}键+${s.lClicks}点` : `${s.lKeys} 键`;
+      const state = s.lDone ? "✓ 总用时" : (s.lRunSince != null ? "● 输入中" : (s.lElapsed > 0 ? "⏸ 已暂停" : "待开始"));
+      const timeHtml = s.lDone ? `<span class="ss-time">${getElapsedSec(id, "left")}s</span>` : "";
+      lp.className = `sec-side-stat ${cls}`;
+      lp.innerHTML = `<span class="ss-state">${state}</span>${timeHtml}<span class="ss-meta">${lTxt}<br>0 展开</span>`;
+    }
+    if (rp) {
+      const cls = s.rDone ? "done" : (s.rRunSince != null ? "running" : (s.rElapsed > 0 ? "paused" : ""));
+      const state = s.rDone ? "✓ 总用时" : (s.rRunSince != null ? "● 输入中" : (s.rElapsed > 0 ? "⏸ 已暂停" : "待开始"));
+      const timeHtml = s.rDone ? `<span class="ss-time">${getElapsedSec(id, "right")}s</span>` : "";
+      rp.className = `sec-side-stat wt ${cls}`;
+      rp.innerHTML = `<span class="ss-state">${state}</span>${timeHtml}<span class="ss-meta">${s.rKeys} 键<br>${s.rExpands} 展开</span>`;
+    }
+  }
+  function renderActiveStats() { renderSectionStats(activeSecId); }
+  function resetSingleSide(id, side) {
+    const l = LESSONS.find(x => x.id === id); if (!l) return;
+    const s = SEC[id];
+    if (side === "left") {
+      if (leftDemoRunningId === id) stopLeftDemo();
+      if (activeSecId === id) closeLeftEquation();
+      s.lKeys = 0; s.lClicks = 0; s.lElapsed = 0; s.lRunSince = null; s.lLastAct = 0; s.lDone = false; s.lOpened = false; s.lStep = 0; s.lLog = []; s.lLogOpen = false; s.lIsDemo = false;
+      document.getElementById(`ldoc-${id}`).innerHTML = `<p>${l.goalTex ? '设目标表达式为：' : '自由输入正文，或点右侧插入公式：'}</p>`;
+      const lw = document.getElementById(`lwarn-${id}`); if (lw) lw.textContent = "";
+    } else {
+      if (rightDemoRunningId === id) stopRightDemo();
+      if (activeSecId === id) closeRightPopup();
+      s.rKeys = 0; s.rElapsed = 0; s.rRunSince = null; s.rLastAct = 0; s.rDone = false; s.rExpands = 0; s.rStep = 0; s.rLog = []; s.rLastExp = ""; s.rLogOpen = false; s.rIsDemo = false;
+      document.getElementById(`rdoc-${id}`).innerHTML = `<p>${l.goalTex ? '设目标表达式为：' : '直接按 \\ 唤出浮窗，双击公式可无损再编辑：'}</p>`;
+    }
+    const sm = document.getElementById(`sum-${id}`); if (sm) sm.classList.remove("show");
+    renderGuidesFor(id); renderSectionStats(id); renderSectionKeylog(id, side);
+  }
+  setInterval(() => {
+    const now = performance.now();
+    LESSONS.forEach(l => {
+      const s = SEC[l.id]; let changed = false;
+      if (s.lRunSince != null) {
+        if (now - s.lLastAct > IDLE_PAUSE_MS && leftDemoRunningId !== l.id) { s.lElapsed += (s.lLastAct - s.lRunSince); s.lRunSince = null; changed = true; }
+      }
+      if (s.rRunSince != null) {
+        if (now - s.rLastAct > IDLE_PAUSE_MS && rightDemoRunningId !== l.id) { s.rElapsed += (s.rLastAct - s.rRunSince); s.rRunSince = null; changed = true; }
+      }
+      if (changed) renderSectionStats(l.id);
+    });
+  }, 200);
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) LESSONS.forEach(l => { pauseTimer(l.id, "left"); pauseTimer(l.id, "right"); renderSectionStats(l.id); });
+  });
+
+  // Build continuous 6-section scrollable Word document!
+  function buildDocument() {
+    elDocRows.innerHTML = "";
+    LESSONS.forEach((l, rowIdx) => {
+      const isFirst = rowIdx === 0, isLast = rowIdx === LESSONS.length - 1;
+      const row = document.createElement("div");
+      row.className = "lesson-row"; row.id = `row-${l.id}`;
+      const idxTxt = PRACTICE_IDS.includes(l.id) ? `[${l.num.split("/")[0]}]` : "[ ]";
+      row.innerHTML = `
+        <div class="jupyter-gutter left">
+          <span class="jp-idx" id="jpidx-l-${l.id}">${idxTxt}</span>
+          ${l.leftDemo ? `<button type="button" class="jp-btn play left" data-play-left="${l.id}" title="独立播放左侧 Word 原生输入演示（人类速度）">▶</button>` : ''}
+          <button type="button" class="jp-btn reset" data-reset-left="${l.id}" title="重置左侧本节">↺</button>
+        </div>
+        <div class="doc-desk-cell">
+          <div class="paper-seg left-seg" data-sec="${l.id}" id="lseg-${l.id}">
+            ${isFirst ? '<span class="crop tl"></span><span class="crop tr"></span>' : ''}
+            ${isLast ? '<span class="crop bl"></span><span class="crop br"></span>' : ''}
+            <div class="sec-head">
+              <h3 class="sec-title"><span class="sec-badge">${l.num}</span>${escHtml(l.label)}</h3>
+              <div class="sec-head-right">
+                <span class="sec-font-tag">Cambria Math</span>
+              </div>
+            </div>
+            ${l.goalTex ? `<div class="target-box"><div class="target-lbl"><strong>目标公式</strong>Word 默认字体</div><div class="target-math math-cambria" id="ltgt-${l.id}"></div></div>` : ''}
+            ${l.leftSteps.length ? `<div class="vim-guide" id="lguide-${l.id}"></div>` : ''}
+            <div class="sec-editor-row">
+              <div class="doc-editor" id="ldoc-${l.id}" contenteditable="true" spellcheck="false"><p>${l.goalTex ? '设目标表达式为：' : '自由输入正文，或点右侧插入公式：'}</p></div>
+              <button type="button" class="sec-action-btn" data-open-left="${l.id}">插入公式</button>
+            </div>
+            <div class="plain-warn" id="lwarn-${l.id}"></div>
+            <div id="lmount-${l.id}"></div>
+            <div class="sec-bottom-grid">
+              <div class="sec-bottom-main">
+                <div class="sec-keys-wrap" id="lkeys-${l.id}"></div>
+              </div>
+              <div class="sec-side-stat" id="lstat-${l.id}" title="静默计时（输入完成后显示总用时，无操作 5 秒或收起自动暂停）"></div>
+            </div>
+          </div>
+        </div>
+        <div class="jupyter-gutter right">
+          <span class="jp-idx" id="jpidx-r-${l.id}">${idxTxt}</span>
+          ${l.rightDemoSteps.length ? `<button type="button" class="jp-btn play right" data-play-right="${l.id}" title="独立播放右侧 WordTeX 输入演示（人类速度）">▶</button>` : ''}
+          <button type="button" class="jp-btn reset" data-reset-right="${l.id}" title="重置右侧本节">↺</button>
+        </div>
+        <div class="doc-desk-cell wt">
+          <div class="paper-seg right-seg" data-sec="${l.id}" id="rseg-${l.id}">
+            ${isFirst ? '<span class="crop tl"></span><span class="crop tr"></span>' : ''}
+            ${isLast ? '<span class="crop bl"></span><span class="crop br"></span>' : ''}
+            <div class="sec-head">
+              <h3 class="sec-title"><span class="sec-badge" id="badge-r-${l.id}">${l.num}</span>${escHtml(l.label)}</h3>
+              <div class="sec-head-right">
+                <span class="sec-font-tag lm">Latin Modern Math</span>
+              </div>
+            </div>
+            ${l.goalTex ? `<div class="target-box"><div class="target-lbl"><strong>目标公式</strong>真实 OTF 字体</div><div class="target-math math-lm" id="rtgt-${l.id}"></div></div>` : ''}
+            ${l.rightSteps.length ? `<div class="vim-guide" id="rguide-${l.id}"></div>` : ''}
+            <div class="sec-editor-row">
+              <div class="doc-editor" id="rdoc-${l.id}" contenteditable="true" spellcheck="false"><p>${l.goalTex ? '设目标表达式为：' : '直接按 \\ 唤出浮窗，双击公式可无损再编辑：'}</p></div>
+              <button type="button" class="sec-action-btn wt" data-open-right="${l.id}">按 \\ 唤出</button>
+            </div>
+            <div id="rmount-${l.id}"></div>
+            <div class="sec-bottom-grid">
+              <div class="sec-bottom-main">
+                <div class="sec-summary" id="sum-${l.id}"></div>
+                <div class="sec-keys-wrap" id="rkeys-${l.id}"></div>
+              </div>
+              <div class="sec-side-stat wt" id="rstat-${l.id}" title="静默计时（输入完成后显示总用时，无操作 5 秒或收起自动暂停）"></div>
+            </div>
+          </div>
+        </div>
+      `;
+      elDocRows.appendChild(row);
+      if (l.goalTex) {
+        renderMathML(document.getElementById(`ltgt-${l.id}`), l.goalTex, true);
+        renderMathML(document.getElementById(`rtgt-${l.id}`), l.goalTex, true);
+      }
+
+      const lSeg = document.getElementById(`lseg-${l.id}`);
+      const rSeg = document.getElementById(`rseg-${l.id}`);
+      lSeg.addEventListener("mousedown", () => { if (activeSecId !== l.id) setActiveSection(l.id, false); });
+      rSeg.addEventListener("mousedown", () => { if (activeSecId !== l.id) setActiveSection(l.id, false); });
+
+      const lDoc = document.getElementById(`ldoc-${l.id}`);
+      const rDoc = document.getElementById(`rdoc-${l.id}`);
+      lDoc.addEventListener("keydown", e => {
+        if (e.isComposing) return;
+        if (e.altKey && e.key === "=") { e.preventDefault(); openLeftEquation(l.id, "", null); }
+      });
+      rDoc.addEventListener("keydown", e => {
+        if (e.isComposing) return;
+        if (e.key === "\\") {
+          e.preventDefault(); setActiveSection(l.id, false);
+          SEC[l.id].rKeys++; pushKey("\\"); renderActiveStats();
+          openRightPopup(l.id, "\\", null);
+        }
+      });
+      row.querySelector("[data-open-left]").addEventListener("click", () => {
+        SEC[l.id].lClicks++; openLeftEquation(l.id, "", null); renderActiveStats();
+      });
+      row.querySelector("[data-open-right]").addEventListener("click", () => {
+        setActiveSection(l.id, false);
+        SEC[l.id].rKeys++; pushKey("\\"); renderActiveStats();
+        openRightPopup(l.id, "\\", null);
+      });
+      const plBtn = row.querySelector("[data-play-left]");
+      if (plBtn) plBtn.addEventListener("click", e => { e.stopPropagation(); runLeftDemo(l.id, plBtn); });
+      const prBtn = row.querySelector("[data-play-right]");
+      if (prBtn) prBtn.addEventListener("click", e => { e.stopPropagation(); runRightDemo(l.id, prBtn); });
+      row.querySelector("[data-reset-left]").addEventListener("click", e => { e.stopPropagation(); resetSingleSide(l.id, "left"); });
+      row.querySelector("[data-reset-right]").addEventListener("click", e => { e.stopPropagation(); resetSingleSide(l.id, "right"); });
+      renderGuidesFor(l.id);
+      renderSectionStats(l.id);
+      renderSectionKeylog(l.id, "left");
+      renderSectionKeylog(l.id, "right");
+    });
+    updateProgressUI();
+    setActiveSection("greek", false);
+  }
+
+  function renderGuidesFor(id) {
+    const l = LESSONS.find(x => x.id === id); if (!l) return;
+    const s = SEC[id];
+    const lg = document.getElementById(`lguide-${id}`);
+    const rg = document.getElementById(`rguide-${id}`);
+    if (lg) {
+      lg.innerHTML = l.leftSteps.map((st, i) => {
+        const cls = i < s.lStep ? "done" : (i === s.lStep ? "active" : "");
+        const mk = i < s.lStep ? "✓" : (i === s.lStep ? ">" : String(i + 1));
+        return `<div class="vim-step ${cls}"><span class="vim-step-text"><span class="vim-marker">${mk}</span><span class="vim-step-body">第 ${i+1} 步：${st.tip}</span></span></div>`;
+      }).join("") + (s.lStep >= l.leftSteps.length ? `<div class="vim-done-row">✓ 已完成（点击公式可再编辑）</div>` : "");
+    }
+    if (rg) {
+      rg.innerHTML = l.rightSteps.map((st, i) => {
+        const cls = i < s.rStep ? "done" : (i === s.rStep ? "active" : "");
+        const mk = i < s.rStep ? "✓" : (i === s.rStep ? ">" : String(i + 1));
+        const fill = (i === s.rStep && st.demo) ? `<button type="button" class="vim-fill-btn" data-demo="${escHtml(st.demo)}">填入本步</button>` : "";
+        return `<div class="vim-step ${cls}"><span class="vim-step-text"><span class="vim-marker">${mk}</span><span class="vim-step-body">第 ${i+1} 步：${st.tip}</span></span>${fill}</div>`;
+      }).join("") + (s.rStep >= l.rightSteps.length ? `<div class="vim-done-row">✓ 本节已掌握！（双击公式无损再编辑，继续下滑练下一节 ↓）</div>` : "");
+      const fb = rg.querySelector(".vim-fill-btn[data-demo]");
+      if (fb) fb.addEventListener("click", () => { openRightPopup(id, fb.dataset.demo, editingRightChip); advanceRightCoach(id, "demo"); });
+    }
+  }
+  function advanceLeftCoach(id, evType) {
+    const l = LESSONS.find(x => x.id === id); if (!l || !l.leftSteps.length) return;
+    const s = SEC[id]; let moved = false;
+    while (s.lStep < l.leftSteps.length && l.leftSteps[s.lStep].check(s, elLeftIn.value, evType)) { s.lStep++; moved = true; if (evType === "insert") break; }
+    if (moved) renderGuidesFor(id);
+  }
+  function advanceRightCoach(id, evType) {
+    const l = LESSONS.find(x => x.id === id); if (!l || !l.rightSteps.length) return;
+    const s = SEC[id]; let moved = false;
+    while (s.rStep < l.rightSteps.length && l.rightSteps[s.rStep].check(s, elRightIn.value, evType)) { s.rStep++; moved = true; if (evType === "insert") break; }
+    if (moved) {
+      if (s.rStep >= l.rightSteps.length && PRACTICE_IDS.includes(id)) { mastered.add(id); saveMastered(); }
+      renderGuidesFor(id);
+    }
+  }
+
+  // Mount & Open Left Word Equation Box inside target lesson
+  function openLeftEquation(secId, initialTex, existingChip) {
+    setActiveSection(secId, false);
+    const s = SEC[secId];
+    touchTimer(secId, "left");
+    s.lOpened = true;
+    editingLeftChip = existingChip || null;
+    document.getElementById(`lmount-${secId}`).appendChild(elLeftEqBox);
+    elLeftEqBox.classList.add("open");
+    elLeftIn.value = initialTex != null ? initialTex : "";
+    elLeftIn.focus(); elLeftIn.setSelectionRange(elLeftIn.value.length, elLeftIn.value.length);
+    updateLeftPreview(); renderSectionStats(secId); advanceLeftCoach(secId, "open");
+  }
+  function closeLeftEquation() {
+    if (!SEC[activeSecId].lDone) pauseTimer(activeSecId, "left");
+    elLeftEqBox.classList.remove("open"); editingLeftChip = null; closeWdPopover(); renderSectionStats(activeSecId);
+  }
+  document.getElementById("btnLeftCommit").addEventListener("click", commitLeftEquation);
+
+  // Mount & Open Right WordTeX Floating Popup inside target lesson
+  function openRightPopup(secId, initialTex, existingChip) {
+    setActiveSection(secId, false);
+    touchTimer(secId, "right");
+    editingRightChip = existingChip || null;
+    document.getElementById(`rmount-${secId}`).appendChild(elPopup);
+    elPopup.classList.add("open");
+    elRightIn.value = initialTex != null ? initialTex : "";
+    elRightIn.focus(); elRightIn.setSelectionRange(elRightIn.value.length, elRightIn.value.length);
+    updateRightPreview(); renderCompl(); renderSectionStats(secId); advanceRightCoach(secId, "open");
+  }
+  function closeRightPopup() {
+    if (!SEC[activeSecId].rDone) pauseTimer(activeSecId, "right");
+    elPopup.classList.remove("open"); editingRightChip = null; renderSectionStats(activeSecId);
+  }
+  document.getElementById("btnRightInvoke").addEventListener("click", () => {
+    SEC[activeSecId].rKeys++; pushKey("\\"); openRightPopup(activeSecId, "\\", null);
+  });
+  document.querySelectorAll(".wt-chip-mini[data-try]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      openRightPopup(activeSecId, btn.dataset.try, null);
+      pushKey("试打", `填入 ${btn.dataset.try}，按空格或 Tab 展开`);
+    });
+  });
+
+  // Insert / Re-edit formulas in the active lesson's real Word paragraph
+  function insertIntoDoc(secId, latex, mode, side, existingChip) {
+    if (!latex.trim()) return null;
+    const isLeft = side === "left", fontCls = isLeft ? "math-cambria" : "math-lm";
+    const docEl = document.getElementById(`${isLeft ? "l" : "r"}doc-${secId}`);
+    if (existingChip) {
+      existingChip.dataset.latex = latex;
+      renderMathML(existingChip.querySelector(".eq-center") || existingChip, latex, mode !== "inline");
+      return existingChip;
+    }
+    if (mode === "inline") {
+      const span = document.createElement("span");
+      span.className = `inline-eq-chip ${fontCls}`; span.contentEditable = "false";
+      span.dataset.latex = latex; span.dataset.mode = "inline";
+      span.title = isLeft ? "点击再次编辑" : "双击无损二次编辑";
+      renderMathML(span, latex, false);
+      span.addEventListener(isLeft ? "click" : "dblclick", e => { e.stopPropagation(); if (isLeft) openLeftEquation(secId, span.dataset.latex, span); else openRightPopup(secId, span.dataset.latex, span); });
+      (docEl.querySelector("p:last-of-type") || docEl).appendChild(span);
+      return span;
+    }
+    const box = document.createElement("div");
+    box.className = "inserted-eq"; box.contentEditable = "false";
+    box.dataset.latex = latex; box.dataset.mode = mode;
+    box.title = isLeft ? "点击再次编辑" : "双击无损二次编辑";
+    const mid = document.createElement("div"); mid.className = `eq-center ${fontCls}`;
+    renderMathML(mid, latex, true); box.appendChild(mid);
+    if (mode === "numbered") { eqCounter++; const num = document.createElement("div"); num.className = "eq-num"; num.textContent = `(1-${eqCounter})`; box.appendChild(num); }
+    box.addEventListener(isLeft ? "click" : "dblclick", e => { e.stopPropagation(); if (isLeft) openLeftEquation(secId, box.dataset.latex, box); else openRightPopup(secId, box.dataset.latex, box); });
+    if (mode === "numbered" && !isLeft) {
+      numberedRefs.push({ label: `(1-${eqCounter})`, tex: latex });
+    }
+    docEl.appendChild(box);
+    return box;
+  }
+  function commitLeftEquation() {
+    const id = activeSecId;
+    if (elLeftIn.value.trim()) {
+      SEC[id].lLog.push({ k: "Enter", kind: "key" });
+      SEC[id].lLogOpen = true;
+      finishTimer(id, "left");
+      insertIntoDoc(id, elLeftIn.value, "inline", "left", editingLeftChip);
+      checkShowSummary(id); advanceLeftCoach(id, "insert"); renderSectionStats(id); renderSectionKeylog(id, "left");
+    }
+    closeLeftEquation();
+  }
+  function commitRightEquation(mode) {
+    const id = activeSecId;
+    if (elRightIn.value.trim()) {
+      SEC[id].rLogOpen = true;
+      pushHistory(elRightIn.value);
+      finishTimer(id, "right");
+      insertIntoDoc(id, elRightIn.value, mode || "inline", "right", editingRightChip);
+      checkShowSummary(id); advanceRightCoach(id, "insert"); renderSectionStats(id); renderSectionKeylog(id, "right");
+    }
+    closeRightPopup();
+  }
+
+  const HUMAN_CHAR_MS = 190;   // brisk human touch-typing (~5.2 keys/sec)
+  const HUMAN_PAUSE_MS = 420;  // clear pause on Space / Tab / Enter / macro expansion
+  function checkShowSummary(id) {
+    const s = SEC[id], leftOps = s.lKeys + s.lClicks;
+    const el = document.getElementById(`sum-${id}`); if (!el) return;
+    if (s.lDone && s.rDone && leftOps > 0 && s.rKeys > 0) {
+      const lSec = getElapsedSec(id, "left");
+      const rSec = getElapsedSec(id, "right");
+      const prefix = (s.lIsDemo && s.rIsDemo) ? "同速拟人对比" : "本节实测对比";
+      const lTxt = s.lClicks > 0 ? `${s.lKeys} 键 + ${s.lClicks} 点 / ${lSec}s` : `${s.lKeys} 键 / ${lSec}s`;
+      let tail = "";
+      if (s.rKeys < leftOps) {
+        const pct = Math.round(((leftOps - s.rKeys) / leftOps) * 100);
+        tail = `少操作 <strong>${pct}%</strong>。`;
+      } else if (s.rKeys === leftOps) {
+        tail = `操作次数相同。`;
+      } else {
+        tail = `多操作 <strong>${s.rKeys - leftOps} 次</strong>（可能含修正按键或左侧使用了内置模板）。`;
+      }
+      el.innerHTML = `${prefix}：WordTeX <strong>${s.rKeys} 键 / ${rSec}s</strong>（${s.rExpands} 次展开），比原生 Word（${lTxt}）${tail}`;
+      el.classList.add("show");
+    }
+  }
+
+  // Left Ribbon (always visible, sticky, inserts straight into active lesson!)
+  function insertIntoLeftAtCursor(snippet) {
+    if (!snippet) { if (!elLeftEqBox.classList.contains("open")) openLeftEquation(activeSecId, "", null); else elLeftIn.focus(); return; }
+    if (!elLeftEqBox.classList.contains("open")) openLeftEquation(activeSecId, "", null);
+    const s = elLeftIn.selectionStart == null ? elLeftIn.value.length : elLeftIn.selectionStart;
+    const e = elLeftIn.selectionEnd == null ? elLeftIn.value.length : elLeftIn.selectionEnd;
+    elLeftIn.value = elLeftIn.value.slice(0, s) + snippet + elLeftIn.value.slice(e);
+    const bi = snippet.indexOf("{}"), pos = bi >= 0 ? s + bi + 1 : s + snippet.length;
+    elLeftIn.focus(); elLeftIn.setSelectionRange(pos, pos);
+    SEC[activeSecId].lClicks++; touchTimer(activeSecId, "left"); pushLeftKey(activeSecId, `点选 ${snippet.trim().slice(0,14)}`, true); renderSectionStats(activeSecId); updateLeftPreview(); advanceLeftCoach(activeSecId, "input");
+  }
+  const elWdPop = document.getElementById("wdPopover"), elSymMoreBtn = document.getElementById("ribSymMoreBtn"), elEqMenuBtn = document.getElementById("ribEqMenuBtn");
+  let activePopId = null, activeSymCat = "基础数学";
+  function closeWdPopover() { activePopId = null; elWdPop.classList.remove("open"); elWdPop.innerHTML = ""; document.querySelectorAll(".rib-big-btn.open, .rib-sym-more.open").forEach(x => x.classList.remove("open")); }
+  function renderSymbolPopover(cat) {
+    activeSymCat = cat || activeSymCat;
+    const cats = Object.keys(WORD_SYMBOL_CATS), syms = WORD_SYMBOL_CATS[activeSymCat] || [];
+    elWdPop.innerHTML = `<div class="wd-pop-hdr"><div class="wd-pop-cats"><span class="wd-pop-title" style="margin-right:4px;">符号：</span>${cats.map(c => `<button type="button" class="wd-cat-btn${c===activeSymCat?" active":""}" data-cat="${escHtml(c)}">${escHtml(c)} (${WORD_SYMBOL_CATS[c].length})</button>`).join("")}</div><button type="button" class="wd-pop-close">×</button></div><div class="wd-full-sym-grid">${syms.map(([g,ins]) => `<button type="button" class="wd-full-sym" data-ins="${escHtml(ins)}" title="${escHtml(ins.trim())}">${escHtml(g)}</button>`).join("")}</div>`;
+    elWdPop.querySelector(".wd-pop-close").addEventListener("click", closeWdPopover);
+    elWdPop.querySelectorAll(".wd-cat-btn").forEach(b => b.addEventListener("click", () => renderSymbolPopover(b.dataset.cat)));
+    elWdPop.querySelectorAll(".wd-full-sym").forEach(b => b.addEventListener("click", () => insertIntoLeftAtCursor(b.dataset.ins)));
+  }
+  function renderStructPopover(st) {
+    elWdPop.innerHTML = `<div class="wd-pop-hdr"><span class="wd-pop-title">${escHtml(st.title)}（点选插入当前节）</span><button type="button" class="wd-pop-close">×</button></div><div class="wd-struct-grid">${st.items.map((it,i) => `<button type="button" class="wd-struct-card" data-i="${i}"><div class="wd-struct-math" data-tex="${escHtml(it.p)}"></div><div class="wd-struct-name">${escHtml(it.n)}</div><div class="wd-struct-code">${escHtml(it.ins.trim().slice(0,24))}</div></button>`).join("")}</div>`;
+    elWdPop.querySelector(".wd-pop-close").addEventListener("click", closeWdPopover);
+    elWdPop.querySelectorAll(".wd-struct-math").forEach(n => renderMathML(n, n.dataset.tex, false));
+    elWdPop.querySelectorAll(".wd-struct-card").forEach(card => card.addEventListener("click", () => { const it = st.items[parseInt(card.dataset.i,10)]; if (it) insertIntoLeftAtCursor(it.ins); closeWdPopover(); }));
+  }
+  function renderEqMenuPopover() {
+    elWdPop.innerHTML = `<div class="wd-pop-hdr"><span class="wd-pop-title">内置常用公式（Word 原生列表）</span><button type="button" class="wd-pop-close">×</button></div><div class="wd-struct-grid" style="grid-template-columns:repeat(auto-fill,minmax(220px,1fr));">${WORD_BUILTIN_EQS.map((eq,i) => `<button type="button" class="wd-struct-card" data-i="${i}"><div class="wd-struct-math" data-tex="${escHtml(eq.t)}"></div><div class="wd-struct-name">${escHtml(eq.n)}</div></button>`).join("")}</div>`;
+    elWdPop.querySelector(".wd-pop-close").addEventListener("click", closeWdPopover);
+    elWdPop.querySelectorAll(".wd-struct-math").forEach(n => renderMathML(n, n.dataset.tex, false));
+    elWdPop.querySelectorAll(".wd-struct-card").forEach(card => card.addEventListener("click", () => { const eq = WORD_BUILTIN_EQS[parseInt(card.dataset.i,10)]; if (eq) insertIntoLeftAtCursor(eq.t); closeWdPopover(); }));
+  }
+  function toggleWdPopover(id, btnEl, fn) { if (activePopId === id) { closeWdPopover(); return; } closeWdPopover(); activePopId = id; btnEl.classList.add("open"); fn(); elWdPop.classList.add("open"); }
+  RIBBON_QUICK_SYMS.forEach(([sym, ins]) => {
+    const b = document.createElement("button"); b.type="button"; b.className="rib-sym"; b.textContent=sym; b.title=`插入 ${ins.trim()}`;
+    b.addEventListener("click", () => insertIntoLeftAtCursor(ins)); document.getElementById("ribSymGrid").appendChild(b);
+  });
+  elSymMoreBtn.addEventListener("click", e => { e.stopPropagation(); toggleWdPopover("syms", elSymMoreBtn, () => renderSymbolPopover(activeSymCat)); });
+  elEqMenuBtn.addEventListener("click", e => { e.stopPropagation(); toggleWdPopover("eqs", elEqMenuBtn, renderEqMenuPopover); });
+  RIBBON_STRUCTS.forEach(st => {
+    const b = document.createElement("button"); b.type="button"; b.className="rib-big-btn"; b.title=`${st.title}（点选展开）`;
+    b.innerHTML = `<span class="rib-glyph">${escHtml(st.g)}</span><span class="rib-lbl">${escHtml(st.l)}</span><span class="rib-arr">▾</span>`;
+    b.addEventListener("click", e => { e.stopPropagation(); toggleWdPopover("st_"+st.id, b, () => renderStructPopover(st)); });
+    document.getElementById("ribStructBar").appendChild(b);
+  });
+  document.querySelectorAll(".rib-big-btn[data-ins]").forEach(b => b.addEventListener("click", () => { closeWdPopover(); elLeftIn.focus(); }));
+  document.querySelectorAll(".rib-mode-btn").forEach(b => b.addEventListener("click", () => { document.querySelectorAll(".rib-mode-btn").forEach(x => x.classList.remove("on")); b.classList.add("on"); elLeftIn.focus(); }));
+  document.getElementById("ribConvertBtn").addEventListener("click", () => { updateLeftPreview(); elLeftIn.focus(); });
+  document.addEventListener("click", e => { if (activePopId && !elWdPop.contains(e.target) && !e.target.closest("#wordRibbon")) closeWdPopover(); });
+
+  // Input events
+  function updateLeftPreview() {
+    const val = elLeftIn.value;
+    renderMathML(elLeftPrev, val, true, "Cambria Math 实时预览（无补全 · 无宏展开）");
+    const warnEl = document.getElementById(`lwarn-${activeSecId}`); if (!warnEl) return;
+    const bad = Object.keys(MACROS).find(m => new RegExp(escRe(m) + "(?![A-Za-z])").test(val));
+    if (bad) warnEl.textContent = `原生 Word 无法识别速写宏 ${bad}，必须手敲完整命令（如 ${MACROS[bad]}）`;
+    else if (/\\(fr|bmat\d\d|iden\d|SI|ce)(?![A-Za-z])/.test(val)) warnEl.textContent = "原生 Word 不支持 \\fr / \\bmat / \\SI / \\ce 等快捷指令";
+    else warnEl.textContent = "";
+  }
+  function updateRightPreview() { renderMathML(elRightPrev, elRightIn.value, true, "Latin Modern Math 实时预览"); syncFavHistBadges(); }
+  elLeftIn.addEventListener("keydown", e => {
+    const s = SEC[activeSecId]; touchTimer(activeSecId, "left");
+    if (e.key === "Enter") { e.preventDefault(); if (elLeftIn.value.trim()) s.lKeys++; commitLeftEquation(); return; }
+    if ((!e.ctrlKey && !e.metaKey && !e.altKey && e.key.length === 1) || e.key === "Backspace") {
+      s.lKeys++;
+      pushLeftKey(activeSecId, e.key === " " ? "Space" : (e.key === "Backspace" ? "⌫" : e.key), false);
+      renderSectionStats(activeSecId);
+    }
+  });
+  elLeftIn.addEventListener("input", () => { updateLeftPreview(); advanceLeftCoach(activeSecId, "input"); });
+
+  function renderCompl() {
+    const tok = currentToken(elRightIn); complItems = tok ? getCompletions(tok.tok) : [];
+    if (complIdx >= complItems.length) complIdx = 0;
+    if (!complItems.length) { elCompl.innerHTML = ""; return; }
+    elCompl.innerHTML = complItems.map((it,i) => `<div class="wt-item${i===complIdx?" active":""}" data-i="${i}"><span class="wt-sym">${escHtml(it.g||"λ")}</span><span><span class="wt-trig">${escHtml(it.t)}</span><span class="wt-snip">${escHtml((it.s||"").replace(/\$\d+/g,"□").slice(0,26))}</span></span><span class="wt-det">${escHtml(it.d||"")}</span></div>`).join("");
+    elCompl.querySelectorAll(".wt-item").forEach(n => n.addEventListener("mousedown", e => { e.preventDefault(); acceptCompletion(parseInt(n.dataset.i,10)); }));
+  }
+  function insertSnippetAt(start, end, snippet, triggerName) {
+    const before = elRightIn.value.slice(0, start), after = elRightIn.value.slice(end);
+    let clean = snippet; const cr = clean.indexOf("$1"); clean = clean.replace(/\$\d+/g, "");
+    elRightIn.value = before + clean + after;
+    const np = cr >= 0 ? (before.length + cr) : (before.length + clean.length);
+    elRightIn.setSelectionRange(np, np);
+    SEC[activeSecId].rExpands++; renderActiveStats();
+    pushKey("Tab", `${triggerName} → ${clean.trim().slice(0,22)}`);
+    updateRightPreview(); renderCompl(); advanceRightCoach(activeSecId, "input");
+  }
+  function acceptCompletion(idx) { const tok = currentToken(elRightIn), it = complItems[idx]; if (!tok || !it) return false; insertSnippetAt(tok.start, tok.end, it.s, it.t); return true; }
+  function tryJumpNextSlot() {
+    const val = elRightIn.value, pos = elRightIn.selectionStart || 0, rest = val.slice(pos);
+    const mEmpty = rest.match(/\{\s*\}/), mAmp = rest.match(/&/), mEnd = rest.match(/\}/);
+    const target = mEmpty ? pos+mEmpty.index+1 : (mAmp ? pos+mAmp.index+2 : (mEnd ? pos+mEnd.index+1 : val.length));
+    if (target !== pos) { elRightIn.setSelectionRange(Math.min(target,val.length), Math.min(target,val.length)); pushKey("Tab", "Tab 跳入下一空位"); return true; }
+    return false;
+  }
+  function tryAutoExpandMacro(delim) {
+    const tok = currentToken(elRightIn); if (!tok) return false;
+    const exp = MACROS[tok.tok]; if (!exp) return false;
+    const before = elRightIn.value.slice(0, tok.start), after = elRightIn.value.slice(tok.end);
+    elRightIn.value = before + exp + after;
+    const np = before.length + exp.length; elRightIn.setSelectionRange(np, np);
+    SEC[activeSecId].rExpands++; renderActiveStats();
+    pushKey(delim === " " ? "Space" : delim, `${tok.tok} → ${exp}`); return true;
+  }
+  elRightIn.addEventListener("keydown", e => {
+    const s = SEC[activeSecId]; touchTimer(activeSecId, "right");
+    if (e.ctrlKey && (e.key === "d" || e.key === "D")) { e.preventDefault(); s.rKeys++; renderActiveStats(); toggleFavoriteCurrent(false); pushKey("Ctrl+D", "切换收藏"); return; }
+    if (e.altKey && e.key === "ArrowUp") { e.preventDefault(); s.rKeys++; renderActiveStats(); recallHistory(1); return; }
+    if (e.altKey && e.key === "ArrowDown") { e.preventDefault(); s.rKeys++; renderActiveStats(); recallHistory(-1); return; }
+    if (e.key === "ArrowDown" && complItems.length) { e.preventDefault(); complIdx = (complIdx+1)%complItems.length; renderCompl(); return; }
+    if (e.key === "ArrowUp" && complItems.length) { e.preventDefault(); complIdx = (complIdx-1+complItems.length)%complItems.length; renderCompl(); return; }
+    if (e.key === "Tab") {
+      e.preventDefault(); s.rKeys++; renderActiveStats();
+      const tok = currentToken(elRightIn);
+      if (tok && complItems.length && (tok.tok === "\\ref" || tok.tok === "\\fav" || tok.tok in MACROS || buildDynamicItem(tok.tok) || tok.tok.length >= 2)) {
+        const idx = complItems.findIndex(x => x.t === tok.tok || x.t.startsWith(tok.tok) || ((tok.tok === "\\ref" || tok.tok === "\\fav") && x.s));
+        if (idx >= 0 && !elRightIn.value.slice(tok.start, tok.end).includes("{")) { acceptCompletion(complIdx); return; }
+      }
+      tryJumpNextSlot(); updateRightPreview(); renderCompl(); return;
+    }
+    if (e.key === "Enter") {
+      e.preventDefault(); tryAutoExpandMacro("Enter");
+      if (elRightIn.value.trim()) s.rKeys++;
+      const mode = e.ctrlKey && e.shiftKey ? "numbered" : (e.ctrlKey ? "display" : "inline");
+      pushKey(e.ctrlKey && e.shiftKey ? "Ctrl+Shift+Enter" : (e.ctrlKey ? "Ctrl+Enter" : "Enter"));
+      commitRightEquation(mode); return;
+    }
+    const isPlainChar = !e.ctrlKey && !e.metaKey && !e.altKey && e.key.length === 1;
+    if (isPlainChar && [" ","+","-","=","^","_","(",")","\\","{","}",",","."].includes(e.key)) {
+      if (!tryAutoExpandMacro(e.key)) pushKey(e.key===" "?"Space":e.key);
+      s.rKeys++; renderActiveStats(); advanceRightCoach(activeSecId, "input"); return;
+    }
+    if (isPlainChar || e.key === "Backspace") { s.rKeys++; renderActiveStats(); pushKey(e.key==="Backspace"?"⌫":e.key); }
+  });
+  elRightIn.addEventListener("input", () => { updateRightPreview(); renderCompl(); advanceRightCoach(activeSecId, "input"); });
+
+  function renderSectionKeylog(id, side) {
+    const isLeft = side === "left";
+    const wrap = document.getElementById(`${isLeft ? "l" : "r"}keys-${id}`);
+    if (!wrap) return;
+    const s = SEC[id];
+    const log = isLeft ? s.lLog : s.rLog;
+    const open = isLeft ? s.lLogOpen : s.rLogOpen;
+    const done = isLeft ? s.lDone : s.rDone;
+    if (!log.length) {
+      wrap.innerHTML = `<div class="sec-keys-row"><span class="key-label">${isLeft ? "本节按键记录" : "本节实时按键"}：等待输入…</span></div>`;
+      return;
+    }
+    const tail = log.slice(-10);
+    const capsHtml = (items, markLatest) => items.map((it, i) => {
+      const cls = it.kind === "click" ? " click" : (it.kind === "exp" ? " exp" : (it.k === "Tab" ? " tab" : ""));
+      const latest = markLatest && i === items.length - 1 ? " latest" : "";
+      return `<span class="keycap${cls}${latest}">${escHtml(it.k)}</span>`;
+    }).join("");
+    const totalKeys = isLeft ? `${s.lKeys} 键${s.lClicks ? ` + ${s.lClicks} 点` : ""}` : `${s.rKeys} 键 · ${s.rExpands} 次展开`;
+    const tailHasLastExp = !isLeft && s.rLastExp && tail.some(it => it.kind === "exp" && it.k === s.rLastExp);
+    const expBadge = (!open && !isLeft && s.rLastExp && !tailHasLastExp) ? `<span class="expand-pill">${escHtml(s.rLastExp)}</span>` : "";
+    wrap.innerHTML = `
+      <div class="sec-keys-row">
+        <div class="keys-wrap">${open ? `<span class="key-label">${done ? "✓ 已完成" : "进行中"} · 全部 ${log.length} 项操作</span>` : `<span class="key-label">${done ? "末尾按键" : "实时按键"}</span>${capsHtml(tail, !done)}`}</div>
+        ${expBadge}
+        <button type="button" class="keys-toggle" data-toggle-log="${id}:${side}">${open ? "收起总览" : `键入总览 (${log.length})`}</button>
+      </div>
+      <div class="sec-keylog-full${open ? " open" : ""}">
+        <div class="sec-keylog-hdr"><span>本节完整键入总览（共 ${totalKeys}）</span><span>${done ? "✓ 已完成" : "进行中"}</span></div>
+        <div class="sec-keylog-caps">${capsHtml(log, false)}</div>
+      </div>
+    `;
+    const tb = wrap.querySelector("[data-toggle-log]");
+    if (tb) tb.addEventListener("click", e => {
+      e.stopPropagation();
+      if (isLeft) s.lLogOpen = !s.lLogOpen;
+      else s.rLogOpen = !s.rLogOpen;
+      renderSectionKeylog(id, side);
+    });
+  }
+  function pushLeftKey(id, label, isClick) {
+    const s = SEC[id]; if (!s) return;
+    s.lLog.push({ k: label, kind: isClick ? "click" : "key" });
+    renderSectionKeylog(id, "left");
+  }
+  function pushKey(label, expText, targetId) {
+    const id = targetId || activeSecId;
+    const s = SEC[id]; if (!s) return;
+    s.rLog.push({ k: label, kind: "key" });
+    if (expText) {
+      s.rLog.push({ k: expText, kind: "exp" });
+      s.rLastExp = expText;
+    }
+    renderSectionKeylog(id, "right");
+  }
+
+  // Global Escape
+  const elCheatModal = document.getElementById("cheatModal");
+  document.addEventListener("keydown", e => {
+    if (e.key === "Escape") {
+      if (elCheatModal.classList.contains("open")) elCheatModal.classList.remove("open");
+      else if (elSkinMenu.classList.contains("open")) { elSkinMenu.classList.remove("open"); elSkinBtn.classList.remove("open"); }
+      else if (activePopId) closeWdPopover();
+      else if (elPopup.classList.contains("open")) closeRightPopup();
+      else if (elLeftEqBox.classList.contains("open")) closeLeftEquation();
+    }
+  });
+
+  // Independent human-paced Jupyter Cell Demo Runners (Left and Right run completely separately!)
+  function stopLeftDemo() {
+    leftDemoTimers.forEach(t => clearTimeout(t));
+    leftDemoTimers = []; leftDemoRunningId = null;
+    document.querySelectorAll(".jp-btn.play.left").forEach(b => { b.classList.remove("running"); b.textContent = "▶"; });
+  }
+  function stopRightDemo() {
+    rightDemoTimers.forEach(t => clearTimeout(t));
+    rightDemoTimers = []; rightDemoRunningId = null;
+    document.querySelectorAll(".jp-btn.play.right").forEach(b => { b.classList.remove("running"); b.textContent = "▶"; });
+  }
+  function runLeftDemo(id, playBtn) {
+    if (leftDemoRunningId === id) { stopLeftDemo(); pauseTimer(id, "left"); renderSectionStats(id); return; }
+    stopLeftDemo();
+    const l = LESSONS.find(x => x.id === id);
+    if (!l || !l.leftDemo) return;
+    resetSingleSide(id, "left");
+    leftDemoRunningId = id;
+    if (playBtn) { playBtn.classList.add("running"); playBtn.textContent = "■"; }
+    const s = SEC[id]; s.lOpened = true; s.lIsDemo = true;
+    openLeftEquation(id, "", null);
+    touchTimer(id, "left");
+    let elapsed = 320;
+    for (let i = 0; i < l.leftDemo.length; i++) {
+      const ch = l.leftDemo[i];
+      leftDemoTimers.push(setTimeout(() => {
+        elLeftIn.value = l.leftDemo.slice(0, i + 1);
+        s.lKeys = i + 1; touchTimer(id, "left");
+        pushLeftKey(id, ch === " " ? "Space" : ch, false);
+        renderSectionStats(id); updateLeftPreview();
+        if (i === l.leftDemo.length - 1) {
+          s.lKeys++;
+          s.lLog.push({ k: "Enter", kind: "key" });
+          s.lLogOpen = true;
+          finishTimer(id, "left");
+          insertIntoDoc(id, elLeftIn.value, "inline", "left", null);
+          closeLeftEquation(); s.lStep = l.leftSteps.length; renderGuidesFor(id); checkShowSummary(id); renderSectionStats(id); renderSectionKeylog(id, "left");
+          stopLeftDemo();
+        }
+      }, elapsed));
+      const jitter = ((i * 37) % 55) - 20;
+      elapsed += (ch === " " || ch === "\\" ? HUMAN_PAUSE_MS - 60 : HUMAN_CHAR_MS) + jitter;
+    }
+  }
+  function runRightDemo(id, playBtn) {
+    if (rightDemoRunningId === id) { stopRightDemo(); pauseTimer(id, "right"); renderSectionStats(id); return; }
+    stopRightDemo();
+    const l = LESSONS.find(x => x.id === id);
+    if (!l || !l.rightDemoSteps.length) return;
+    resetSingleSide(id, "right");
+    rightDemoRunningId = id;
+    if (playBtn) { playBtn.classList.add("running"); playBtn.textContent = "■"; }
+    const s = SEC[id]; s.rIsDemo = true;
+    setActiveSection(id, false);
+    document.getElementById(`rmount-${id}`).appendChild(elPopup);
+    elPopup.classList.add("open");
+    touchTimer(id, "right");
+    let elapsed = 260;
+    l.rightDemoSteps.forEach((st, idx) => {
+      const kCount = (st.k.length === 1 || st.k === "Space" || st.k === "Tab" || st.k.includes("Enter") || st.k.includes("Ctrl+") || st.k.includes("Alt+")) ? 1 : st.k.length;
+      rightDemoTimers.push(setTimeout(() => {
+        elRightIn.value = st.v; s.rKeys += kCount;
+        if (st.exp) s.rExpands++;
+        if (st.star) toggleFavoriteCurrent(true);
+        touchTimer(id, "right"); renderSectionStats(id); pushKey(st.k, st.exp, id); updateRightPreview(); renderCompl();
+        if (st.done) {
+          s.rLogOpen = true;
+          pushHistory(elRightIn.value);
+          finishTimer(id, "right");
+          insertIntoDoc(id, elRightIn.value, st.mode || "inline", "right", null);
+          closeRightPopup(); s.rStep = l.rightSteps.length;
+          if (PRACTICE_IDS.includes(id)) { mastered.add(id); saveMastered(); }
+          renderGuidesFor(id); checkShowSummary(id); renderSectionStats(id); renderSectionKeylog(id, "right");
+          stopRightDemo();
+        }
+      }, elapsed));
+      const isSpecial = st.k === "Space" || st.k === "Tab" || st.k.includes("Enter") || !!st.exp;
+      const jitter = ((idx * 41) % 55) - 20;
+      elapsed += (isSpecial ? HUMAN_PAUSE_MS : kCount * HUMAN_CHAR_MS) + jitter;
+    });
+  }
+
+  // Cheat sheet modal
+  const elCheatCats = document.getElementById("cheatCats"), elCheatSearch = document.getElementById("cheatSearch"), elCheatGrid = document.getElementById("cheatGrid");
+  let activeCheatCat = "推荐必背";
+  const CHEAT_CURATED = [
+    {c:"推荐必背",k:"\\aa",v:"\\alpha",d:"希腊字母 α（空格展开）",tryVal:"\\aa"},
+    {c:"推荐必背",k:"\\bb",v:"\\beta",d:"希腊字母 β",tryVal:"\\bb"},
+    {c:"推荐必背",k:"\\gm",v:"\\gamma",d:"希腊字母 γ（非 \\gg）",tryVal:"\\gm"},
+    {c:"推荐必背",k:"\\sr",v:"^{2}",d:"平方上标",tryVal:"x\\sr"},
+    {c:"推荐必背",k:"\\cb",v:"^{3}",d:"立方上标",tryVal:"x\\cb"},
+    {c:"推荐必背",k:"\\ooo",v:"\\infty",d:"无穷大符号 ∞",tryVal:"\\ooo"},
+    {c:"推荐必背",k:"\\dd",v:"\\mathrm{d}",d:"正体微分算子 d",tryVal:"\\dd"},
+    {c:"推荐必背",k:"\\ee",v:"\\mathrm{e}",d:"正体自然常数 e",tryVal:"\\ee"},
+    {c:"推荐必背",k:"\\fr",v:"\\frac{\\square}{\\square}",d:"Tab 跳格分式",tryVal:"\\fr"},
+    {c:"推荐必背",k:"\\bmat22 / \\bmatMN",v:"\\begin{bmatrix}\\square&\\square\\\\\\square&\\square\\end{bmatrix}",d:"动态矩阵 1–8 行 × 1–8 列（支持 \\mat/\\bmat/\\pmat/\\vmat/\\Vmat/\\Bmat 及 x/* 分隔）",tryVal:"\\bmat22"},
+    {c:"推荐必背",k:"\\iden2–\\iden8",v:"\\begin{pmatrix}1&0&0\\\\0&1&0\\\\0&0&1\\end{pmatrix}",d:"动态 2–8 阶单位阵（如 \\iden2、\\iden3、\\iden4，输出 pmatrix）",tryVal:"\\iden4"},
+    {c:"推荐必背",k:"\\cases2–\\cases8",v:"\\begin{cases}\\square,&\\square\\\\\\square,&\\square\\end{cases}",d:"动态 2–8 分支分段函数（如 \\cases3）",tryVal:"\\cases3"},
+    {c:"推荐必背",k:"\\aligned2–\\aligned8",v:"\\begin{aligned}\\square&=\\square\\\\\\square&=\\square\\end{aligned}",d:"动态 2–8 行等号对齐公式组（也可用 \\align3）",tryVal:"\\aligned3"},
+    {c:"推荐必背",k:"\\SI{9.8}{m/s^2}",v:"\\mathrm{9.8\\,m/s^2}",d:"物理单位直立排版",tryVal:"\\SI{9.8}{m/s^2}"},
+    {c:"推荐必背",k:"\\ce{H2O}",v:"\\mathrm{H_2O}",d:"化学式自动下标",tryVal:"\\ce{H2O}"}
+  ];
+  function classifyMacro(k, v) {
+    if (/\\(alpha|beta|gamma|delta|epsilon|varepsilon|zeta|eta|theta|vartheta|iota|kappa|lambda|mu|nu|xi|pi|rho|sigma|tau|upsilon|phi|varphi|chi|psi|omega|Gamma|Delta|Theta|Lambda|Xi|Pi|Sigma|Phi|Psi|Omega)/.test(v)) return "希腊字母";
+    if (/\\(int|iint|sum|prod|lim|frac|partial|nabla|mathrm\{d\})/.test(v)) return "微积分";
+    if (/\^|_/.test(v)) return "上下标";
+    return "常用符号";
+  }
+  const ALL_CHEAT = [...CHEAT_CURATED, ...Object.entries(MACROS).map(([k,v]) => ({ c:classifyMacro(k,v), k, v, d:"内置速写宏（空格展开）", tryVal:k }))];
+  const CHEAT_CATS = ["推荐必背","希腊字母","微积分","上下标","常用符号","全部"];
+  function renderCheatModal() {
+    elCheatCats.innerHTML = CHEAT_CATS.map(c => `<button type="button" class="wd-cat-btn${c===activeCheatCat?" active":""}" data-cat="${escHtml(c)}">${escHtml(c)}</button>`).join("");
+    elCheatCats.querySelectorAll(".wd-cat-btn").forEach(b => b.addEventListener("click", () => { activeCheatCat=b.dataset.cat; renderCheatModal(); }));
+    const q = (elCheatSearch.value||"").trim().toLowerCase(), seen = new Set();
+    const list = ALL_CHEAT.filter(it => {
+      if (!q && activeCheatCat!=="全部" && it.c!==activeCheatCat) return false;
+      if (q && !(it.k.toLowerCase().includes(q)||it.v.toLowerCase().includes(q)||it.d.toLowerCase().includes(q))) return false;
+      if (seen.has(it.k)) return false; seen.add(it.k); return true;
+    }).slice(0, 80);
+    elCheatGrid.innerHTML = list.map(it => `<div class="cheat-row"><div class="cheat-math math-lm" data-tex="${escHtml(it.v)}"></div><div class="cheat-info" style="flex:1;"><span class="cheat-key">${escHtml(it.k)}</span><span class="cheat-exp">${escHtml(it.v)}</span><span class="cheat-desc">${escHtml(it.d)}</span></div><button class="cheat-try" type="button" data-try="${escHtml(it.tryVal)}">去试打</button></div>`).join("") || '<div style="color:var(--ink-3);font-size:13px;">没有匹配的指令。</div>';
+    elCheatGrid.querySelectorAll(".cheat-math").forEach(n => renderMathML(n, n.dataset.tex, false));
+    elCheatGrid.querySelectorAll(".cheat-try").forEach(b => b.addEventListener("click", () => { elCheatModal.classList.remove("open"); openRightPopup(activeSecId, b.dataset.try, null); pushKey("试打", `填入 ${b.dataset.try}，按空格或 Tab 展开`); }));
+  }
+  document.getElementById("btnCheatSheet").addEventListener("click", () => { renderCheatModal(); elCheatModal.classList.add("open"); elCheatSearch.focus(); });
+  document.getElementById("btnCloseCheat").addEventListener("click", () => elCheatModal.classList.remove("open"));
+  elCheatModal.addEventListener("click", e => { if (e.target === elCheatModal) elCheatModal.classList.remove("open"); });
+  elCheatSearch.addEventListener("input", renderCheatModal);
+
+  // Harmonious custom pill skin picker (replaces jarring native <select>)
+  function renderSkinMenu() {
+    elSkinMenu.innerHTML = SKINS.map(s => `
+      <button type="button" class="skin-opt${s.id === currentSkinId ? " active" : ""}" data-skin="${escHtml(s.id)}">
+        <span class="skin-opt-left">
+          <span class="skin-dot" style="background:linear-gradient(135deg, ${escHtml(s.bgCard)} 55%, ${escHtml(s.accent)} 55%);"></span>
+          <span>${escHtml(s.name)}</span>
+        </span>
+        <span class="skin-check">✓</span>
+      </button>
+    `).join("");
+    elSkinMenu.querySelectorAll(".skin-opt").forEach(btn => {
+      btn.addEventListener("click", () => {
+        applySkin(btn.dataset.skin);
+        elSkinMenu.classList.remove("open");
+        elSkinBtn.classList.remove("open");
+      });
+    });
+  }
+  function applySkin(id) {
+    const s = SKINS.find(x => x.id === id) || SKINS[0]; if (!s) return;
+    currentSkinId = s.id;
+    elPopup.style.setProperty("--wt-bg", s.bgCard); elPopup.style.setProperty("--wt-input", s.bgInput);
+    elPopup.style.setProperty("--wt-hover", s.bgHover); elPopup.style.setProperty("--wt-border", s.border);
+    elPopup.style.setProperty("--wt-text", s.text); elPopup.style.setProperty("--wt-muted", s.muted);
+    elPopup.style.setProperty("--wt-accent", s.accent); elPopup.style.setProperty("--wt-accent-fg", s.accentFg);
+    elSkinDot.style.background = `linear-gradient(135deg, ${s.bgCard} 55%, ${s.accent} 55%)`;
+    elSkinName.textContent = s.name.split(" · ")[0];
+    renderSkinMenu();
+  }
+  elSkinBtn.addEventListener("click", e => {
+    e.stopPropagation();
+    const open = elSkinMenu.classList.toggle("open");
+    elSkinBtn.classList.toggle("open", open);
+  });
+  document.addEventListener("click", e => {
+    if (!e.target.closest("#skinPicker")) { elSkinMenu.classList.remove("open"); elSkinBtn.classList.remove("open"); }
+  });
+  const elThemeBtn = document.getElementById("btnThemeToggle");
+  function isDarkSkinId(id) {
+    const s = SKINS.find(x => x.id === id); if (!s || !s.bgCard) return false;
+    const h = s.bgCard.replace("#", ""); if (h.length !== 6) return false;
+    return (0.299*parseInt(h.slice(0,2),16)+0.587*parseInt(h.slice(2,4),16)+0.114*parseInt(h.slice(4,6),16)) < 120;
+  }
+  function applyPageTheme(theme, syncSkin) {
+    const isDark = theme === "dark";
+    document.documentElement.setAttribute("data-theme", isDark ? "dark" : "light");
+    elThemeBtn.textContent = isDark ? "☀ 浅色" : "☾ 深色";
+    try { localStorage.setItem("wtx_demo_theme", isDark ? "dark" : "light"); } catch (e) {}
+    if (syncSkin && SKINS.length) {
+      const target = isDark ? (SKINS.find(x => x.id === "obsidian_dark") || SKINS.find(x => isDarkSkinId(x.id))) : (SKINS.find(x => x.id === "mono_light") || SKINS.find(x => !isDarkSkinId(x.id)));
+      if (target) applySkin(target.id);
+    }
+  }
+  elThemeBtn.addEventListener("click", () => { const cur = document.documentElement.getAttribute("data-theme") || "light"; applyPageTheme(cur==="dark"?"light":"dark", true); });
+  let initTheme = "light";
+  try { const saved = localStorage.getItem("wtx_demo_theme"); if (saved==="dark"||saved==="light") initTheme = saved; } catch (e) {}
+  applyPageTheme(initTheme, true);
+
+  window.addEventListener("load", () => { buildDocument(); syncFavHistBadges(); });
+})();
+</script>
+</body>
+</html>
