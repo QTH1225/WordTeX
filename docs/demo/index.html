@@ -1005,32 +1005,40 @@
       ]
     },
     {
-      id: "gauss", num: "3/6", label: "高斯积分",
-      goalTex: "\\int_0^\\infty \\mathrm{e}^{-x^{2}}\\,\\mathrm{d}x = \\frac{\\sqrt{\\pi}}{2}",
-      leftDemo: "\\int_0^\\infty \\mathrm{e}^{-x^{2}}\\,\\mathrm{d}x = \\frac{\\sqrt{\\pi}}{2}",
+      id: "cases", num: "3/6", label: "动态分段函数",
+      goalTex: "f(x)=\\begin{cases}x^{2},&x>0\\\\0,&x=0\\\\-x,&x<0\\end{cases}",
+      leftDemo: "f(x)=\\begin{cases}x^{2},&x>0\\\\0,&x=0\\\\-x,&x<0\\end{cases}",
       leftSteps: [
-        { tip: "点本节「插入公式」（或按 <code>Alt+=</code>）", check: s => s.lOpened },
-        { tip: "手敲完整高斯积分 LaTeX（含 <code>\\mathrm{e}</code>、<code>\\mathrm{d}</code>）", check: (s, v) => v.includes("\\int") && v.includes("\\sqrt") },
+        { tip: "点顶部「括号 ▾」选分段函数（或点本节「插入公式」）", check: s => s.lOpened },
+        { tip: "手动补齐 3 个分支与 <code>&amp;</code>、<code>\\\\</code> 分隔符", check: (s, v) => v.includes("\\begin{cases}") && v.includes("-x") },
         { tip: "按 <code>Enter</code> 写入正文", check: (s, v, ev) => ev === "insert" }
       ],
       rightSteps: [
-        { tip: "按 <code>\\</code> 输 <code>\\int_0^\\ooo</code> + <code>空格</code>", demo: "\\int_0^\\infty ", check: (s, v) => v.includes("\\int") && v.includes("\\infty") },
-        { tip: "输 <code>\\ee</code> 按 <code>^</code>，填 <code>{-x\\sr}</code>", demo: "\\int_0^\\infty \\mathrm{e}^{-x^{2}}", check: (s, v) => v.includes("\\mathrm{e}") && v.includes("^{2}") },
-        { tip: "输 <code>\\,\\dd x = \\fr</code> + <code>Tab</code> 补完 <code>\\sqrt{\\pi}/2</code>", demo: "\\int_0^\\infty \\mathrm{e}^{-x^{2}}\\,\\mathrm{d}x = \\frac{\\sqrt{\\pi}}{2}", check: (s, v) => v.includes("\\sqrt") && v.includes("\\pi") },
+        { tip: "按 <code>\\</code> 输 <code>f(x)=\\cases3</code> + <code>Tab</code> 生成 3 分支框架", demo: "f(x)=\\begin{cases} , &  \\\\ , &  \\\\ , &  \\end{cases}", check: (s, v) => v.includes("\\begin{cases}") },
+        { tip: "分支内输 <code>x\\sr</code> + <code>空格</code> 展开 <code>x^{2}</code>，<code>Tab</code> 跳条件位填 <code>x&gt;0</code>", demo: "f(x)=\\begin{cases} x^{2}, & x>0 \\\\ , &  \\\\ , &  \\end{cases}", check: (s, v) => v.includes("^{2}") && v.includes("x>0") },
+        { tip: "连按 <code>Tab</code> 填完后两行（<code>0, x=0</code> 与 <code>-x, x&lt;0</code>）", demo: "f(x)=\\begin{cases} x^{2}, & x>0 \\\\ 0, & x=0 \\\\ -x, & x<0 \\end{cases}", check: (s, v) => v.includes("x=0") && v.includes("-x") },
         { tip: "按 <code>Ctrl+Enter</code> 居中插入正文", demo: null, check: (s, v, ev) => ev === "insert" }
       ],
       rightDemoSteps: [
-        { k: "\\int_0^\\ooo", v: "\\int_0^\\ooo" }, { k: "Space", v: "\\int_0^\\infty ", exp: "\\ooo → \\infty" },
-        { k: "\\ee", v: "\\int_0^\\infty \\ee" }, { k: "^", v: "\\int_0^\\infty \\mathrm{e}^", exp: "\\ee → \\mathrm{e}" },
-        { k: "{-x\\sr", v: "\\int_0^\\infty \\mathrm{e}^{-x\\sr}" }, { k: "}", v: "\\int_0^\\infty \\mathrm{e}^{-x^{2}}", exp: "\\sr → ^{2}" },
-        { k: "\\,\\dd", v: "\\int_0^\\infty \\mathrm{e}^{-x^{2}}\\,\\dd" },
-        { k: "Space", v: "\\int_0^\\infty \\mathrm{e}^{-x^{2}}\\,\\mathrm{d} ", exp: "\\dd → \\mathrm{d}" },
-        { k: "x = \\fr", v: "\\int_0^\\infty \\mathrm{e}^{-x^{2}}\\,\\mathrm{d}x = \\fr" },
-        { k: "Tab", v: "\\int_0^\\infty \\mathrm{e}^{-x^{2}}\\,\\mathrm{d}x = \\frac{}{}", exp: "\\fr + Tab → \\frac{}{}" },
-        { k: "\\sqrt{\\pi}", v: "\\int_0^\\infty \\mathrm{e}^{-x^{2}}\\,\\mathrm{d}x = \\frac{\\sqrt{\\pi}}{}" },
-        { k: "Tab", v: "\\int_0^\\infty \\mathrm{e}^{-x^{2}}\\,\\mathrm{d}x = \\frac{\\sqrt{\\pi}}{}", exp: "Tab 跳入分母 {}" },
-        { k: "2", v: "\\int_0^\\infty \\mathrm{e}^{-x^{2}}\\,\\mathrm{d}x = \\frac{\\sqrt{\\pi}}{2}" },
-        { k: "Ctrl+Enter", v: "\\int_0^\\infty \\mathrm{e}^{-x^{2}}\\,\\mathrm{d}x = \\frac{\\sqrt{\\pi}}{2}", done: true, mode: "display" }
+        { k: "f", v: "f" }, { k: "(", v: "f(" }, { k: "x", v: "f(x" }, { k: ")", v: "f(x)" }, { k: "=", v: "f(x)=" },
+        { k: "\\", v: "f(x)=\\" }, { k: "c", v: "f(x)=\\c" }, { k: "a", v: "f(x)=\\ca" }, { k: "s", v: "f(x)=\\cas" }, { k: "e", v: "f(x)=\\case" }, { k: "s", v: "f(x)=\\cases" }, { k: "3", v: "f(x)=\\cases3" },
+        { k: "Tab", v: "f(x)=\\begin{cases} , &  \\\\ , &  \\\\ , &  \\end{cases}", exp: "\\cases3 + Tab → 3 分支 cases" },
+        { k: "x", v: "f(x)=\\begin{cases} x, &  \\\\ , &  \\\\ , &  \\end{cases}" },
+        { k: "\\", v: "f(x)=\\begin{cases} x\\, &  \\\\ , &  \\\\ , &  \\end{cases}" },
+        { k: "s", v: "f(x)=\\begin{cases} x\\s, &  \\\\ , &  \\\\ , &  \\end{cases}" },
+        { k: "r", v: "f(x)=\\begin{cases} x\\sr, &  \\\\ , &  \\\\ , &  \\end{cases}" },
+        { k: "Space", v: "f(x)=\\begin{cases} x^{2}, &  \\\\ , &  \\\\ , &  \\end{cases}", exp: "\\sr → ^{2}" },
+        { k: "Tab", v: "f(x)=\\begin{cases} x^{2}, &  \\\\ , &  \\\\ , &  \\end{cases}", exp: "Tab 跳至条件位" },
+        { k: "x>0", v: "f(x)=\\begin{cases} x^{2}, & x>0 \\\\ , &  \\\\ , &  \\end{cases}" },
+        { k: "Tab", v: "f(x)=\\begin{cases} x^{2}, & x>0 \\\\ , &  \\\\ , &  \\end{cases}" },
+        { k: "0", v: "f(x)=\\begin{cases} x^{2}, & x>0 \\\\ 0, &  \\\\ , &  \\end{cases}" },
+        { k: "Tab", v: "f(x)=\\begin{cases} x^{2}, & x>0 \\\\ 0, &  \\\\ , &  \\end{cases}" },
+        { k: "x=0", v: "f(x)=\\begin{cases} x^{2}, & x>0 \\\\ 0, & x=0 \\\\ , &  \\end{cases}" },
+        { k: "Tab", v: "f(x)=\\begin{cases} x^{2}, & x>0 \\\\ 0, & x=0 \\\\ , &  \\end{cases}" },
+        { k: "-x", v: "f(x)=\\begin{cases} x^{2}, & x>0 \\\\ 0, & x=0 \\\\ -x, &  \\end{cases}" },
+        { k: "Tab", v: "f(x)=\\begin{cases} x^{2}, & x>0 \\\\ 0, & x=0 \\\\ -x, &  \\end{cases}" },
+        { k: "x<0", v: "f(x)=\\begin{cases} x^{2}, & x>0 \\\\ 0, & x=0 \\\\ -x, & x<0 \\end{cases}" },
+        { k: "Ctrl+Enter", v: "f(x)=\\begin{cases} x^{2}, & x>0 \\\\ 0, & x=0 \\\\ -x, & x<0 \\end{cases}", done: true, mode: "display" }
       ]
     },
     {
@@ -1119,7 +1127,7 @@
       goalTex: "", leftDemo: "", leftSteps: [], rightSteps: [], rightDemoSteps: []
     }
   ];
-  const PRACTICE_IDS = ["greek", "dirichlet", "gauss", "matrix", "sugar", "features"];
+  const PRACTICE_IDS = ["greek", "dirichlet", "cases", "matrix", "sugar", "features"];
 
   const RIBBON_QUICK_SYMS = [["±","\\pm "],["∞","\\infty"],["=","="],["≠","\\neq "],["α","\\alpha"],["β","\\beta"],["γ","\\gamma"],["π","\\pi"]];
   const WORD_SYMBOL_CATS = {
@@ -1173,26 +1181,49 @@
     }
     el.textContent = clean;
   }
+  const DYN_MATRIX_META = {
+    "": ["matrix", "⋯", "无括号矩阵"],
+    "b": ["bmatrix", "[⋯]", "方括号矩阵"],
+    "p": ["pmatrix", "(⋯)", "圆括号矩阵"],
+    "v": ["vmatrix", "|⋯|", "行列式"],
+    "V": ["Vmatrix", "‖⋯‖", "范数矩阵"],
+    "B": ["Bmatrix", "{⋯}", "花括号矩阵"]
+  };
   function buildDynamicItem(token) {
-    let m = token.match(/^\\(b|p|v|V|B)mat(\d)(\d)$/);
+    let m = token.match(/^\\(b|p|v|V|B)?mat(?:rix)?([1-8])(?:[xX*])?([1-8])$/);
     if (m) {
-      const env = m[1]+"matrix", r = Math.min(6,Math.max(1,parseInt(m[2],10))), c = Math.min(6,Math.max(1,parseInt(m[3],10)));
+      const [env, sym, label] = DYN_MATRIX_META[m[1] || ""];
+      const r = parseInt(m[2], 10), c = parseInt(m[3], 10);
       let idx = 1; const rows = [];
-      for (let i=0;i<r;i++){ const cols=[]; for(let j=0;j<c;j++) cols.push("$"+idx++); rows.push(cols.join(" & ")); }
-      return { t:token, s:`\\begin{${env}} ${rows.join(" \\\\ ")} \\end{${env}}$0`, g:"[·]", d:`${r}×${c} 动态矩阵`, p:100 };
+      for (let i = 0; i < r; i++) { const cols = []; for (let j = 0; j < c; j++) cols.push("$" + idx++); rows.push(cols.join(" & ")); }
+      return { t: token, s: `\\begin{${env}} ${rows.join(" \\\\ ")} \\end{${env}}$0`, g: sym, d: `${r}×${c} ${label}（${env} 快捷生成）`, p: 108 };
     }
-    m = token.match(/^\\iden(\d)$/);
+    m = token.match(/^\\cases([2-8])$/);
     if (m) {
-      const n = Math.min(6,Math.max(1,parseInt(m[1],10))), rows=[];
-      for (let i=0;i<n;i++){ const cols=[]; for(let j=0;j<n;j++) cols.push(i===j?"1":"0"); rows.push(cols.join(" & ")); }
-      return { t:token, s:`\\begin{bmatrix} ${rows.join(" \\\\ ")} \\end{bmatrix}$0`, g:"Iₙ", d:`${n} 阶单位阵`, p:100 };
+      const rows = parseInt(m[1], 10); let idx = 1; const branches = [];
+      for (let i = 0; i < rows; i++) { branches.push(`$${idx}, & $${idx + 1}`); idx += 2; }
+      return { t: token, s: `\\begin{cases} ${branches.join(" \\\\ ")} \\end{cases}$0`, g: "{=", d: `${rows} 分支分段函数（cases 快捷生成）`, p: 106 };
+    }
+    m = token.match(/^\\align(?:ed)?([2-8])$/);
+    if (m) {
+      const rows = parseInt(m[1], 10); let idx = 1; const lines = [];
+      for (let i = 0; i < rows; i++) { lines.push(`$${idx} &= $${idx + 1}`); idx += 2; }
+      return { t: token, s: `\\begin{aligned} ${lines.join(" \\\\ ")} \\end{aligned}$0`, g: "≡", d: `${rows} 行等号对齐公式组（aligned 快捷生成）`, p: 106 };
+    }
+    m = token.match(/^\\iden([2-8])$/);
+    if (m) {
+      const n = parseInt(m[1], 10), rows = [];
+      for (let i = 0; i < n; i++) { const cols = []; for (let j = 0; j < n; j++) cols.push(i === j ? "1" : "0"); rows.push(cols.join(" & ")); }
+      return { t: token, s: `\\begin{pmatrix} ${rows.join(" \\\\ ")} \\end{pmatrix}$0`, g: `I${n}`, d: `${n}×${n} 单位矩阵（identity 快捷生成）`, p: 107 };
     }
     return null;
   }
   function currentToken(input) {
     const pos = input.selectionStart || 0, before = input.value.slice(0, pos);
+    const mStar = before.match(/(\\(?:b|p|v|V|B)?mat(?:rix)?[1-8]\*[1-8])$/);
+    if (mStar) return { tok: mStar[1], start: pos - mStar[1].length, end: pos };
     const m = before.match(/(\\[A-Za-z0-9_]*)$/);
-    return m ? { tok:m[1], start:pos-m[1].length, end:pos } : null;
+    return m ? { tok: m[1], start: pos - m[1].length, end: pos } : null;
   }
   function getCompletions(tok) {
     if (!tok || tok === "\\") return ITEMS.slice(0, 6);
@@ -2015,8 +2046,10 @@
     {c:"推荐必背",k:"\\dd",v:"\\mathrm{d}",d:"正体微分算子 d",tryVal:"\\dd"},
     {c:"推荐必背",k:"\\ee",v:"\\mathrm{e}",d:"正体自然常数 e",tryVal:"\\ee"},
     {c:"推荐必背",k:"\\fr",v:"\\frac{\\square}{\\square}",d:"Tab 跳格分式",tryVal:"\\fr"},
-    {c:"推荐必背",k:"\\bmat22",v:"\\begin{bmatrix}\\square&\\square\\\\\\square&\\square\\end{bmatrix}",d:"动态 2×2 矩阵",tryVal:"\\bmat22"},
-    {c:"推荐必背",k:"\\iden3",v:"\\begin{bmatrix}1&0&0\\\\0&1&0\\\\0&0&1\\end{bmatrix}",d:"动态 3 阶单位阵",tryVal:"\\iden3"},
+    {c:"推荐必背",k:"\\bmat22 / \\bmatMN",v:"\\begin{bmatrix}\\square&\\square\\\\\\square&\\square\\end{bmatrix}",d:"动态矩阵 1–8 行 × 1–8 列（支持 \\mat/\\bmat/\\pmat/\\vmat/\\Vmat/\\Bmat 及 x/* 分隔）",tryVal:"\\bmat22"},
+    {c:"推荐必背",k:"\\iden2–\\iden8",v:"\\begin{pmatrix}1&0&0\\\\0&1&0\\\\0&0&1\\end{pmatrix}",d:"动态 2–8 阶单位阵（如 \\iden2、\\iden3、\\iden4，输出 pmatrix）",tryVal:"\\iden4"},
+    {c:"推荐必背",k:"\\cases2–\\cases8",v:"\\begin{cases}\\square,&\\square\\\\\\square,&\\square\\end{cases}",d:"动态 2–8 分支分段函数（如 \\cases3）",tryVal:"\\cases3"},
+    {c:"推荐必背",k:"\\aligned2–\\aligned8",v:"\\begin{aligned}\\square&=\\square\\\\\\square&=\\square\\end{aligned}",d:"动态 2–8 行等号对齐公式组（也可用 \\align3）",tryVal:"\\aligned3"},
     {c:"推荐必背",k:"\\SI{9.8}{m/s^2}",v:"\\mathrm{9.8\\,m/s^2}",d:"物理单位直立排版",tryVal:"\\SI{9.8}{m/s^2}"},
     {c:"推荐必背",k:"\\ce{H2O}",v:"\\mathrm{H_2O}",d:"化学式自动下标",tryVal:"\\ce{H2O}"}
   ];
