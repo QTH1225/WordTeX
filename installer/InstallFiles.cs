@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.ComTypes;
 using System.Text;
 using System.Threading;
 using System.Web.Script.Serialization;
@@ -34,6 +36,69 @@ namespace WordTeXSetup
         ExistingWordTeX,
         SourceRepository,
         Foreign
+    }
+
+    /// <summary>
+    /// Shortcut files through the Unicode shell interface. WScript.Shell converts paths to the ANSI code
+    /// page and fails for names it cannot represent, e.g. Chinese ones on an English Windows.
+    /// </summary>
+    public static class ShellShortcut
+    {
+        [ComImport, Guid("00021401-0000-0000-C000-000000000046")]
+        private class ShellLink { }
+
+        // Only the methods up to the last one used; their order is the COM vtable order
+        [ComImport, Guid("000214F9-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IShellLinkW
+        {
+            void GetPath([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder file, int size, IntPtr findData, uint flags);
+            void GetIDList(out IntPtr idList);
+            void SetIDList(IntPtr idList);
+            void GetDescription([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder text, int size);
+            void SetDescription([MarshalAs(UnmanagedType.LPWStr)] string text);
+            void GetWorkingDirectory([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder dir, int size);
+            void SetWorkingDirectory([MarshalAs(UnmanagedType.LPWStr)] string dir);
+            void GetArguments([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder args, int size);
+            void SetArguments([MarshalAs(UnmanagedType.LPWStr)] string args);
+            void GetHotkey(out short hotkey);
+            void SetHotkey(short hotkey);
+            void GetShowCmd(out int showCmd);
+            void SetShowCmd(int showCmd);
+            void GetIconLocation([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder icon, int size, out int index);
+            void SetIconLocation([MarshalAs(UnmanagedType.LPWStr)] string icon, int index);
+            void SetRelativePath([MarshalAs(UnmanagedType.LPWStr)] string path, uint reserved);
+            void Resolve(IntPtr window, uint flags);
+            void SetPath([MarshalAs(UnmanagedType.LPWStr)] string file);
+        }
+
+        public static void Create(string shortcutPath, string target, string workDir, string icon, string description)
+        {
+            object obj = new ShellLink();
+            try
+            {
+                var link = (IShellLinkW)obj;
+                link.SetPath(target);
+                link.SetWorkingDirectory(workDir);
+                if (!string.IsNullOrEmpty(icon) && File.Exists(icon)) link.SetIconLocation(icon, 0);
+                link.SetDescription(description);
+                ((IPersistFile)obj).Save(shortcutPath, true);
+            }
+            finally { Marshal.ReleaseComObject(obj); }
+        }
+
+        /// <summary>Target path of an existing shortcut, or "" when it has none.</summary>
+        public static string GetTarget(string shortcutPath)
+        {
+            object obj = new ShellLink();
+            try
+            {
+                ((IPersistFile)obj).Load(shortcutPath, 0);
+                var path = new StringBuilder(1024);
+                ((IShellLinkW)obj).GetPath(path, path.Capacity, IntPtr.Zero, 0);
+                return path.ToString();
+            }
+            finally { Marshal.ReleaseComObject(obj); }
+        }
     }
 
     /// <summary>
@@ -108,8 +173,10 @@ namespace WordTeXSetup
 
         public static string ResolveUnder(string root, string rel)
         {
+            // Checked right here rather than through IsInside, so that static analysis can follow it too
+            string prefix = NormalizeDir(root).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
             string full = Path.GetFullPath(Path.Combine(root, rel.Replace('/', Path.DirectorySeparatorChar)));
-            if (!IsInside(full, root))
+            if (!full.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("安装清单包含越界路径：" + rel);
             return full;
         }

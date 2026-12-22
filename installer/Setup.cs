@@ -690,17 +690,15 @@ namespace WordTeXSetup
             if (desktopShortcut)
             {
                 string deskLnk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "WordTeX.lnk");
-                CreateShortcut(deskLnk, launcherExe, fullInstall, iconPath, "WordTeX — Word LaTeX 公式输入助手");
-                log("已创建桌面快捷方式。");
+                CreateShortcut(deskLnk, launcherExe, fullInstall, iconPath, "WordTeX — Word LaTeX 公式输入助手", log);
             }
 
             if (startMenuShortcut)
             {
                 string programsDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "WordTeX");
                 Directory.CreateDirectory(programsDir);
-                CreateShortcut(Path.Combine(programsDir, "WordTeX.lnk"), launcherExe, fullInstall, iconPath, "WordTeX — Word LaTeX 公式输入助手");
-                CreateShortcut(Path.Combine(programsDir, "卸载 WordTeX.lnk"), uninstExe, fullInstall, uninstExe, "卸载 WordTeX");
-                log("已创建开始菜单快捷方式。");
+                CreateShortcut(Path.Combine(programsDir, "WordTeX.lnk"), launcherExe, fullInstall, iconPath, "WordTeX — Word LaTeX 公式输入助手", log);
+                CreateShortcut(Path.Combine(programsDir, "卸载 WordTeX.lnk"), uninstExe, fullInstall, uninstExe, "卸载 WordTeX", log);
             }
 
             // Write HKCU registry (zero admin rights required)
@@ -857,11 +855,7 @@ namespace WordTeXSetup
             {
                 if (!File.Exists(lnkPath)) return;
                 string target = null;
-                try
-                {
-                    dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
-                    target = (string)shell.CreateShortcut(lnkPath).TargetPath;
-                }
+                try { target = ShellShortcut.GetTarget(lnkPath); }
                 catch { }
                 bool ours = string.IsNullOrEmpty(target) ? registered : InstallFiles.IsInside(target, installDir);
                 if (ours) File.Delete(lnkPath);
@@ -956,22 +950,15 @@ namespace WordTeXSetup
             log(purgeConfig ? "WordTeX 程序与配置数据已卸载清理。" : "WordTeX 程序已卸载（配置数据已安全保留）。");
         }
 
-        private static void CreateShortcut(string shortcutPath, string targetPath, string workDir, string iconPath, string desc)
+        private static void CreateShortcut(
+            string shortcutPath, string targetPath, string workDir, string iconPath, string desc, Action<string> log)
         {
             try
             {
-                Type shellType = Type.GetTypeFromProgID("WScript.Shell");
-                if (shellType == null) return;
-                dynamic shell = Activator.CreateInstance(shellType);
-                dynamic lnk = shell.CreateShortcut(shortcutPath);
-                lnk.TargetPath = targetPath;
-                lnk.WorkingDirectory = workDir;
-                if (!string.IsNullOrEmpty(iconPath) && File.Exists(iconPath))
-                    lnk.IconLocation = iconPath;
-                lnk.Description = desc;
-                lnk.Save();
+                ShellShortcut.Create(shortcutPath, targetPath, workDir, iconPath, desc);
+                log("已创建快捷方式：" + shortcutPath);
             }
-            catch { }
+            catch (Exception ex) { log("创建快捷方式失败：" + shortcutPath + "（" + ex.Message + "）"); }
         }
     }
 

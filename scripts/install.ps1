@@ -58,7 +58,8 @@ function Find-PythonRuntime {
 
     foreach ($drv in @('C:\', 'D:\', 'E:\')) {
         foreach ($rel in @('Anaconda3', 'Miniconda3', 'ProgramData\anaconda3', 'ProgramData\miniconda3')) {
-            $p = Join-Path $drv "$rel\python.exe"
+            # Not Join-Path: it fails for a drive that does not exist
+            $p = "$drv$rel\python.exe"
             if (Test-Path -LiteralPath $p) { $candidates.Add($p) }
         }
     }
@@ -137,35 +138,30 @@ function Install-BundledMathFonts {
 
 function New-WordTeXShortcuts {
     param([string]$AppRoot, [string]$Launcher, [string]$Uninstaller)
-    $wsh = New-Object -ComObject WScript.Shell
     $icon = Join-Path $AppRoot 'docs\assets\wordtex-logo.ico'
     $progDir = Join-Path ([Environment]::GetFolderPath('Programs')) 'WordTeX'
     New-Item -ItemType Directory -Path $progDir -Force | Out-Null
-    foreach ($path in @((Join-Path ([Environment]::GetFolderPath('Desktop')) 'WordTeX.lnk'), (Join-Path $progDir 'WordTeX.lnk'))) {
-        $lnk = $wsh.CreateShortcut($path)
-        $lnk.TargetPath = $Launcher
-        $lnk.WorkingDirectory = $AppRoot
-        if (Test-Path -LiteralPath $icon) { $lnk.IconLocation = $icon }
-        $lnk.Description = 'WordTeX — Word LaTeX 公式输入助手'
-        $lnk.Save()
-    }
+    $links = @(
+        @{ Path = (Join-Path ([Environment]::GetFolderPath('Desktop')) 'WordTeX.lnk'); Target = $Launcher; Icon = $icon; Text = 'WordTeX — Word LaTeX 公式输入助手' },
+        @{ Path = (Join-Path $progDir 'WordTeX.lnk'); Target = $Launcher; Icon = $icon; Text = 'WordTeX — Word LaTeX 公式输入助手' }
+    )
     if (Test-Path -LiteralPath $Uninstaller) {
-        $lnk = $wsh.CreateShortcut((Join-Path $progDir '卸载 WordTeX.lnk'))
-        $lnk.TargetPath = $Uninstaller
-        $lnk.WorkingDirectory = $AppRoot
-        $lnk.Save()
+        $links += @{ Path = (Join-Path $progDir '卸载 WordTeX.lnk'); Target = $Uninstaller; Icon = $Uninstaller; Text = '卸载 WordTeX' }
+    }
+    foreach ($l in $links) {
+        try { [WordTeXSetup.ShellShortcut]::Create($l.Path, $l.Target, $AppRoot, $l.Icon, $l.Text) }
+        catch { Write-Output "提示：创建快捷方式失败：$($l.Path)（$($_.Exception.Message)）" }
     }
 }
 
 function Remove-WordTeXShortcuts {
     # Shortcuts of another copy of WordTeX stay
     param([string]$AppRoot, [bool]$Registered)
-    $wsh = New-Object -ComObject WScript.Shell
     $progDir = Join-Path ([Environment]::GetFolderPath('Programs')) 'WordTeX'
     foreach ($path in @((Join-Path ([Environment]::GetFolderPath('Desktop')) 'WordTeX.lnk'),
                         (Join-Path $progDir 'WordTeX.lnk'), (Join-Path $progDir '卸载 WordTeX.lnk'))) {
         if (-not (Test-Path -LiteralPath $path)) { continue }
-        $to = $wsh.CreateShortcut($path).TargetPath
+        $to = try { [WordTeXSetup.ShellShortcut]::GetTarget($path) } catch { '' }
         $ours = if ($to) { [WordTeXSetup.InstallFiles]::IsInside($to, $AppRoot) } else { $Registered }
         if ($ours) { Remove-Item -LiteralPath $path -Force }
     }

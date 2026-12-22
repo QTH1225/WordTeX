@@ -315,6 +315,30 @@ def test_upgrade_result_is_complete_json_without_bom(call, tmp_path):
 
 # --- install.ps1 as a whole, with every system access replaced ----------------------------------------------
 
+
+@pytest.mark.parametrize("name", ["plain & dir", "中文目录", "ไทย", "Ünï"])
+def test_shortcut_paths_do_not_depend_on_the_system_code_page(call, tmp_path, name):
+    # At least one of these names is missing from every ANSI code page, whatever Windows the test runs on
+    folder = tmp_path / name
+    put(folder, "app.exe", "app.ico")
+    link = folder / f"{name}.lnk"
+    out = call(
+        f"[WordTeXSetup.ShellShortcut]::Create({q(link)}, {q(folder / 'app.exe')}, {q(folder)}, {q(folder / 'app.ico')}, {q(name)})\n"
+        f"[WordTeXSetup.ShellShortcut]::GetTarget({q(link)})"
+    )
+    assert link.is_file()
+    assert Path(out).name == "app.exe" and Path(out).parent.samefile(folder)
+
+
+@pytest.mark.parametrize("rel", ["../evil.txt", "a/../../evil.txt", "C:/evil.txt", "/evil.txt"])
+def test_paths_outside_the_install_directory_are_rejected(call, tmp_path, rel):
+    assert "越界路径" in call(f"$f::ResolveUnder({q(tmp_path / 'app')}, {q(rel)})", ok=False)
+
+
+def test_python_lookup_does_not_need_every_drive_to_exist():
+    text = (REPO / "scripts" / "install.ps1").read_text(encoding="utf-8-sig")
+    assert not re.search(r"Join-Path \$drv\b", text)
+
 # `HKCU:` and `HKLM:` become a drive that does not exist, so an access these stubs miss fails
 # instead of reaching the real registry.
 STUBS = r"""
