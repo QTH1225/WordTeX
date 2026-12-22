@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.ComTypes;
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Web.Script.Serialization;
@@ -179,6 +180,17 @@ namespace WordTeXSetup
             if (!full.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("安装清单包含越界路径：" + rel);
             return full;
+        }
+
+        /// <summary>
+        /// Used by the scripts instead of Get-FileHash, which Windows PowerShell 5.1 cannot find when it
+        /// inherits the module path of PowerShell 7 (e.g. Install.cmd started from a pwsh terminal).
+        /// </summary>
+        public static string Sha256Hex(string path)
+        {
+            using (var sha = SHA256.Create())
+            using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                return string.Concat(sha.ComputeHash(fs).Select(b => b.ToString("x2")));
         }
 
         private static string RelativeTo(string root, string full)

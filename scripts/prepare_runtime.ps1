@@ -19,6 +19,9 @@ $pySha = '4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3'
 $pipSha = '9655943313a94722b7774661c21049070f6bbb0a1516bf02f7c8d5d9201514cd'
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
+# For Sha256Hex: Get-FileHash may be missing when this is started from PowerShell 7
+Add-Type -TypeDefinition ([IO.File]::ReadAllText((Join-Path $repoRoot 'installer\InstallFiles.cs'))) `
+    -ReferencedAssemblies 'System.Core', 'System.Web.Extensions'
 if (-not $OutputDir) { $OutputDir = Join-Path $repoRoot 'runtime' }
 $rtDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDir)
 if (Test-Path -LiteralPath $rtDir) {
@@ -29,7 +32,7 @@ function Get-PinnedFile {
     param([string]$Url, [string]$Path, [string]$Sha256)
     Write-Host "下载 $Url"
     Invoke-WebRequest -Uri $Url -OutFile $Path -UseBasicParsing
-    $actual = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
+    $actual = [WordTeXSetup.InstallFiles]::Sha256Hex($Path)
     if ($actual -ne $Sha256) { throw "SHA-256 不匹配：$Url（期望 $Sha256，实际 $actual）" }
 }
 

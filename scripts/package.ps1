@@ -14,6 +14,9 @@ if ($initText -notmatch '__version__\s*=\s*"([^"]+)"') {
 }
 $version = $Matches[1]
 $buildNative = Join-Path $PSScriptRoot 'build_native.ps1'
+# For Sha256Hex: Get-FileHash may be missing when this is started from PowerShell 7
+Add-Type -TypeDefinition ([IO.File]::ReadAllText((Join-Path $repoRoot 'installer\InstallFiles.cs'))) `
+    -ReferencedAssemblies 'System.Core', 'System.Web.Extensions'
 
 $dist = Join-Path $repoRoot 'dist'
 $work = Join-Path $dist ('build-' + [Guid]::NewGuid().ToString('N').Substring(0, 10))
@@ -68,7 +71,7 @@ try {
     $manifestEntries = @()
     foreach ($pf in $payloadFiles) {
         $rel = $pf.FullName.Substring($stage.Length + 1).Replace('\', '/')
-        $hash = (Get-FileHash -LiteralPath $pf.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+        $hash = [WordTeXSetup.InstallFiles]::Sha256Hex($pf.FullName)
         $manifestEntries += [PSCustomObject]@{ Path = $rel; Sha256 = $hash }
     }
 
@@ -144,7 +147,7 @@ pause
     }
 
     $sums = $exportList | ForEach-Object {
-        (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash.ToLowerInvariant() + '  ' + [IO.Path]::GetFileName($_)
+        [WordTeXSetup.InstallFiles]::Sha256Hex($_) + '  ' + [IO.Path]::GetFileName($_)
     }
     [IO.File]::WriteAllLines((Join-Path $dist 'SHA256SUMS.txt'), $sums, [Text.Encoding]::ASCII)
 

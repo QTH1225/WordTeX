@@ -319,7 +319,7 @@ try {
     $entries = @(Get-ChildItem -LiteralPath $stage -Recurse -File | ForEach-Object {
         [PSCustomObject]@{
             Path = $_.FullName.Substring($stage.Length + 1).Replace('\', '/')
-            Sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            Sha256 = $files::Sha256Hex($_.FullName)
         }
     })
     $rtPayload = @{ python = $rt.Python; pythonw = $rt.Pythonw } | ConvertTo-Json

@@ -497,18 +497,6 @@ namespace WordTeXSetup
             }
         }
 
-        private static string ComputeSha256Hex(string filePath)
-        {
-            using (var sha = SHA256.Create())
-            using (var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read))
-            {
-                byte[] hash = sha.ComputeHash(fs);
-                var sb = new StringBuilder(hash.Length * 2);
-                foreach (byte b in hash) sb.Append(b.ToString("x2"));
-                return sb.ToString();
-            }
-        }
-
         internal static PayloadManifest LoadEmbeddedManifest()
         {
             var asm = Assembly.GetExecutingAssembly();
@@ -547,7 +535,7 @@ namespace WordTeXSetup
                         string dest = InstallFiles.ResolveUnder(stage, rel);
                         Directory.CreateDirectory(Path.GetDirectoryName(dest));
                         ExtractToFileWithRetry(ze, dest);
-                        if (!string.Equals(ComputeSha256Hex(dest), expected, StringComparison.OrdinalIgnoreCase))
+                        if (!string.Equals(InstallFiles.Sha256Hex(dest), expected, StringComparison.OrdinalIgnoreCase))
                             throw new InvalidOperationException("程序文件完整性校验失败：" + rel);
                         pending.Remove(rel);
                         done++;

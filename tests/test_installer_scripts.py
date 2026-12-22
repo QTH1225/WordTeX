@@ -335,6 +335,15 @@ def test_paths_outside_the_install_directory_are_rejected(call, tmp_path, rel):
     assert "越界路径" in call(f"$f::ResolveUnder({q(tmp_path / 'app')}, {q(rel)})", ok=False)
 
 
+def test_scripts_hash_files_without_get_filehash(call, tmp_path):
+    put(tmp_path, "a.txt", text="abc")
+    assert call(f"$f::Sha256Hex({q(tmp_path / 'a.txt')})") == (
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    )
+    for path in PS_FILES:
+        assert not re.search(r"\(Get-FileHash", path.read_text(encoding="utf-8-sig")), path.name
+
+
 def test_python_lookup_does_not_need_every_drive_to_exist():
     text = (REPO / "scripts" / "install.ps1").read_text(encoding="utf-8-sig")
     assert not re.search(r"Join-Path \$drv\b", text)
@@ -360,6 +369,8 @@ function Remove-Item { param([Parameter(ValueFromPipeline)]$InputObject, $Litera
         if ($p -like 'FAKE:*') { $global:Reg.Remove($p); return }
         Microsoft.PowerShell.Management\Remove-Item -LiteralPath $p -Recurse:$Recurse -Force:$Force } }
 function Get-Process { }
+# Really missing when Windows PowerShell inherits the module path of PowerShell 7
+function Get-FileHash { throw 'Get-FileHash may be unavailable, use InstallFiles.Sha256Hex' }
 function Get-CimInstance { }
 function Stop-Process { process { throw 'unexpected Stop-Process' } }
 function Start-Process { param($FilePath, $ArgumentList, $WorkingDirectory) Write-Host "START $FilePath" }
