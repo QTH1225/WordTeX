@@ -82,7 +82,7 @@ function Find-PythonRuntime {
         if (-not (Test-Path -LiteralPath $pyw)) { $pyw = $py }
         return [PSCustomObject]@{ Python = $py; Pythonw = $pyw; IsEmbedded = $false }
     }
-    throw '未找到 Python 3.10 或更高版本。推荐使用免环境的 WordTeX Standalone 独立版安装包，或安装 Python 3.12。'
+    throw "未找到 Python 3.10 或更高版本。`n普通用户不需要安装 Python：请下载 WordTeX-<版本>-Setup.exe，双击即可安装。`n下载地址：https://github.com/QTH1225/WordTeX/releases/latest`n（只有从源码安装才需要 Python，推荐 3.12。）"
 }
 
 function Find-WordExecutable {

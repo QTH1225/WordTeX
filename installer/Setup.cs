@@ -577,7 +577,7 @@ namespace WordTeXSetup
                 string found = new[] { @"runtime\python.exe", @"runtime\Scripts\python.exe" }
                     .Select(rel => Path.Combine(fullInstall, rel)).FirstOrDefault(File.Exists) ?? FindPythonExe();
                 if (string.IsNullOrEmpty(found))
-                    throw new InvalidOperationException("未检测到可用的 Python 3.10+ 环境，请改用免 Python 的独立版安装包。");
+                    throw new InvalidOperationException("未检测到可用的 Python 3.10+ 环境，请改用免 Python 的 Setup.exe：https://github.com/QTH1225/WordTeX/releases/latest");
                 if (!EnsurePythonDependencies(found, fullInstall, Path.Combine(stage, "requirements.txt"), log, out python))
                     throw new InvalidOperationException(
                         "Python 运行环境或依赖包（PyQt5、pywin32、lxml、latex2mathml）未能自动就绪。\n" +

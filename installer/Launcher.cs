@@ -41,7 +41,8 @@ namespace WordTeXLauncher
                 MessageBox.Show(
                     "未检测到可用的 Python 3.10+ 运行环境（pythonw.exe）。\n\n" +
                     "请执行以下任一操作：\n" +
-                    "1. 下载并安装免环境的 WordTeX Standalone 独立版安装包（推荐）；\n" +
+                    "1. 下载免 Python 的 Setup.exe 并安装（推荐）：\n" +
+                    "    https://github.com/QTH1225/WordTeX/releases/latest\n" +
                     "2. 或安装 Python 3.12（勾选 Add to PATH）后重新运行 WordTeX 安装程序。",
                     "WordTeX 运行环境提示",
                     MessageBoxButtons.OK,
@@ -77,7 +78,7 @@ namespace WordTeXLauncher
                             "当前 Python：" + pythonw + "\n" +
                             diag + "\n\n" +
                             "解决方法：\n" +
-                            "• 推荐改用免环境的 WordTeX Standalone 独立版安装包；\n" +
+                            "• 推荐改用免 Python 的 Setup.exe：https://github.com/QTH1225/WordTeX/releases/latest\n" +
                             "• 或在该环境中执行：pip install -r requirements.txt",
                             "WordTeX 启动失败",
                             MessageBoxButtons.OK,
