@@ -68,6 +68,8 @@ WD_LINE = 5
 WD_FIND_STOP = 0
 WD_MAIN_TEXT_STORY = 1
 WD_TEXT_FRAME_STORY = 5
+# wdFormatDocument and wdFormatTemplate: the Word 97-2003 formats, which cannot store equations
+_LEGACY_SAVE_FORMATS = frozenset((0, 1))
 
 # Main text, footnotes, endnotes, text frames, headers and footers
 _SUPPORTED_STORIES = frozenset((1, 2, 3, 5, 6, 7, 8, 9, 10, 11))
@@ -638,6 +640,29 @@ class WordBridge:
         self.engine = engine or OMMLEngine()
         # Target shown to the user by `describe_batch_target`, valid for one conversion
         self._announced_target: Optional[_BatchTarget] = None
+        self._format_warning: Optional[str] = None
+        self._format_warned_docs: set[str] = set()
+
+    def _note_legacy_format(self, doc) -> None:
+        """Remember to warn, once per document, that saving as `.doc` turns equations into pictures."""
+        try:
+            if int(doc.SaveFormat) not in _LEGACY_SAVE_FORMATS:
+                return
+            doc_id = self._document_id(doc)
+        except Exception:
+            _log.debug("Could not read the document format", exc_info=True)
+            return
+        if doc_id not in self._format_warned_docs:
+            self._format_warned_docs.add(doc_id)
+            self._format_warning = (
+                "当前文档是旧的 .doc 格式，保存后公式会变成无法编辑的图片。"
+                "请用“文件 → 另存为”改存为“Word 文档 (*.docx)”。"
+            )
+
+    def take_format_warning(self) -> Optional[str]:
+        """Return the warning caused by the last insertion or conversion, if any, and clear it."""
+        warning, self._format_warning = self._format_warning, None
+        return warning
 
     @staticmethod
     def _get_active_word_and_window():
@@ -1213,6 +1238,7 @@ class WordBridge:
                 _log.exception("Word equation insertion failed (mode=%s)", mode)
                 return False, edit.failure_text("Word 写入失败", exc)
 
+        self._note_legacy_format(doc)
         # Focus only after repainting is back on, so Word paints the final equation in one frame
         if target_doc is None:
             self.focus_word_window()
@@ -2130,6 +2156,8 @@ class WordBridge:
                     text += f"；此前已转换的 {kept} 处保留"
                 return False, text, kept
 
+        if converted:
+            self._note_legacy_format(doc)
         if target_doc is None:
             self.focus_word_window()
         suffix = f"（{skipped} 处未能转换，保留原文）" if skipped else ""

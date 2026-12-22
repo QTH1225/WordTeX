@@ -333,6 +333,10 @@ class WordTeXTrayApp:
         )
         if not ok:
             self.tray.showMessage("WordTeX 公式插入提示", msg, QSystemTrayIcon.Warning, 3200)
+            return
+        warning = self.bridge.take_format_warning()
+        if warning:
+            self._notify("建议另存为 .docx", warning, QSystemTrayIcon.Warning, 8000)
 
     def on_xref_selected(self, xref_id: object) -> None:
         ok, msg = self.bridge.insert_equation_cross_reference(xref_id)
@@ -373,7 +377,12 @@ class WordTeXTrayApp:
         )
         icon = QSystemTrayIcon.Information if ok else QSystemTrayIcon.Warning
         title = "LaTeX 公式批量转换完成" if (ok and count > 0) else "LaTeX 公式转换提示"
-        self.tray.showMessage(title, msg, icon, 3000)
+        duration_ms = 3000
+        warning = self.bridge.take_format_warning()
+        if warning:
+            # One message: a second one would replace the result
+            msg, icon, duration_ms = f"{msg}\n{warning}", QSystemTrayIcon.Warning, 8000
+        self.tray.showMessage(title, msg, icon, duration_ms)
         return ok, msg, count
 
     def export_selection_as_latex(self) -> Tuple[bool, str, int]:

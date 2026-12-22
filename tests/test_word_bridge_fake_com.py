@@ -1074,6 +1074,37 @@ def test_chapter_lookup_searches_instead_of_reading_every_paragraph(bridge):
     assert doc.formatted_finds == 2 and doc.para_reads < 5
 
 
+# --- Old `.doc` format -------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("save_format, warns", [(0, True), (1, True), (12, False), (16, False), (None, False)])
+def test_old_doc_format_is_reported_once_per_document(bridge, save_format, warns):
+    doc = Doc("正文\r", "论文")
+    if save_format is not None:  # None: the host does not offer the property
+        doc.SaveFormat = save_format
+    ok, msg = bridge.insert_equation("x", target_doc=doc)
+    assert ok, msg
+    warning = bridge.take_format_warning()
+    assert bool(warning) is warns and (not warns or ".docx" in warning)
+    assert bridge.take_format_warning() is None
+
+    assert bridge.insert_equation("y", target_doc=doc)[0]
+    assert bridge.take_format_warning() is None
+    other = Doc("正文 $z$\r", "另一篇")
+    other.SaveFormat = 0
+    other.cursor(0, 0, len(other.text()) - 1)
+    assert bridge.convert_latex_in_selection_or_doc(target_doc=other)[2] == 1
+    assert bridge.take_format_warning()
+
+
+def test_no_format_warning_when_nothing_was_inserted(bridge):
+    doc = Doc("没有公式\r")
+    doc.SaveFormat = 0
+    assert not bridge.insert_equation(r"\undefinedcmd", target_doc=doc)[0]
+    bridge.convert_latex_in_selection_or_doc(target_doc=doc)
+    assert bridge.take_format_warning() is None
+
+
 # --- Clipboard, diagnostics, logging -----------------------------------------------------------------
 
 

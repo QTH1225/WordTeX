@@ -45,6 +45,11 @@ class FakeBridge:
         self.converted = 0
         self.inserted = []
         self.xrefs = []
+        self.format_warning = None
+
+    def take_format_warning(self):
+        warning, self.format_warning = self.format_warning, None
+        return warning
 
     def get_caret_screen_rect(self):
         return 200, 180, 28
@@ -166,6 +171,19 @@ def test_submit_and_xref_reach_the_bridge_unchanged(make_tray):
     opaque = "opaque-id"
     tray.on_xref_selected(opaque)
     assert tray.bridge.xrefs[0] is opaque
+
+
+def test_old_doc_format_warning_is_shown_after_inserting_and_converting(make_tray):
+    tray = make_tray()
+    tray.bridge.format_warning = "请另存为 .docx"
+    tray.on_formula_submitted("x", "inline", None)
+    tray.on_formula_submitted("y", "inline", None)
+    assert _drain(tray) == ["建议另存为 .docx"]
+
+    tray.messages.clear()
+    tray.bridge.format_warning = "请另存为 .docx"
+    tray.batch_convert_selection_latex()
+    assert len(tray.messages) == 1 and tray.messages[0][1] == "OK\n请另存为 .docx"
 
 
 # --- Batch conversion -------------------------------------------------------------------------
