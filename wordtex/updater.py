@@ -2,7 +2,7 @@
 
 Uses only Python standard library (`urllib.request`, `json`, `hashlib`, `subprocess`, `tempfile`)
 to keep idle memory untouched. Downloads the matching Windows `Setup.exe` asset, verifies its
-SHA-256 digest against `SHA256SUMS.txt` when available, validates the PE header, and launches a
+SHA-256 digest against the required `SHA256SUMS.txt`, validates the PE header, and launches a
 detached silent in-place upgrade (`--silent --install-dir <dir> --keep-data-location --no-shortcuts`)
 that preserves all user configuration, custom macros, and migrated data paths."""
 
@@ -12,8 +12,10 @@ import hashlib
 import json
 import os
 import re
+import stat
 import subprocess
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -40,6 +42,10 @@ LICENSE_FULL_NAME = "GNU General Public License v3.0 or later"
 _DETACHED_PROCESS = 0x00000008
 _CREATE_NEW_PROCESS_GROUP = 0x00000200
 _CHUNK_SIZE = 65536
+_RETRY_DELAY_S = 1.0
+_UPDATE_DIR_PREFIX = "WordTeX-update-"
+_UPDATE_DIR_RE = re.compile(re.escape(_UPDATE_DIR_PREFIX) + r"[a-z0-9_]{8}")
+_UPDATE_FILE_RE = re.compile(r"WordTeX-.+\.exe(\.part)?", re.IGNORECASE)
 _ALLOWED_DOWNLOAD_HOSTS = frozenset({
     "github.com",
     "objects.githubusercontent.com",
@@ -219,7 +225,25 @@ def parse_sha256_sums(sums_text: str, target_filename: str) -> Optional[str]:
     return None
 
 
-def _http_get_bytes(url: str, timeout: float = 10.0, accept: str = "*/*") -> bytes:
+class _UnsafeRedirectError(Exception):
+    """The final URL after redirects is not a trusted HTTPS address; never retried."""
+
+
+class _DownloadCancelled(Exception):
+    """The user cancelled the download."""
+
+
+class _DownloadRejected(Exception):
+    """The download cannot be used; the message is shown to the user."""
+
+
+def _http_get_bytes(
+    url: str,
+    timeout: float = 10.0,
+    accept: str = "*/*",
+    allowed_hosts: Optional[Collection[str]] = None,
+) -> bytes:
+    """GET a small resource. When `allowed_hosts` is given, the final redirected URL must match it."""
     req = urllib.request.Request(
         url,
         headers={
@@ -229,6 +253,8 @@ def _http_get_bytes(url: str, timeout: float = 10.0, accept: str = "*/*") -> byt
         method="GET",
     )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
+        if allowed_hosts is not None and not _is_trusted_https_url(resp.geturl(), allowed_hosts=allowed_hosts):
+            raise _UnsafeRedirectError("下载重定向到了不受信任的地址")
         return resp.read()
 
 
@@ -370,66 +396,144 @@ def download_update_installer(
     allowed_hosts: Optional[Collection[str]] = _ALLOWED_DOWNLOAD_HOSTS,
     max_attempts: int = 2,
 ) -> Tuple[bool, str, Optional[Path]]:
-    """Stream-download `release.installer_url` to a temporary directory and verify SHA-256."""
-    if not _is_trusted_https_url(release.installer_url, allowed_hosts=allowed_hosts):
-        return False, "该版本未附带受信任的 HTTPS 安装包地址，请前往 Releases 页面手动下载。", None
+    """Stream-download `release.installer_url` to a temporary directory and verify SHA-256.
 
-    safe_name = Path(release.installer_name or f"WordTeX-{release.version}-Setup.exe").name
-    if not safe_name.lower().endswith(".exe"):
-        return False, "下载资源不是有效的 Windows 安装程序 (.exe)。", None
+    Every failure, including one raised by a callback, is reported through the return value."""
+    created_dir: Optional[Path] = None
+    part_path: Optional[Path] = None
+    try:
+        if not _is_trusted_https_url(release.installer_url, allowed_hosts=allowed_hosts):
+            return False, "该版本未附带受信任的 HTTPS 安装包地址，请前往 Releases 页面手动下载。", None
+        safe_name = Path(release.installer_name or f"WordTeX-{release.version}-Setup.exe").name
+        if not safe_name.lower().endswith(".exe"):
+            return False, "下载资源不是有效的 Windows 安装程序 (.exe)。", None
+        if not release.sha256_url:
+            return False, "该版本未附带 SHA-256 校验文件，无法确认安装包完整，请前往 Releases 页面手动下载。", None
+        if not _is_trusted_https_url(release.sha256_url, allowed_hosts=allowed_hosts):
+            return False, "校验文件 SHA256SUMS.txt 地址不受信任，已中止升级。", None
 
-    created_temp_dir = False
-    if dest_dir is not None:
-        target_dir = Path(dest_dir)
         try:
-            target_dir.mkdir(parents=True, exist_ok=True)
+            if dest_dir is not None:
+                target_dir = Path(dest_dir)
+                target_dir.mkdir(parents=True, exist_ok=True)
+            else:
+                cleanup_stale_update_dirs()
+                target_dir = created_dir = Path(tempfile.mkdtemp(prefix=_UPDATE_DIR_PREFIX))
         except OSError as exc:
             return False, f"无法创建临时下载目录：{exc}", None
-    else:
+        part_path = target_dir / (safe_name + ".part")
+
+        # Fetched first: without a usable checksum there is no point in downloading the installer
+        attempts = max(1, int(max_attempts))
+        expected_sha = _fetch_expected_sha256(
+            release.sha256_url, safe_name, attempts, allowed_hosts, status_cb, cancel_check
+        )
+        actual_sha = _download_with_retry(
+            release, part_path, attempts, timeout, allowed_hosts, progress_cb, status_cb, cancel_check
+        )
+
+        with open(part_path, "rb") as check_f:
+            if check_f.read(2) != b"MZ":
+                raise _DownloadRejected("下载内容不是有效的 Windows 可执行安装程序。")
+        if status_cb:
+            status_cb("正在校验安装包 SHA-256 完整性...")
+        if actual_sha != expected_sha:
+            _log.warning("SHA-256 mismatch for %s (expected=%s, actual=%s)", safe_name, expected_sha, actual_sha)
+            raise _DownloadRejected("安装包 SHA-256 校验未通过，已自动丢弃以保障安全。")
+
+        final_path = target_dir / safe_name
         try:
-            target_dir = Path(tempfile.mkdtemp(prefix="WordTeX-update-"))
-            created_temp_dir = True
+            _replace_with_retry(part_path, final_path)
         except OSError as exc:
-            return False, f"无法创建临时下载目录：{exc}", None
+            raise _DownloadRejected(f"保存安装包失败：{exc}") from exc
+        return True, f"已下载并通过 SHA-256 校验：{safe_name}", final_path
+    except _DownloadCancelled:
+        failure = "已取消下载更新。"
+    except _DownloadRejected as exc:
+        failure = str(exc)
+    except Exception as exc:
+        _log.exception("Unexpected error while downloading an update")
+        failure = f"下载安装包失败：{exc}"
 
-    def _cleanup_empty_temp() -> None:
-        if created_temp_dir:
-            try:
-                target_dir.rmdir()
-            except OSError:
-                pass
+    # Best effort: a file still held by antivirus must not hide the real outcome
+    try:
+        if part_path is not None:
+            part_path.unlink(missing_ok=True)
+        if created_dir is not None:
+            created_dir.rmdir()
+    except OSError as exc:
+        _log.warning("Could not clean up the update download: %s", exc)
+    return False, failure, None
 
-    final_path = target_dir / safe_name
-    part_path = target_dir / (safe_name + ".part")
 
+def _raise_if_cancelled(cancel_check: Optional[Callable[[], bool]]) -> None:
+    if cancel_check and cancel_check():
+        raise _DownloadCancelled()
+
+
+def _fetch_expected_sha256(
+    url: str,
+    installer_name: str,
+    attempts: int,
+    allowed_hosts: Optional[Collection[str]],
+    status_cb: Optional[Callable[[str], None]],
+    cancel_check: Optional[Callable[[], bool]],
+) -> str:
+    if status_cb:
+        status_cb("正在获取 SHA-256 校验文件...")
+    for attempt in range(1, attempts + 1):
+        _raise_if_cancelled(cancel_check)
+        try:
+            sums_bytes = _http_get_bytes(url, timeout=10.0, allowed_hosts=allowed_hosts)
+            break
+        except Exception as exc:
+            _log.warning("Attempt %d/%d failed fetching SHA256SUMS.txt: %s", attempt, attempts, exc)
+            if attempt >= attempts or isinstance(exc, _UnsafeRedirectError):
+                raise _DownloadRejected(f"无法获取 SHA-256 校验文件，已中止升级以保障安全：{exc}") from exc
+            time.sleep(_RETRY_DELAY_S)
+    expected = parse_sha256_sums(sums_bytes.decode("utf-8", errors="ignore"), installer_name)
+    if not expected:
+        raise _DownloadRejected("校验文件 SHA256SUMS.txt 中未找到该安装包记录，已中止升级。")
+    return expected
+
+
+def _download_with_retry(
+    release: ReleaseInfo,
+    part_path: Path,
+    attempts: int,
+    timeout: float,
+    allowed_hosts: Optional[Collection[str]],
+    progress_cb: Optional[Callable[[int, int], None]],
+    status_cb: Optional[Callable[[str], None]],
+    cancel_check: Optional[Callable[[], bool]],
+) -> str:
+    """Download the complete installer to `part_path` and return its SHA-256."""
+    name = part_path.name[: -len(".part")]
     req = urllib.request.Request(
         release.installer_url,
         headers={"User-Agent": f"WordTeX/{__version__}"},
         method="GET",
     )
-
-    attempts = max(1, int(max_attempts))
-    hasher = hashlib.sha256()
-    downloaded = 0
-    total = int(release.installer_size or 0)
-    last_exc: Optional[Exception] = None
-
     for attempt in range(1, attempts + 1):
-        hasher = hashlib.sha256()
-        downloaded = 0
+        _raise_if_cancelled(cancel_check)
+        if status_cb:
+            status_cb(
+                f"正在下载 {name} ..."
+                if attempt == 1
+                else f"网络波动，正在重试下载 {name}（第 {attempt}/{attempts} 次）..."
+            )
         try:
-            if status_cb:
-                msg = f"正在下载 {safe_name} ..." if attempt == 1 else f"网络波动，正在重试下载 {safe_name}（第 {attempt}/{attempts} 次）..."
-                status_cb(msg)
+            hasher = hashlib.sha256()
+            downloaded = 0
+            total = int(release.installer_size or 0)
             with urllib.request.urlopen(req, timeout=timeout) as resp, open(part_path, "wb") as out_f:
                 if not _is_trusted_https_url(resp.geturl(), allowed_hosts=allowed_hosts):
-                    raise ValueError("下载重定向到了不受信任的地址")
+                    raise _UnsafeRedirectError("下载重定向到了不受信任的地址")
                 cl_header = resp.headers.get("Content-Length")
                 if cl_header and cl_header.isdigit():
                     total = int(cl_header)
                 while True:
-                    if cancel_check and cancel_check():
-                        raise InterruptedError("用户已取消下载")
+                    _raise_if_cancelled(cancel_check)
                     chunk = resp.read(_CHUNK_SIZE)
                     if not chunk:
                         break
@@ -438,86 +542,94 @@ def download_update_installer(
                     downloaded += len(chunk)
                     if progress_cb:
                         progress_cb(downloaded, total)
-            last_exc = None
-            break
-        except InterruptedError:
-            part_path.unlink(missing_ok=True)
-            _cleanup_empty_temp()
-            return False, "已取消下载更新。", None
-        except ValueError as exc:
-            _log.warning("Blocked unsafe update download %s: %s", safe_name, exc)
-            part_path.unlink(missing_ok=True)
-            _cleanup_empty_temp()
-            return False, f"下载安装包失败：{exc}", None
+            # A dropped connection just ends the stream: chunked `read()` raises nothing
+            if downloaded < 1024 or (total > 0 and downloaded != total):
+                raise OSError(f"下载的安装包文件不完整（已接收 {downloaded} / {total or '未知'} 字节）")
+            return hasher.hexdigest().lower()
+        except _DownloadCancelled:
+            raise
         except Exception as exc:
-            last_exc = exc
-            _log.warning("Attempt %d/%d failed downloading %s: %s", attempt, attempts, safe_name, exc)
-            part_path.unlink(missing_ok=True)
-            if attempt >= attempts:
-                _cleanup_empty_temp()
-                return False, f"下载安装包失败：{exc}", None
+            _log.warning("Attempt %d/%d failed downloading %s: %s", attempt, attempts, name, exc)
+            if attempt >= attempts or isinstance(exc, _UnsafeRedirectError):
+                raise _DownloadRejected(f"下载安装包失败：{exc}") from exc
+            time.sleep(_RETRY_DELAY_S)
+    raise _DownloadRejected("下载安装包失败。")
 
-    if last_exc is not None:
-        part_path.unlink(missing_ok=True)
-        _cleanup_empty_temp()
-        return False, f"下载安装包失败：{last_exc}", None
 
-    if downloaded < 1024:
-        part_path.unlink(missing_ok=True)
-        _cleanup_empty_temp()
-        return False, "下载的安装包文件不完整，请重试。", None
-
-    try:
-        with open(part_path, "rb") as check_f:
-            magic = check_f.read(2)
-        if magic != b"MZ":
-            part_path.unlink(missing_ok=True)
-            _cleanup_empty_temp()
-            return False, "下载内容不是有效的 Windows 可执行安装程序。", None
-    except OSError as exc:
-        part_path.unlink(missing_ok=True)
-        _cleanup_empty_temp()
-        return False, f"校验安装文件失败：{exc}", None
-
-    actual_sha = hasher.hexdigest().lower()
-    sha_verified = False
-    if release.sha256_url:
-        if not _is_trusted_https_url(release.sha256_url, allowed_hosts=allowed_hosts):
-            part_path.unlink(missing_ok=True)
-            _cleanup_empty_temp()
-            return False, "校验文件 SHA256SUMS.txt 地址不受信任，已中止升级。", None
-        if status_cb:
-            status_cb("正在校验安装包 SHA-256 完整性...")
+def _replace_with_retry(src: Path, dst: Path) -> None:
+    """Rename a finished download; antivirus often holds a new `.exe` for a moment."""
+    for delay in (0.1, 0.3, 0.6, None):
         try:
-            sums_bytes = _http_get_bytes(release.sha256_url, timeout=10.0)
-            expected_sha = parse_sha256_sums(sums_bytes.decode("utf-8", errors="ignore"), safe_name)
-        except Exception as exc:
-            part_path.unlink(missing_ok=True)
-            _cleanup_empty_temp()
-            return False, f"无法获取 SHA-256 校验文件，已中止升级以保障安全：{exc}", None
-        if not expected_sha:
-            part_path.unlink(missing_ok=True)
-            _cleanup_empty_temp()
-            return False, "校验文件 SHA256SUMS.txt 中未找到该安装包记录，已中止升级。", None
-        if actual_sha != expected_sha:
-            _log.warning("SHA-256 mismatch for %s (expected=%s, actual=%s)", safe_name, expected_sha, actual_sha)
-            part_path.unlink(missing_ok=True)
-            _cleanup_empty_temp()
-            return False, "安装包 SHA-256 校验未通过，已自动丢弃以保障安全。", None
-        sha_verified = True
+            src.replace(dst)
+            return
+        except PermissionError:
+            if delay is None:
+                raise
+            time.sleep(delay)
+
+
+def cleanup_stale_update_dirs(max_age_days: float = 3.0, temp_root: Optional[Path] = None) -> int:
+    """Delete old `WordTeX-update-*` download folders and return how many were removed.
+
+    Only folders named by our own `mkdtemp` call that contain nothing but WordTeX installers qualify."""
+    removed = 0
+    cutoff = time.time() - max_age_days * 86400
+    try:
+        candidates = list(Path(temp_root or tempfile.gettempdir()).glob(_UPDATE_DIR_PREFIX + "*"))
+    except OSError:
+        return 0
+    for folder in candidates:
+        try:
+            info = folder.lstat()
+            is_link = bool(info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+            if not _UPDATE_DIR_RE.fullmatch(folder.name) or is_link or not stat.S_ISDIR(info.st_mode):
+                continue
+            files = list(folder.iterdir())
+            if any(not _UPDATE_FILE_RE.fullmatch(f.name) or not stat.S_ISREG(f.lstat().st_mode) for f in files):
+                continue
+            if max([info.st_mtime, *(f.lstat().st_mtime for f in files)]) > cutoff:
+                continue
+            for f in files:
+                f.unlink()
+            folder.rmdir()
+            removed += 1
+        except OSError as exc:
+            _log.info("Could not remove old update folder %s: %s", folder, exc)
+    return removed
+
+
+def consume_last_upgrade_result() -> Optional[Dict[str, object]]:
+    """Return and delete the result left by the silent installer in
+    `%LOCALAPPDATA%\\WordTeX\\last_upgrade.json`: `ok`, `version`, `message`, and `log_path`.
+    Returns `None` when there is no result or it is malformed."""
+    local_app = os.environ.get("LOCALAPPDATA", "").strip()
+    if not local_app:
+        return None
+    result_path = Path(local_app) / "WordTeX" / "last_upgrade.json"
+    try:
+        raw = result_path.read_bytes()
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        _log.warning("Could not read the last upgrade result: %s", exc)
+        return None
+    try:
+        result_path.unlink(missing_ok=True)
+    except OSError as exc:
+        _log.warning("Could not delete the last upgrade result: %s", exc)
 
     try:
-        if final_path.exists():
-            final_path.unlink()
-        part_path.replace(final_path)
-    except OSError as exc:
-        part_path.unlink(missing_ok=True)
-        _cleanup_empty_temp()
-        return False, f"保存安装包失败：{exc}", None
-
-    if sha_verified:
-        return True, f"已下载并通过 SHA-256 校验：{safe_name}", final_path
-    return True, f"已下载 {safe_name}（该版本未附带 SHA-256 校验文件）", final_path
+        data = json.loads(raw.decode("utf-8-sig"))
+    except (ValueError, RecursionError):
+        data = None
+    if (
+        not isinstance(data, dict)
+        or not isinstance(data.get("ok"), bool)
+        or any(not isinstance(data.get(k), str) for k in ("version", "message", "log_path"))
+    ):
+        _log.warning("Ignoring a malformed last upgrade result")
+        return None
+    return {k: data[k] for k in ("ok", "version", "message", "log_path")}
 
 
 def launch_silent_upgrade(

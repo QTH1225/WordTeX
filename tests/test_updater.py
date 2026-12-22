@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from importlib import import_module
+import hashlib
+import io
 import json
 import os
 import sys
@@ -10,12 +12,14 @@ import time
 import urllib.error
 from pathlib import Path
 
+import pytest
 from PyQt5.QtWidgets import QApplication, QMessageBox
 
 os.environ.setdefault("QT_ENABLE_HIGHDPI_SCALING", "1")
 os.environ.setdefault("QT_SCALE_FACTOR_ROUNDING_POLICY", "PassThrough")
 _app = QApplication.instance() or QApplication(sys.argv)
 
+from wordtex import updater
 from wordtex.config import WordTeXConfig
 from wordtex.ui.settings_dialog import LicenseViewerDialog, SettingsDialog
 from wordtex.updater import (
@@ -207,11 +211,10 @@ def test_settings_about_page_and_in_app_upgrade_flow(tmp_path, monkeypatch):
 
 
 def test_download_update_installer_sha256_fail_closed_and_host_check(tmp_path, monkeypatch):
-    import hashlib
-    import io
     from wordtex.updater import download_update_installer
 
     upd = import_module("wordtex.updater")
+    monkeypatch.setattr(upd, "_RETRY_DELAY_S", 0)
     payload_bytes = b"MZ" + b"X" * 2048
     good_sha = hashlib.sha256(payload_bytes).hexdigest()
 
@@ -259,12 +262,13 @@ def test_download_update_installer_sha256_fail_closed_and_host_check(tmp_path, m
         lambda *_a, **_kw: _FakeResp(payload_bytes, gh_exe),
     )
 
-    # 2. Missing SHA256SUMS.txt URL succeeds but MUST NOT falsely claim verified
+    # 2. A release without SHA256SUMS.txt is refused before anything is downloaded
     ok_nosha, msg_nosha, p_nosha = download_update_installer(
         _make_rel(gh_exe, ""), dest_dir=tmp_path / "nosha"
     )
-    assert ok_nosha and p_nosha is not None and p_nosha.exists()
+    assert not ok_nosha and p_nosha is None
     assert "未附带 SHA-256 校验文件" in msg_nosha
+    assert not (tmp_path / "nosha").exists()
 
     # 3. SHA256SUMS.txt fetch failure fails closed
     def _fail_sums(*_a, **_kw):
@@ -319,3 +323,199 @@ def test_download_update_installer_sha256_fail_closed_and_host_check(tmp_path, m
     res_san = check_latest_release(current_version="0.3.0")
     assert res_san.ok and res_san.release is not None
     assert res_san.release.html_url.startswith("https://github.com/")
+
+
+GH = "https://github.com/QTH1225/WordTeX/releases/download/v9.0.0/"
+EXE_NAME = "WordTeX-9.0.0-Setup.exe"
+PAYLOAD = b"MZ" + b"X" * 200_000
+
+
+class _Resp(io.BytesIO):
+    def __init__(self, data: bytes, url: str, declared: int | None = None) -> None:
+        super().__init__(data)
+        self._url = url
+        self.headers = {"Content-Length": str(len(data) if declared is None else declared)}
+
+    def geturl(self) -> str:
+        return self._url
+
+
+class _FakeNet:
+    """Serves scripted responses per URL and counts the requests."""
+
+    def __init__(self) -> None:
+        sums = f"{hashlib.sha256(PAYLOAD).hexdigest()}  {EXE_NAME}\n".encode()
+        self.exe = [lambda: _Resp(PAYLOAD, GH + EXE_NAME)]
+        self.sums = [lambda: _Resp(sums, GH + "SHA256SUMS.txt")]
+        self.exe_requests = 0
+        self.sums_requests = 0
+
+    def urlopen(self, req, timeout=None):
+        if req.full_url.endswith(".txt"):
+            self.sums_requests += 1
+            return self.sums[min(self.sums_requests, len(self.sums)) - 1]()
+        self.exe_requests += 1
+        return self.exe[min(self.exe_requests, len(self.exe)) - 1]()
+
+
+def _raise(exc: Exception):
+    raise exc
+
+
+@pytest.fixture
+def net(monkeypatch, tmp_path):
+    fake = _FakeNet()
+    monkeypatch.setattr(updater.urllib.request, "urlopen", fake.urlopen)
+    monkeypatch.setattr(updater, "_RETRY_DELAY_S", 0)
+    monkeypatch.setattr(updater.tempfile, "tempdir", str(tmp_path / "temp"))
+    (tmp_path / "temp").mkdir()
+    return fake
+
+
+def _release(**overrides) -> ReleaseInfo:
+    fields = dict(
+        version="9.0.0", tag_name="v9.0.0", name="", body="", html_url="", published_at="",
+        installer_name=EXE_NAME, installer_url=GH + EXE_NAME, installer_size=len(PAYLOAD),
+        sha256_url=GH + "SHA256SUMS.txt",
+    )
+    return ReleaseInfo(**{**fields, **overrides})
+
+
+def test_truncated_download_is_retried_and_never_accepted(net, tmp_path):
+    good = net.exe[0]
+    net.exe = [lambda: _Resp(PAYLOAD[:5000], GH + EXE_NAME, declared=len(PAYLOAD)), good]
+    ok, msg, path = updater.download_update_installer(_release())
+    assert ok and path.read_bytes() == PAYLOAD and "通过 SHA-256 校验" in msg
+    assert (net.exe_requests, net.sums_requests) == (2, 1)
+
+    net.exe, net.exe_requests = net.exe[:1], 0
+    ok, msg, path = updater.download_update_installer(_release(), dest_dir=tmp_path / "bad")
+    assert not ok and path is None and "不完整" in msg and net.exe_requests == 2
+    assert not list((tmp_path / "bad").iterdir())
+
+
+def test_missing_content_length_falls_back_to_release_size(net):
+    def _short():
+        resp = _Resp(PAYLOAD[:5000], GH + EXE_NAME)
+        resp.headers = {}
+        return resp
+
+    net.exe = [_short]
+    ok, msg, _ = updater.download_update_installer(_release())
+    assert not ok and "不完整" in msg
+
+
+def test_checksum_fetch_retries_without_downloading_installer_again(net):
+    net.sums = [lambda: _raise(OSError("reset")), net.sums[0]]
+    ok, _, _ = updater.download_update_installer(_release())
+    assert ok and (net.exe_requests, net.sums_requests) == (1, 2)
+
+
+@pytest.mark.parametrize("which", ["exe", "sums"])
+def test_redirect_to_untrusted_host_is_refused_without_retry(net, tmp_path, which):
+    setattr(net, which, [lambda: _Resp(PAYLOAD, "https://evil.example.com/x")])
+    ok, msg, path = updater.download_update_installer(_release())
+    assert not ok and path is None and "不受信任" in msg
+    assert getattr(net, f"{which}_requests") == 1
+    assert not list((tmp_path / "temp").iterdir())
+
+
+def test_cancel_and_locked_cleanup_return_a_result(net, monkeypatch):
+    calls = []
+
+    def _cancel_mid_download():
+        calls.append(1)
+        return len(calls) > 3
+
+    monkeypatch.setattr(Path, "unlink", lambda *_a, **_k: _raise(PermissionError("locked")))
+    ok, msg, path = updater.download_update_installer(_release(), cancel_check=_cancel_mid_download)
+    assert (ok, msg, path) == (False, "已取消下载更新。", None) and net.exe_requests == 1
+
+
+def test_any_callback_error_becomes_a_return_value(net):
+    ok, msg, path = updater.download_update_installer(
+        _release(), status_cb=lambda _s: _raise(RuntimeError("dialog closed"))
+    )
+    assert not ok and path is None and "dialog closed" in msg
+
+
+def test_cleanup_removes_only_old_folders_of_this_app(tmp_path):
+    def _folder(name: str, files: tuple, age_days: float) -> Path:
+        d = tmp_path / name
+        d.mkdir()
+        stamp = time.time() - age_days * 86400
+        for f in files:
+            (d / f).write_bytes(b"MZ")
+            os.utime(d / f, (stamp, stamp))
+        os.utime(d, (stamp, stamp))
+        return d
+
+    old = _folder("WordTeX-update-abcd1234", (EXE_NAME, EXE_NAME + ".part"), 10)
+    empty = _folder("WordTeX-update-abcd_234", (), 10)
+    kept = [
+        _folder("WordTeX-update-recent12", (EXE_NAME,), 1),
+        _folder("WordTeX-update-foreign1", (EXE_NAME, "notes.txt"), 10),
+        _folder("WordTeX-update-my-own-notes", (EXE_NAME,), 10),
+        _folder("Other-update-abcd1234", (EXE_NAME,), 10),
+    ]
+    assert updater.cleanup_stale_update_dirs(temp_root=tmp_path) == 2
+    assert not old.exists() and not empty.exists()
+    assert all(k.exists() and list(k.iterdir()) for k in kept)
+
+
+def test_new_download_cleans_up_old_folders(net, tmp_path):
+    stale = tmp_path / "temp" / "WordTeX-update-abcd1234"
+    stale.mkdir()
+    os.utime(stale, (1, 1))
+    assert updater.download_update_installer(_release())[0]
+    assert not stale.exists()
+
+
+def test_consume_last_upgrade_result():
+    folder = Path(os.environ["LOCALAPPDATA"]) / "WordTeX"
+    assert updater.consume_last_upgrade_result() is None
+    folder.mkdir()
+    result_file = folder / "last_upgrade.json"
+    good = {"ok": False, "version": "9.0.0", "message": "磁盘空间不足", "log_path": r"C:\logs\a.log"}
+    result_file.write_text(json.dumps(good, ensure_ascii=False), encoding="utf-8")
+    assert updater.consume_last_upgrade_result() == good
+    assert not result_file.exists() and updater.consume_last_upgrade_result() is None
+
+    for bad in (b"{broken", b"[1]", b"\xff\xfe", b'{"ok": true}', json.dumps({**good, "ok": "yes"}).encode()):
+        result_file.write_bytes(bad)
+        assert updater.consume_last_upgrade_result() is None
+        assert not result_file.exists()
+
+
+def test_launch_silent_upgrade_arguments(tmp_path, monkeypatch):
+    launched = []
+    monkeypatch.setattr(updater.subprocess, "Popen", lambda cmd, **kw: launched.append((cmd, kw)))
+    exe = tmp_path / EXE_NAME
+    assert updater.launch_silent_upgrade(exe, install_dir=tmp_path)[0] is False and not launched
+
+    exe.write_bytes(b"MZ")
+    target = tmp_path / "My Apps & Tools" / "WordTeX"
+    base = [str(exe), "--silent", "--install-dir", str(target), "--keep-data-location", "--no-shortcuts"]
+    assert updater.launch_silent_upgrade(exe, install_dir=target)[0]
+    assert updater.launch_silent_upgrade(exe, install_dir=target, keep_autostart=False, relaunch=False)[0]
+    assert [c for c, _ in launched] == [base, base + ["--no-autostart", "--no-launch"]]
+    assert not any(kw.get("shell") for _, kw in launched)
+
+    monkeypatch.setattr(updater.subprocess, "Popen", lambda *_a, **_k: _raise(OSError("blocked by policy")))
+    ok, msg = updater.launch_silent_upgrade(exe, install_dir=target)
+    assert not ok and "blocked by policy" in msg
+
+
+def test_resolve_upgrade_target_dir(tmp_path, monkeypatch):
+    installed, repo, recorded = (tmp_path / n for n in ("installed", "repo", "recorded"))
+    for d in (installed, repo / ".git", recorded):
+        d.mkdir(parents=True)
+    assert updater.resolve_upgrade_target_dir(installed) == (installed.resolve(), False)
+
+    monkeypatch.setattr(updater, "recorded_install_dir", lambda: recorded)
+    assert updater.resolve_upgrade_target_dir(repo) == (recorded, True)
+    # Never upgrade over a source checkout, even when the registry points at one
+    for unusable in (repo, None):
+        monkeypatch.setattr(updater, "recorded_install_dir", lambda: unusable)
+        target, is_src = updater.resolve_upgrade_target_dir(repo)
+        assert is_src and target == Path(os.environ["LOCALAPPDATA"]) / "Programs" / "WordTeX"
