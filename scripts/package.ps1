@@ -13,13 +13,7 @@ if ($initText -notmatch '__version__\s*=\s*"([^"]+)"') {
     throw '无法从 wordtex/__init__.py 解析版本号。'
 }
 $version = $Matches[1]
-
-$fwDir = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
-if (-not (Test-Path -LiteralPath $fwDir)) { $fwDir = Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319' }
-$csc = Join-Path $fwDir 'csc.exe'
-if (-not (Test-Path -LiteralPath $csc)) {
-    throw '未检测到 Windows .NET Framework 4.8 C# 编译器 (csc.exe)。'
-}
+$buildNative = Join-Path $PSScriptRoot 'build_native.ps1'
 
 $dist = Join-Path $repoRoot 'dist'
 $work = Join-Path $dist ('build-' + [Guid]::NewGuid().ToString('N').Substring(0, 10))
@@ -27,43 +21,19 @@ $stage = Join-Path $work "WordTeX-$version"
 New-Item -ItemType Directory -Path $dist, $stage -Force | Out-Null
 
 try {
-    $icoPath = Join-Path $repoRoot 'docs\assets\wordtex-logo.ico'
-    $manifestPath = Join-Path $repoRoot 'installer\setup.manifest'
-    $launcherManifestPath = Join-Path $repoRoot 'installer\launcher.manifest'
-
-    # 1. Compile native zero-console WordTeX.exe launcher
+    # 1. Compile the zero-console launcher and the payload-free uninstaller
     $launcherOut = Join-Path $stage 'WordTeX.exe'
-    $lOpts = @('/nologo', '/codepage:65001', '/optimize+', '/target:winexe',
-               '/reference:System.Windows.Forms.dll', '/reference:System.Web.Extensions.dll')
-    if (Test-Path -LiteralPath $icoPath) { $lOpts += "/win32icon:$icoPath" }
-    if (Test-Path -LiteralPath $launcherManifestPath) { $lOpts += "/win32manifest:$launcherManifestPath" }
-    elseif (Test-Path -LiteralPath $manifestPath) { $lOpts += "/win32manifest:$manifestPath" }
-    & $csc @lOpts "/out:$launcherOut" (Join-Path $repoRoot 'installer\Launcher.cs')
-    if ($LASTEXITCODE -ne 0) { throw 'WordTeX.exe 启动器编译失败。' }
+    & $buildNative -Kind Launcher -OutFile $launcherOut
     Copy-Item -LiteralPath $launcherOut -Destination (Join-Path $repoRoot 'WordTeX.exe') -Force
+    & $buildNative -Kind Setup -OutFile (Join-Path $stage 'Uninstall.exe')
 
-    # 1b. Compile lightweight payload-free Uninstall.exe (~60 KB) so installed folder never carries a bloated Setup.exe copy
-    $uninstOut = Join-Path $stage 'Uninstall.exe'
-    $uOpts = @('/nologo', '/codepage:65001', '/optimize+', '/target:winexe',
-               '/reference:System.Windows.Forms.dll', '/reference:System.Drawing.dll', '/reference:System.Web.Extensions.dll',
-               '/reference:System.IO.Compression.dll', '/reference:System.IO.Compression.FileSystem.dll')
-    if (Test-Path -LiteralPath $icoPath) { $uOpts += "/win32icon:$icoPath" }
-    if (Test-Path -LiteralPath $manifestPath) { $uOpts += "/win32manifest:$manifestPath" }
-    & $csc @uOpts "/out:$uninstOut" (Join-Path $repoRoot 'installer\Setup.cs')
-    if ($LASTEXITCODE -ne 0) { throw 'Uninstall.exe 轻量卸载器编译失败。' }
-
-    # 2. Stage payload files
-    $topFiles = @('WordTeX.pyw', 'run_WordTeX.bat', 'requirements.txt', 'pyproject.toml', 'README.md', 'LICENSE', 'Install.cmd', 'Uninstall.cmd')
+    # 2. Stage payload files (install.ps1 loads installer\InstallFiles.cs)
+    $topFiles = @('WordTeX.pyw', 'run_WordTeX.bat', 'requirements.txt', 'pyproject.toml', 'README.md', 'LICENSE', 'Install.cmd', 'Uninstall.cmd',
+                  'scripts\install.ps1', 'installer\InstallFiles.cs')
+    New-Item -ItemType Directory -Path (Join-Path $stage 'scripts'), (Join-Path $stage 'installer') -Force | Out-Null
     foreach ($f in $topFiles) {
-        $src = Join-Path $repoRoot $f
-        if (Test-Path -LiteralPath $src) {
-            Copy-Item -LiteralPath $src -Destination (Join-Path $stage $f) -Force
-        }
+        Copy-Item -LiteralPath (Join-Path $repoRoot $f) -Destination (Join-Path $stage $f) -Force
     }
-
-    $scriptsDst = Join-Path $stage 'scripts'
-    New-Item -ItemType Directory -Path $scriptsDst -Force | Out-Null
-    Copy-Item -LiteralPath (Join-Path $repoRoot 'scripts\install.ps1') -Destination (Join-Path $scriptsDst 'install.ps1') -Force
 
     $wordtexSrc = Join-Path $repoRoot 'wordtex'
     if (Test-Path -LiteralPath $wordtexSrc) {
@@ -86,7 +56,7 @@ try {
         $rtSrc = $EmbedRuntimeDir
         if (-not $rtSrc) { $rtSrc = Join-Path $repoRoot 'runtime' }
         if (-not (Test-Path -LiteralPath (Join-Path $rtSrc 'pythonw.exe'))) {
-            throw "独立运行时打包需要包含 pythonw.exe 的精简运行时目录 (-EmbedRuntimeDir)：$rtSrc"
+            throw "未找到精简运行时，请先运行 scripts\prepare_runtime.ps1，或用 -EmbedRuntimeDir 指定目录：$rtSrc"
         }
         $rtDst = Join-Path $stage 'runtime'
         Copy-Item -LiteralPath $rtSrc -Destination $rtDst -Recurse -Force
@@ -99,7 +69,7 @@ try {
     foreach ($pf in $payloadFiles) {
         $rel = $pf.FullName.Substring($stage.Length + 1).Replace('\', '/')
         $hash = (Get-FileHash -LiteralPath $pf.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-        $manifestEntries += [PSCustomObject]@{ Path = $rel; Resource = ''; Sha256 = $hash }
+        $manifestEntries += [PSCustomObject]@{ Path = $rel; Sha256 = $hash }
     }
 
     $manifestJsonPath = Join-Path $work 'manifest.json'
@@ -113,15 +83,7 @@ try {
 
     # 4. Compile standalone graphical WordTeX.Setup.exe outside $stage so portable ZIP never double-packs it
     $setupStageOut = Join-Path $work 'WordTeX.Setup.exe'
-    $sOpts = @('/nologo', '/codepage:65001', '/optimize+', '/target:winexe',
-               '/reference:System.Windows.Forms.dll', '/reference:System.Drawing.dll', '/reference:System.Web.Extensions.dll',
-               '/reference:System.IO.Compression.dll', '/reference:System.IO.Compression.FileSystem.dll',
-               "/resource:$manifestJsonPath,WordTeX.Manifest",
-               "/resource:$payloadZipPath,WordTeX.Payload.zip")
-    if (Test-Path -LiteralPath $icoPath) { $sOpts += "/win32icon:$icoPath" }
-    if (Test-Path -LiteralPath $manifestPath) { $sOpts += "/win32manifest:$manifestPath" }
-    & $csc @sOpts "/out:$setupStageOut" (Join-Path $repoRoot 'installer\Setup.cs')
-    if ($LASTEXITCODE -ne 0) { throw 'WordTeX.Setup.exe 安装向导编译失败。' }
+    & $buildNative -Kind Setup -OutFile $setupStageOut -Resource "$manifestJsonPath,WordTeX.Manifest", "$payloadZipPath,WordTeX.Payload.zip"
 
     # 5. Export dist artifacts + standalone font pack + SHA256SUMS.txt
     $pkgSuffix = if ($Standalone -and -not $PlainName) { '-Standalone' } else { '' }
@@ -152,7 +114,8 @@ New-Item -ItemType Directory -Path $dstDir -Force | Out-Null
 $dst = Join-Path $dstDir 'latinmodern-math.otf'
 Copy-Item -LiteralPath $srcFont -Destination $dst -Force
 $reg = 'HKCU:\Software\Microsoft\Windows NT\CurrentVersion\Fonts'
-New-Item -Path $reg -Force | Out-Null
+# New-Item -Force would replace an existing key and drop every other per-user font registration
+if (-not (Test-Path -LiteralPath $reg)) { New-Item -Path $reg -Force | Out-Null }
 Set-ItemProperty -LiteralPath $reg -Name 'Latin Modern Math (OpenType)' -Value $dst
 try {
     $cs = 'using System; using System.Runtime.InteropServices; public static class WtxFontBroadcast { [DllImport("gdi32.dll", CharSet = CharSet.Unicode)] public static extern int AddFontResourceW(string p); [DllImport("user32.dll", CharSet = CharSet.Auto)] public static extern IntPtr SendMessageTimeout(IntPtr h, uint m, IntPtr w, IntPtr l, uint f, uint t, out IntPtr r); }'
