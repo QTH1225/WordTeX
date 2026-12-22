@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import re
 import time
-from typing import Callable, List, Optional, Tuple
+from typing import Callable, List, Optional, Sequence, Tuple
 
 from PyQt5.QtCore import QEvent, QObject, QPoint, QRectF, QTimer, Qt, pyqtSignal
 from PyQt5.QtGui import (
@@ -36,6 +36,7 @@ from PyQt5.QtWidgets import (
 
 from wordtex.config import WordTeXConfig, WordTeXUsageStore
 from wordtex.latex_catalog import BUILTIN_ITEMS, CompletionItem, build_catalog, search_completions
+from wordtex.logger import get_logger
 from wordtex.preview_renderer import LivePreviewController
 from wordtex.ui.completion_popup import EmbeddedCompletionList
 from wordtex.ui.snippet_editor import SnippetLineEdit, force_english_input_for_hwnd
@@ -52,12 +53,14 @@ from wordtex.ui.win11_dwm import (
 )
 from wordtex.word_bridge import EditSessionContext
 
+_log = get_logger("floating_window")
+
 
 class WordTeXPopup(QWidget):
     """Vertical-IME-style single-card LaTeX bar with mirrored above/below cursor layout."""
 
     formula_submitted = pyqtSignal(str, str, object)  # (latex, mode, EditSessionContext|None)
-    xref_selected = pyqtSignal(str)                   # bookmark_name for live Word REF cross-reference
+    xref_selected = pyqtSignal(object)                # opaque cross-reference id, handed back to `WordBridge` as is
     literal_backslash_triggered = pyqtSignal()
     popup_cancelled = pyqtSignal()
 
@@ -79,6 +82,9 @@ class WordTeXPopup(QWidget):
         self.usage_store: WordTeXUsageStore = usage_store if usage_store is not None else WordTeXUsageStore()
         self._persist_usage: bool = usage_store is not None
         self._xref_provider_cb = xref_provider_cb
+        self._session_xref_items: Optional[List[CompletionItem]] = None
+        # Plain mirror of the visibility for the keyboard hook thread, which must not touch the widget
+        self.is_open: bool = False
         self._pal: ThemePalette = get_skin_palette(config.popup_skin)
         self.catalog = build_catalog(
             config.custom_macros,
@@ -112,16 +118,9 @@ class WordTeXPopup(QWidget):
         self.editor.installEventFilter(self)
         self.apply_config(config)
 
-    def set_xref_provider(self, cb: Optional[Callable[[], List[Tuple[str, str, str]]]]) -> None:
-        self._xref_provider_cb = cb
-
     def set_bottom_clearance_limit(self, logical_bottom_y: Optional[int]) -> None:
         """Optionally cap the popup's bottom edge in logical screen coordinates (e.g. above an HUD bar)."""
         self._max_bottom_override = logical_bottom_y
-
-    @property
-    def completion_popup(self) -> EmbeddedCompletionList:
-        return self.completion_list
 
     def _build_ui(self) -> None:
         self.setFixedWidth(self.CARD_WIDTH)
@@ -587,6 +586,7 @@ class WordTeXPopup(QWidget):
         phys_line_h: int = 28,
     ) -> None:
         self._edit_ctx = edit_ctx
+        self._session_xref_items = None
         if edit_ctx is not None:
             badge_txt = "编辑·编号" if getattr(edit_ctx, "was_numbered", False) else "编辑"
             self.mode_badge.setText(badge_txt)
@@ -622,9 +622,11 @@ class WordTeXPopup(QWidget):
         self._set_completion_visible([])
 
         bottom_pt = self._physical_to_logical_point(phys_x, phys_y)
-        top_pt = self._physical_to_logical_point(phys_x, phys_y - max(16, phys_line_h))
+        # Derive the caret top from the same screen: near an edge it may lie on a different monitor
+        caret_screen = QGuiApplication.screenAt(bottom_pt) or QGuiApplication.primaryScreen()
+        caret_dpr = (caret_screen.devicePixelRatio() if caret_screen is not None else 1.0) or 1.0
         self._summon_target_pt = bottom_pt
-        self._caret_top_y = top_pt.y()
+        self._caret_top_y = bottom_pt.y() - int(round(max(16, phys_line_h) / caret_dpr))
         self._flipped_above_caret = False
         self._user_dragged = False
         self._session_max_w = self.CARD_WIDTH
@@ -700,22 +702,43 @@ class WordTeXPopup(QWidget):
         self.hide()
 
     @staticmethod
-    def _physical_to_logical_point(phys_x: int, phys_y: int) -> QPoint:
-        for scr in QGuiApplication.screens():
-            dpr = scr.devicePixelRatio() or 1.0
-            geo = scr.geometry()
-            px_left = geo.left() * dpr
-            px_top = geo.top() * dpr
-            px_right = px_left + geo.width() * dpr
-            px_bot = px_top + geo.height() * dpr
-            if px_left - 50 <= phys_x <= px_right + 50 and px_top - 50 <= phys_y <= px_bot + 50:
-                lx = geo.left() + int((phys_x - px_left) / dpr)
-                ly = geo.top() + int((phys_y - px_top) / dpr)
-                return QPoint(lx, ly)
+    def _map_physical_to_logical(
+        phys_x: int,
+        phys_y: int,
+        screens: Sequence[Tuple[int, int, int, int, float]],
+    ) -> Tuple[int, int]:
+        """Map physical pixels to Qt logical coordinates for `(left, top, width, height, dpr)` screens.
 
-        primary = QGuiApplication.primaryScreen()
-        dpr = primary.devicePixelRatio() if primary else 1.0
-        return QPoint(int(phys_x / dpr), int(phys_y / dpr))
+        Qt5 reports a screen's top-left in physical pixels and only divides its size by the DPR.
+        Points outside every screen snap to the nearest one."""
+        best: Optional[Tuple[float, int, int]] = None
+        for left, top, width, height, raw_dpr in screens:
+            dpr = raw_dpr or 1.0
+            right = left + width * dpr
+            bottom = top + height * dpr
+            dx = max(left - phys_x, 0, phys_x - right + 1)
+            dy = max(top - phys_y, 0, phys_y - bottom + 1)
+            dist = dx * dx + dy * dy
+            if best is None or dist < best[0]:
+                lx = left + int((phys_x - left) / dpr)
+                ly = top + int((phys_y - top) / dpr)
+                best = (
+                    dist,
+                    min(max(lx, left), left + width - 1),
+                    min(max(ly, top), top + height - 1),
+                )
+                if dist == 0:
+                    break
+        return (best[1], best[2]) if best is not None else (phys_x, phys_y)
+
+    @classmethod
+    def _physical_to_logical_point(cls, phys_x: int, phys_y: int) -> QPoint:
+        screens = [
+            (g.left(), g.top(), g.width(), g.height(), scr.devicePixelRatio())
+            for scr in QGuiApplication.screens()
+            for g in (scr.geometry(),)
+        ]
+        return QPoint(*cls._map_physical_to_logical(phys_x, phys_y, screens))
 
     def moveEvent(self, event: QMoveEvent) -> None:
         super().moveEvent(event)
@@ -774,9 +797,12 @@ class WordTeXPopup(QWidget):
         raw = self.editor.text().strip()
         if not raw or raw == "\\":
             return None
-        now_pinned = self.usage_store.toggle_pin(raw, persist=self._persist_usage)
+        now_pinned = self.usage_store.toggle_pin(raw, persist=False)
+        saved = self.usage_store.save() if self._persist_usage else True
         self._sync_pin_button_state()
         msg = r"已收藏 ★ · \fav" if now_pinned else "已取消收藏"
+        if saved is False:
+            msg = "收藏更改未能保存到磁盘"
         self.hint_lbl.setText(msg)
         self._hint_reset_token += 1
         tok = self._hint_reset_token
@@ -892,9 +918,15 @@ class WordTeXPopup(QWidget):
                 self.toggle_pin_current_formula()
                 return True
 
-            # Recover last unsaved draft (`Ctrl + Z` when fresh / empty / single `\`)
+            # Recover last unsaved draft (`Ctrl + Z` when fresh / empty / single `\`);
+            # while there is something to undo or redo, `Ctrl + Z` is a plain undo
             if key == Qt.Key_Z and (mods & Qt.ControlModifier) and not (mods & (Qt.ShiftModifier | Qt.AltModifier)):
-                if self.editor.text().strip() in ("", "\\") and self.available_unsaved_draft():
+                if (
+                    self.editor.text().strip() in ("", "\\")
+                    and not self.editor.isUndoAvailable()
+                    and not self.editor.isRedoAvailable()
+                    and self.available_unsaved_draft()
+                ):
                     if self.restore_unsaved_draft():
                         return True
 
@@ -978,20 +1010,20 @@ class WordTeXPopup(QWidget):
         super().keyPressEvent(event)
 
     def _build_xref_candidates(self, token: str) -> List[CompletionItem]:
-        """When typing `\\ref` or `\\eqref`, query numbered equations in the active Word document."""
-        if self._xref_provider_cb is None:
+        """Once `\\ref` or `\\eqref` is fully typed, list the numbered equations of the active document.
+        The document scan runs on the UI thread, so its result is kept for the popup session."""
+        if self._xref_provider_cb is None or token.lower() not in ("\\ref", "\\eqref"):
             return []
-        t_low = token.lower()
-        if not ("\\ref".startswith(t_low) or t_low.startswith("\\ref") or "\\eqref".startswith(t_low) or t_low.startswith("\\eqref")):
-            return []
-        if len(t_low) < 3:
-            return []
+        if self._session_xref_items is not None:
+            return self._session_xref_items
+        self._session_xref_items = []
         try:
             entries = self._xref_provider_cb()
         except Exception:
+            _log.warning("Could not list numbered equations", exc_info=True)
             return []
         items: List[CompletionItem] = []
-        for idx, (num_label, bm_name, latex_summary) in enumerate(entries):
+        for idx, (num_label, xref_id, latex_summary) in enumerate(entries):
             short_tex = (latex_summary or "").strip()
             if len(short_tex) > 36:
                 short_tex = short_tex[:35] + "…"
@@ -1004,9 +1036,10 @@ class WordTeXPopup(QWidget):
                     category="交叉引用",
                     priority=120 - idx,
                     action_kind="xref",
-                    action_payload=bm_name,
+                    action_payload=xref_id,
                 )
             )
+        self._session_xref_items = items
         return items
 
     def _build_special_candidates(self, token: str) -> List[CompletionItem]:
@@ -1101,10 +1134,10 @@ class WordTeXPopup(QWidget):
             outside_after = full_txt[end_idx:].strip()
             if not outside_before and not outside_after and self._edit_ctx is None:
                 # Standalone `\ref` invocation in Word prose -> insert live linked Word REF field!
-                bm_target = item.action_payload
+                xref_id = item.action_payload
                 self.editor.clear_tabstops()
                 self.hide()
-                QTimer.singleShot(30, lambda b=bm_target: self.xref_selected.emit(b))
+                QTimer.singleShot(30, lambda x=xref_id: self.xref_selected.emit(x))
                 return
 
         if self.usage_store is not None and not item.action_kind:
@@ -1115,9 +1148,10 @@ class WordTeXPopup(QWidget):
         if self.isVisible():
             self.editor.setFocus(Qt.OtherFocusReason)
 
-    def _on_text_changed(self, text: str) -> None:
+    def _on_text_changed(self, _text: str) -> None:
+        # Read the editor: after an instant macro expansion Qt still reports the pre-expansion text
         self._sync_pin_button_state()
-        self._trigger_preview(text)
+        self._trigger_preview(self.editor.text())
 
     def _trigger_preview(self, text: str) -> None:
         if not self.config.show_live_preview:
@@ -1254,10 +1288,13 @@ class WordTeXPopup(QWidget):
         self.popup_cancelled.emit()
 
     def showEvent(self, event) -> None:
+        self.is_open = True
         super().showEvent(event)
         apply_toolwindow_exstyle(int(self.winId()))
 
     def hideEvent(self, event) -> None:
+        if not event.spontaneous():
+            self.is_open = False
         self._set_completion_visible([])
         super().hideEvent(event)
 

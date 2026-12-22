@@ -1,13 +1,12 @@
-"""Compact skin-aware LaTeX autocomplete list embedded inside the unified WordTeXPopup
-(plus backward-compatible standalone wrapper)."""
+"""Compact skin-aware LaTeX autocomplete list embedded inside the unified WordTeXPopup."""
 
 from __future__ import annotations
 
 import re
 from typing import List, Optional
 
-from PyQt5.QtCore import QModelIndex, QPoint, QRect, QRectF, QSize, Qt, pyqtSignal
-from PyQt5.QtGui import QColor, QFont, QFontMetrics, QGuiApplication, QPainter, QPen, QStandardItem, QStandardItemModel
+from PyQt5.QtCore import QModelIndex, QRect, QRectF, QSize, Qt, pyqtSignal
+from PyQt5.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen, QStandardItem, QStandardItemModel
 from PyQt5.QtWidgets import (
     QAbstractItemView,
     QListView,
@@ -23,8 +22,6 @@ from wordtex.ui.win11_dwm import (
     LIGHT_PALETTE,
     UI_FONT_CSS,
     ThemePalette,
-    apply_win11_window_frame,
-    get_palette,
     make_code_font,
     make_ui_font,
 )
@@ -67,9 +64,6 @@ class CompletionItemDelegate(QStyledItemDelegate):
 
     def set_palette(self, pal: ThemePalette) -> None:
         self.pal = pal
-
-    def set_dark(self, dark: bool) -> None:
-        self.pal = get_palette(dark)
 
     def sizeHint(self, option: QStyleOptionViewItem, index: QModelIndex) -> QSize:
         return QSize(410, COMPACT_ROW_H)
@@ -275,50 +269,3 @@ class EmbeddedCompletionList(QWidget):
             item = index.data(ROLE_COMPLETION_ITEM)
             if item is not None:
                 self.item_chosen.emit(item)
-
-
-class VSCodeCompletionPopup(EmbeddedCompletionList):
-    """Backward-compatible standalone alias preserving legacy test/import surface."""
-
-    escape_pressed = pyqtSignal()
-
-    def __init__(self, parent: QWidget | None = None, dark: bool = False) -> None:
-        super().__init__(parent, palette=get_palette(dark))
-        if parent is None:
-            self.setWindowFlags(
-                Qt.Tool
-                | Qt.FramelessWindowHint
-                | Qt.WindowStaysOnTopHint
-                | Qt.WindowDoesNotAcceptFocus
-            )
-
-    def apply_theme(self, dark: bool = False) -> None:
-        pal = get_palette(dark)
-        self.apply_palette(pal)
-        if self.isWindow():
-            apply_win11_window_frame(self, dark=pal.dark, small_corners=False, border_hex=pal.border)
-
-    def set_items(  # type: ignore[override]
-        self,
-        items: List[CompletionItem],
-        anchor_x: int | QPoint = 0,
-        parent_rect: Optional[QRect] = None,
-    ) -> None:
-        super().set_items(items)
-        if self.isWindow() and items:
-            self.reposition(anchor_x, parent_rect)
-
-    def reposition(self, anchor_x: int | QPoint, parent_rect: Optional[QRect] = None) -> None:
-        if not self._items or not self.isWindow():
-            return
-        ax = anchor_x.x() if isinstance(anchor_x, QPoint) else int(anchor_x)
-        prect = parent_rect or QRect(ax, 0, 48, 36)
-        h = self.height()
-        w = 436
-        screen = QGuiApplication.screenAt(prect.center()) or QGuiApplication.primaryScreen()
-        if screen is not None:
-            avail = screen.availableGeometry()
-            x = min(max(avail.left() + 6, ax), avail.right() - w - 6)
-            y = prect.bottom() + 6 if prect.bottom() + 6 + h <= avail.bottom() - 6 else max(avail.top() + 6, prect.top() - h - 6)
-            self.setFixedWidth(w)
-            self.move(x, y)

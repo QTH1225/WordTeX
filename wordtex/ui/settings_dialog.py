@@ -27,6 +27,7 @@ from PyQt5.QtGui import (
     QColor,
     QDesktopServices,
     QFont,
+    QIcon,
     QPainter,
     QPainterPath,
     QPalette,
@@ -74,9 +75,11 @@ from wordtex.config import (
     KNOWN_MATH_FONTS,
     MACRO_CATEGORIES,
     MACRO_EXPAND_MODES,
+    ConfigWriteBlockedError,
     WordTeXConfig,
     WordTeXUsageStore,
     bundled_font_path,
+    config_dir_has_data,
     detect_installed_math_fonts,
     ensure_bundled_fonts_loaded_in_qt,
     format_hotkey_display,
@@ -88,7 +91,7 @@ from wordtex.config import (
     set_autostart_enabled,
     split_hotkey_tokens,
 )
-from wordtex.logger import format_diagnostic_report, get_log_path
+from wordtex.logger import format_diagnostic_report, get_log_path, get_logger
 from wordtex.ui.icons import (
     FluentToggleSwitch,
     create_wordtex_icon,
@@ -126,6 +129,10 @@ from wordtex.ui.win11_dwm import (
     set_win32_window_bg_brush,
     set_window_cloaked,
 )
+
+_log = get_logger("settings_dialog")
+
+DEFAULT_STATUS_HINT = "✓ 所有更改自动实时生效，无需手动保存或重启 Word。"
 
 
 # Soft, modern Windows 11 Light palette exclusively for SettingsDialog (no thick black borders;
@@ -480,9 +487,6 @@ class MacroPreviewDelegate(QStyledItemDelegate):
         if dark != self._dark:
             self._dark = dark
 
-    def clear_cache(self) -> None:
-        self._cache.clear()
-
     @staticmethod
     def _preview_tex_for_expansion(expansion: str) -> str:
         exp = (expansion or "").strip()
@@ -696,7 +700,8 @@ class SettingsDialog(QDialog):
         ] = None,
         on_launch_upgrade_cb: Optional[Callable[[Path, Path, bool], tuple[bool, str]]] = None,
         usage_store: Optional[WordTeXUsageStore] = None,
-        auto_persist: Optional[bool] = None,
+        auto_persist: bool = True,
+        on_notify_cb: Optional[Callable[[str, str], None]] = None,
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("WordTeX 设置中心")
@@ -717,9 +722,10 @@ class SettingsDialog(QDialog):
         self._on_check_update_cb = on_check_update_cb
         self._on_download_update_cb = on_download_update_cb
         self._on_launch_upgrade_cb = on_launch_upgrade_cb
-        self._auto_persist: bool = (
-            ("PYTEST_CURRENT_TEST" not in os.environ) if auto_persist is None else bool(auto_persist)
-        )
+        self._on_notify_cb = on_notify_cb
+        self._dismissed: bool = False  # closed by the user (background downloads keep running)
+        # When False, neither `config.json` nor the autostart registry entry is written
+        self._auto_persist: bool = auto_persist
         self._loading_ui: bool = True
         self._installed_math_fonts = set(detect_installed_math_fonts())
         self._nav_buttons: List[QPushButton] = []
@@ -737,10 +743,9 @@ class SettingsDialog(QDialog):
         self._update_signals.dl_progress.connect(self._on_update_download_progress)
         self._update_signals.dl_status.connect(self._on_update_status_text)
         self._update_signals.dl_done.connect(self._on_update_download_done)
-        self._update_state: str = "idle"  # idle | checking | up_to_date | available | downloading | ready
+        self._update_state: str = "idle"  # idle | checking | up_to_date | manual | available | downloading | ready
         self._latest_release: Optional[ReleaseInfo] = None
         self._downloaded_installer: Optional[Path] = None
-        self._last_download_verified: bool = False
         self._cancel_download_flag: bool = False
 
         self._sync_native_backing_palette(self._pal)
@@ -785,6 +790,7 @@ class SettingsDialog(QDialog):
             self._apply_settings_theme(want_dark)
         self._refresh_config_dir_display()
         self._refresh_diagnostics_card()
+        self._set_status(DEFAULT_STATUS_HINT)
 
     def present_without_flash(self) -> None:
         """Present `SettingsDialog` with zero Win32/DWM initial white-frame flash:
@@ -818,9 +824,26 @@ class SettingsDialog(QDialog):
         self.activateWindow()
 
     def showEvent(self, event) -> None:
+        self._dismissed = False
         set_win32_window_bg_brush(self, self._pal.bg_window)
         super().showEvent(event)
         apply_native_window_icon(self, str(ensure_wordtex_ico_path()))
+
+    def done(self, result: int) -> None:
+        self._commit_typed_font()
+        self._dismissed = True
+        super().done(result)
+
+    def has_background_work(self) -> bool:
+        """Whether destroying this window would lose a running check / download or a finished installer."""
+        return self._update_state in ("checking", "downloading", "ready")
+
+    def cancel_background_work(self) -> None:
+        self._cancel_download_flag = True
+
+    def _set_status(self, text: str, error: bool = False) -> None:
+        self.status_hint.setStyleSheet(f"color: {self._pal.danger_text if error else self._pal.text_muted};")
+        self.status_hint.setText(text)
 
     def _build_ui(self) -> None:
         outer = QVBoxLayout(self)
@@ -887,7 +910,7 @@ class SettingsDialog(QDialog):
         foot_h.setContentsMargins(24, 11, 24, 11)
         foot_h.setSpacing(10)
 
-        self.status_hint = QLabel("✓ 所有更改自动实时生效，无需手动保存或重启 Word。")
+        self.status_hint = QLabel(DEFAULT_STATUS_HINT)
         self.status_hint.setFont(make_ui_font(12, QFont.Normal))
         foot_h.addWidget(self.status_hint, 1)
 
@@ -1099,7 +1122,7 @@ class SettingsDialog(QDialog):
                 seen.add(f)
                 suffix = " (已安装)" if f in installed_list else ""
                 self.cmb_font.addItem(f"{f}{suffix}", f)
-        self.cmb_font.currentTextChanged.connect(self._on_math_font_selection_changed)
+        self.cmb_font.currentTextChanged.connect(self._on_math_font_text_changed)
         self.cmb_font.activated.connect(self._on_font_dropdown_item_picked)
 
         self._font_row = _make_setting_row(
@@ -1950,7 +1973,7 @@ class SettingsDialog(QDialog):
         self.btn_update_action.style().polish(self.btn_update_action)
 
     def _on_update_action_clicked(self) -> None:
-        if self._update_state in ("idle", "up_to_date"):
+        if self._update_state in ("idle", "up_to_date", "manual"):
             self._start_update_check()
         elif self._update_state == "available":
             self._start_update_download()
@@ -1968,14 +1991,28 @@ class SettingsDialog(QDialog):
         self.lbl_update_status.setStyleSheet(f"color: {self._pal.text_muted};")
         self.lbl_update_status.setText("正在连接 GitHub Releases 检查最新版本...")
 
+        check = self._on_check_update_cb or (lambda: check_latest_release(current_version=__version__))
+        signals = self._update_signals
+
         def _worker() -> None:
-            if self._on_check_update_cb is not None:
-                res = self._on_check_update_cb()
-            else:
-                res = check_latest_release(current_version=__version__)
-            self._update_signals.check_done.emit(res)
+            try:
+                res = check()
+            except Exception as exc:
+                _log.exception("Update check failed")
+                res = UpdateCheckResult(
+                    ok=False, has_update=False, current_version=__version__, error=f"检查更新失败：{exc}"
+                )
+            self._emit_from_worker(signals.check_done, res)
 
         threading.Thread(target=_worker, name="WordTeXUpdateCheck", daemon=True).start()
+
+    @staticmethod
+    def _emit_from_worker(signal, *args) -> None:
+        try:
+            signal.emit(*args)
+        except RuntimeError:
+            # The window was destroyed while the application was quitting
+            _log.info("Dropped an update result: the settings window no longer exists")
 
     def _on_update_check_done(self, res: UpdateCheckResult) -> None:
         if not res.ok:
@@ -1988,13 +2025,14 @@ class SettingsDialog(QDialog):
         self._latest_release = res.release
         self.lbl_update_status.setStyleSheet(f"color: {self._pal.text_primary};")
         if res.has_update and res.release is not None:
-            self._update_state = "available"
             rel = res.release
             pub_info = f" · 发布于 {rel.published_at}" if rel.published_at else ""
             if rel.installer_url:
+                self._update_state = "available"
                 self._set_update_button_mode("立即下载升级", primary=True, enabled=True)
                 self.lbl_update_status.setText(f"● {res.message}{pub_info}")
             else:
+                self._update_state = "manual"
                 self._set_update_button_mode("重新检查", primary=False, enabled=True)
                 self.lbl_update_status.setText(f"● {res.message}{pub_info}（请前往 Releases 手动下载）")
             if rel.body:
@@ -2023,23 +2061,25 @@ class SettingsDialog(QDialog):
         self.lbl_update_status.setStyleSheet(f"color: {self._pal.text_muted};")
         self.lbl_update_status.setText(f"正在准备下载 {rel.installer_name or f'v{rel.version}'} ...")
 
+        download = self._on_download_update_cb or (
+            lambda release, progress_cb, status_cb, cancel_check: download_update_installer(
+                release, progress_cb=progress_cb, status_cb=status_cb, cancel_check=cancel_check
+            )
+        )
+        signals = self._update_signals
+
         def _worker() -> None:
-            fn_dl = self._on_download_update_cb
-            if fn_dl is not None:
-                ok, msg, path = fn_dl(
+            try:
+                ok, msg, path = download(
                     rel,
-                    lambda d, t: self._update_signals.dl_progress.emit(d, t),
-                    lambda s: self._update_signals.dl_status.emit(s),
+                    lambda d, t: self._emit_from_worker(signals.dl_progress, d, t),
+                    lambda s: self._emit_from_worker(signals.dl_status, s),
                     lambda: self._cancel_download_flag,
                 )
-            else:
-                ok, msg, path = download_update_installer(
-                    rel,
-                    progress_cb=lambda d, t: self._update_signals.dl_progress.emit(d, t),
-                    status_cb=lambda s: self._update_signals.dl_status.emit(s),
-                    cancel_check=lambda: self._cancel_download_flag,
-                )
-            self._update_signals.dl_done.emit(ok, msg, path)
+            except Exception as exc:
+                _log.exception("Update download failed")
+                ok, msg, path = False, f"下载更新失败：{exc}", None
+            self._emit_from_worker(signals.dl_done, ok, msg, path)
 
         threading.Thread(target=_worker, name="WordTeXUpdateDownload", daemon=True).start()
 
@@ -2072,26 +2112,28 @@ class SettingsDialog(QDialog):
                 f"color: {self._pal.text_muted if self._cancel_download_flag else self._pal.danger_text};"
             )
             self.lbl_update_status.setText(msg if self._cancel_download_flag else ("! " + msg))
+            if self._dismissed and not self._cancel_download_flag and self._on_notify_cb is not None:
+                self._on_notify_cb("WordTeX 更新下载失败", msg)
             return
 
         installer_path = Path(str(path_obj))
         self._downloaded_installer = installer_path
-        self._last_download_verified = ("未附带" not in msg) and ("校验" in msg or "验证" in msg)
         self._update_state = "ready"
         self.update_progress.setValue(100)
         self._set_update_button_mode("立即安装升级", primary=True, enabled=True)
         self.lbl_update_status.setStyleSheet(f"color: {self._pal.text_primary};")
         self.lbl_update_status.setText(f"✓ {msg}，点击“立即安装升级”即可自动完成更新并重启。")
+        if self._dismissed or self.isMinimized():
+            # The user went back to Word: never pop a modal dialog over their typing
+            if self._on_notify_cb is not None:
+                self._on_notify_cb("WordTeX 更新已下载", "打开设置中心的“关于与更新”页，点击“立即安装升级”即可完成更新。")
+            return
         self._confirm_and_launch_upgrade(installer_path)
 
     def _confirm_and_launch_upgrade(self, installer_path: Path) -> None:
         target_dir, is_src = resolve_upgrade_target_dir()
         rel_ver = f"v{self._latest_release.version}" if self._latest_release else "最新版本"
-        verify_note = (
-            "已下载并通过 SHA-256 完整性校验。"
-            if getattr(self, "_last_download_verified", False)
-            else "已下载（注意：该版本未附带 SHA-256 校验文件，请确认来源可信）。"
-        )
+        verify_note = "已下载并通过 SHA-256 完整性校验。"
         if is_src:
             prompt_msg = (
                 f"安装包（{rel_ver}）{verify_note}\n\n"
@@ -2110,7 +2152,7 @@ class SettingsDialog(QDialog):
             "确认升级 WordTeX",
             prompt_msg,
             QMessageBox.Yes | QMessageBox.No,
-            QMessageBox.Yes,
+            QMessageBox.No,
         )
         if ans != QMessageBox.Yes:
             return
@@ -2149,7 +2191,9 @@ class SettingsDialog(QDialog):
             self.cmb_numbering,
         ):
             cmb.currentIndexChanged.connect(lambda _idx: self._instant_apply_settings())
-        self.cmb_font.currentTextChanged.connect(lambda _t: self._instant_apply_settings())
+        # A picked font applies at once; a typed name only when editing finishes (never `A`, `As`, ...)
+        self.cmb_font.currentIndexChanged.connect(lambda _idx: self._on_math_font_committed())
+        self.cmb_font.lineEdit().editingFinished.connect(self._commit_typed_font)
         for sw in (self.sw_preview, self.sw_autopair, self.sw_display_style):
             sw.toggled.connect(lambda _c: self._instant_apply_settings())
         self.sw_autostart.toggled.connect(self._on_autostart_toggled)
@@ -2158,20 +2202,52 @@ class SettingsDialog(QDialog):
     def _on_autostart_toggled(self, checked: bool) -> None:
         if self._loading_ui:
             return
-        if self._auto_persist:
-            set_autostart_enabled(bool(checked))
-        self.status_hint.setText("✓ 开机自启设置已实时生效。")
+        if not self._auto_persist:
+            self._set_status("开机自启设置未写入系统（当前窗口不保存设置）。")
+        elif set_autostart_enabled(bool(checked)):
+            self._set_status("✓ 开机自启设置已实时生效。")
+        else:
+            self._loading_ui = True
+            self.sw_autostart.setChecked(is_autostart_enabled())
+            self._loading_ui = False
+            self._set_status("! 开机自启设置失败：无法写入系统启动项。", error=True)
+
+    def _macro_row_problems(self) -> List[tuple[int, str]]:
+        """Rows that cannot be saved. A completely empty row counts as unused."""
+        problems: List[tuple[int, str]] = []
+        for r in range(self.tbl_macros.rowCount()):
+            k_item, v_item = self.tbl_macros.item(r, 0), self.tbl_macros.item(r, 1)
+            k = (k_item.text() if k_item else "").strip()
+            v = (v_item.text() if v_item else "").strip()
+            if k and v and not k.startswith("\\"):
+                problems.append((r, f"自定义宏名 `{k}` 必须以反斜杠 `\\` 开头。"))
+        return problems
+
+    def _mark_macro_problems(self, problems: List[tuple[int, str]]) -> None:
+        bad = dict(problems)
+        was_blocked = self.tbl_macros.blockSignals(True)
+        try:
+            for r in range(self.tbl_macros.rowCount()):
+                item = self.tbl_macros.item(r, 0)
+                if item is None:
+                    continue
+                msg = bad.get(r, "")
+                if item.toolTip() != msg:
+                    # The style sheet fixes item colors, so mark the row with an icon and a tooltip
+                    item.setToolTip(msg)
+                    icon = self.style().standardIcon(QStyle.SP_MessageBoxWarning) if msg else QIcon()
+                    item.setIcon(icon)
+        finally:
+            self.tbl_macros.blockSignals(was_blocked)
 
     def _instant_apply_settings(self, silent_macro_error: bool = True) -> bool:
+        """Apply and save every control. An invalid macro row only keeps the macro table unsaved.
+        Returns whether everything, including the macros, was accepted and written."""
         if self._loading_ui:
             return False
-        macros, cats, err = self._collect_table_macros_with_categories()
-        if err or macros is None:
-            if not silent_macro_error:
-                QMessageBox.warning(self, "宏格式提示", err or "宏格式有误")
-            else:
-                self.status_hint.setText(f"提示：{err}")
-            return False
+        problems = self._macro_row_problems()
+        self._mark_macro_problems(problems)
+        macro_error = problems[0][1] if problems else ""
 
         self.config.trigger_mode = str(self.cmb_trigger.currentData() or "backslash")
         self.config.edit_hotkey = str(self.cmb_edit_hotkey.currentData() or "Ctrl+\\")
@@ -2185,18 +2261,30 @@ class SettingsDialog(QDialog):
         self.config.numbering_style = str(self.cmb_numbering.currentData() or "paren")
         self.config.show_live_preview = self.sw_preview.isChecked()
         self.config.auto_pair_braces = self.sw_autopair.isChecked()
-        self.config.custom_macros = macros
-        self.config.macro_categories = cats
-        self._update_macro_category_counts()
+        if not problems:
+            macros, cats, _err = self._collect_table_macros_with_categories()
+            self.config.custom_macros = macros or {}
+            self.config.macro_categories = cats
+            self._update_macro_category_counts()
 
+        save_error = ""
         if self._auto_persist:
             try:
                 self.config.save()
-            except OSError:
-                pass
+            except OSError as exc:
+                _log.warning("Could not save settings: %s", exc)
+                save_error = f"设置已在本次运行中生效，但未能保存：{exc}"
         self._on_save_cb(self.config)
-        self.status_hint.setText("✓ 设置更改已自动实时生效。")
-        return True
+
+        if macro_error and not silent_macro_error:
+            QMessageBox.warning(self, "宏格式提示", f"{macro_error}\n\n宏表的更改尚未保存，其他设置不受影响。")
+        if save_error:
+            self._set_status(f"! {save_error}", error=True)
+        elif macro_error:
+            self._set_status(f"! {macro_error}宏表的更改尚未保存，其他设置已生效。", error=True)
+        else:
+            self._set_status("✓ 设置更改已自动实时生效。")
+        return not macro_error and not save_error
 
     def _on_popup_skin_selected(self, skin_id: str) -> None:
         sid = normalize_skin_id(skin_id)
@@ -2228,6 +2316,7 @@ class SettingsDialog(QDialog):
             le.deselect()
             le.clearFocus()
         self.cmb_font.clearFocus()
+        self._commit_typed_font()  # re-picking the current entry after typing changes no index
 
     def _update_font_preview_strip(self, fname: str) -> None:
         clean_fam = (fname or "Cambria Math").replace('"', "").strip() or "Cambria Math"
@@ -2268,15 +2357,22 @@ class SettingsDialog(QDialog):
                 self.cmb_font.setItemText(idx, f"{fname} (已安装)")
             self._update_font_preview_strip(fname)
             self._refresh_diagnostics_card()
-            self.status_hint.setText(f"✓ {msg}")
+            self._set_status(f"✓ {msg}")
         else:
             QMessageBox.warning(self, "安装字体提示", msg)
 
-    def _on_math_font_selection_changed(self, _txt: str = "") -> None:
-        fname = self._selected_font_name()
-        self._update_font_preview_strip(fname)
-        if not self._loading_ui and hasattr(self, "_diag_rows_box"):
-            self._refresh_diagnostics_card()
+    def _on_math_font_text_changed(self, _txt: str = "") -> None:
+        self._update_font_preview_strip(self._selected_font_name())
+
+    def _on_math_font_committed(self) -> None:
+        if self._loading_ui:
+            return
+        self._instant_apply_settings()
+        self._refresh_diagnostics_card()  # reads the applied config, so it must come second
+
+    def _commit_typed_font(self) -> None:
+        if not self._loading_ui and self._selected_font_name() != self.config.math_font:
+            self._on_math_font_committed()
 
     def _apply_settings_theme(self, dark: bool) -> None:
         self._dark = dark
@@ -2650,7 +2746,7 @@ class SettingsDialog(QDialog):
             self.cmb_font.setCurrentIndex(idx_font)
         else:
             self.cmb_font.setEditText(self.config.math_font)
-        self._on_math_font_selection_changed()
+        self._on_math_font_text_changed()
 
         target_pt = float(self.config.font_size_pt)
         matched_sz_idx = -1
@@ -2718,10 +2814,6 @@ class SettingsDialog(QDialog):
             raw_cat = (c_item.text() if c_item else "").strip()
             cats[k] = raw_cat if raw_cat in MACRO_CATEGORIES else infer_macro_category(k, v)
         return macros, cats, None
-
-    def _collect_table_macros(self) -> tuple[Optional[Dict[str, str]], Optional[str]]:
-        macros, _cats, err = self._collect_table_macros_with_categories()
-        return macros, err
 
     def _make_category_table_item(self, category: str) -> QTableWidgetItem:
         it = QTableWidgetItem(category if category in MACRO_CATEGORIES else "自定义")
@@ -2823,6 +2915,11 @@ class SettingsDialog(QDialog):
         self._instant_apply_settings()
 
     def _import_macros_json(self) -> None:
+        current, cur_cats, err = self._collect_table_macros_with_categories()
+        if err:
+            # Merging into an unreadable table would drop every existing macro
+            QMessageBox.warning(self, "宏格式提示", f"{err}\n\n请先修正或删除该行，再导入。")
+            return
         path_str, _ = QFileDialog.getOpenFileName(
             self,
             "导入 WordTeX 宏配置文件",
@@ -2832,7 +2929,6 @@ class SettingsDialog(QDialog):
         if not path_str:
             return
         try:
-            current, cur_cats, _err = self._collect_table_macros_with_categories()
             merged, merged_cats, added = import_macros_bundle_from_path(
                 Path(path_str),
                 base_macros=current or {},
@@ -2842,8 +2938,8 @@ class SettingsDialog(QDialog):
             self._loading_ui = True
             self._populate_macros_table(merged, merged_cats)
             self._loading_ui = False
-            self._instant_apply_settings()
-            self.status_hint.setText(f"✓ 已导入并合并 {added} 条自定义宏（已实时生效）。")
+            if self._instant_apply_settings():
+                self._set_status(f"✓ 已导入并合并 {added} 条自定义宏（已实时生效）。")
         except Exception as exc:
             QMessageBox.warning(self, "导入宏失败", f"无法解析所选 JSON 文件：{exc}")
 
@@ -2864,7 +2960,7 @@ class SettingsDialog(QDialog):
         try:
             payload = {"app": "WordTeX", "custom_macros": macros or {}, "macro_categories": cats}
             Path(path_str).write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-            self.status_hint.setText(f"已导出 {len(macros or {})} 条宏及分类至 {Path(path_str).name}")
+            self._set_status(f"已导出 {len(macros or {})} 条宏及分类至 {Path(path_str).name}")
         except Exception as exc:
             QMessageBox.warning(self, "导出宏失败", f"写入文件失败：{exc}")
 
@@ -2873,39 +2969,54 @@ class SettingsDialog(QDialog):
         default_dir = WordTeXConfig.default_install_config_dir().resolve()
         is_local = cur_dir == default_dir
         tag = "（安装路径下默认目录）" if is_local else "（自定义迁移目录）"
-        self.lbl_cfg_dir.setText(f"当前目录：{cur_dir} {tag}")
-        self.btn_restore_local_dir.setVisible(not is_local)
+        warning = WordTeXConfig.load_warning()
+        self.lbl_cfg_dir.setText(f"当前目录：{cur_dir} {tag}" + (f"\n! {warning}" if warning else ""))
+        # While a custom folder is offline the install folder is only a temporary stand-in,
+        # so switching to it for good must stay possible
+        self.btn_restore_local_dir.setVisible(not is_local or bool(warning))
 
     def _on_migrate_config_dir(self) -> None:
-        cur_dir = WordTeXConfig.data_dir()
         chosen = QFileDialog.getExistingDirectory(
             self,
             "选择新的 WordTeX 配置存放目录",
-            str(cur_dir),
+            str(WordTeXConfig.data_dir()),
         )
-        if not chosen:
-            return
-        dest = Path(chosen).resolve()
-        if dest == cur_dir.resolve():
+        if chosen:
+            self._migrate_config_to(Path(chosen).resolve(), "配置迁移失败")
+
+    def _on_restore_config_to_install_dir(self) -> None:
+        self._migrate_config_to(WordTeXConfig.default_install_config_dir().resolve(), "迁回安装目录失败")
+
+    def _migrate_config_to(self, dest: Path, error_title: str) -> None:
+        if dest == WordTeXConfig.data_dir().resolve() and not WordTeXConfig.load_warning():
             return
 
-        # Flush current unsaved UI settings & usage history before migrating
-        self.config.save()
-        if self._usage_store is not None:
-            self._usage_store.save()
+        # Flush the in-memory state first, so that the files being moved are current
+        try:
+            self.config.save()
+            config_flushed = True
+        except ConfigWriteBlockedError:
+            config_flushed = False  # e.g. the folder is offline: choosing another one is the way out
+        except OSError as exc:
+            QMessageBox.warning(self, error_title, f"当前设置无法保存，已取消迁移：\n{exc}")
+            return
+        usage_flushed = self._usage_store is None or self._usage_store.save()
+        if not usage_flushed and config_flushed and not WordTeXConfig.load_warning():
+            QMessageBox.warning(self, error_title, "历史与收藏无法保存，已取消迁移。详情请查看日志。")
+            return
 
         adopt_existing = False
-        if (dest / "config.json").exists():
+        if config_dir_has_data(dest):
             ans = QMessageBox.question(
                 self,
                 "发现已有配置",
-                f"所选目录中已存在 `config.json`：\n{dest}\n\n"
+                f"所选目录中已存在 WordTeX 数据：\n{dest}\n\n"
                 "选“是(Yes)”直接加载该目录中的已有配置；\n"
-                "选“否(No)”将当前配置迁移并覆盖到该目录。",
+                "选“否(No)”用当前配置替换它（原文件会备份为 .bak）。",
                 QMessageBox.Yes | QMessageBox.No | QMessageBox.Cancel,
                 QMessageBox.Yes,
             )
-            if ans == QMessageBox.Cancel:
+            if ans not in (QMessageBox.Yes, QMessageBox.No):
                 return
             adopt_existing = ans == QMessageBox.Yes
 
@@ -2915,9 +3026,10 @@ class SettingsDialog(QDialog):
             remove_old_files=not adopt_existing,
         )
         if not ok:
-            QMessageBox.warning(self, "配置迁移失败", msg)
+            QMessageBox.warning(self, error_title, msg)
             return
 
+        problem = ""
         if adopt_existing:
             self.config = WordTeXConfig.load()
             if self._usage_store is not None:
@@ -2931,21 +3043,19 @@ class SettingsDialog(QDialog):
             self._loading_ui = False
             self._apply_settings_theme(self.config.theme == "dark")
             self._on_save_cb(self.config)
+            self._refresh_diagnostics_card()
+            problem = WordTeXConfig.load_warning() or ""
+        elif not (config_flushed and usage_flushed):
+            # What could not be written before now belongs in the new folder
+            try:
+                self.config.save()
+            except OSError as exc:
+                problem = f"当前设置未能保存到新目录：{exc}"
+            if self._usage_store is not None and not self._usage_store.save():
+                problem = problem or "历史与收藏未能保存到新目录，详情请查看日志。"
 
         self._refresh_config_dir_display()
-        self.status_hint.setText(msg)
-
-    def _on_restore_config_to_install_dir(self) -> None:
-        self.config.save()
-        if self._usage_store is not None:
-            self._usage_store.save()
-        default_dir = WordTeXConfig.default_install_config_dir()
-        ok, msg, _final = migrate_config_data(default_dir, adopt_existing_if_present=False, remove_old_files=True)
-        if not ok:
-            QMessageBox.warning(self, "迁回安装目录失败", msg)
-            return
-        self._refresh_config_dir_display()
-        self.status_hint.setText(msg)
+        self._set_status(f"! {msg}。{problem}" if problem else msg, error=bool(problem))
 
     def _on_click_unify_font(self) -> None:
         font_name = self._selected_font_name()
@@ -2983,7 +3093,7 @@ class SettingsDialog(QDialog):
             if self._on_diag_cb is not None:
                 diag = self._on_diag_cb()
             else:
-                from wordtex.word_bridge import check_word_uipi_and_health
+                from wordtex.host_health import check_word_uipi_and_health
 
                 diag = check_word_uipi_and_health(math_font=self._selected_font_name(), hook_active=True)
         except Exception as exc:
@@ -3076,17 +3186,18 @@ class SettingsDialog(QDialog):
         self._load_values()
         self._loading_ui = False
         self._apply_settings_theme(self.config.theme == "dark")
-        self._instant_apply_settings()
+        applied = self._instant_apply_settings()
         self._refresh_diagnostics_card()
-        self.status_hint.setText("✓ 已恢复全部默认设置并实时生效。")
+        if applied:
+            self._set_status("✓ 已恢复全部默认设置并实时生效。")
 
     def _save_and_accept(self) -> None:
         if not self._instant_apply_settings(silent_macro_error=False):
-            return
-        if self._auto_persist:
-            try:
-                self.config.save()
-            except OSError:
-                pass
-            set_autostart_enabled(self.sw_autostart.isChecked())
+            if self._macro_row_problems():
+                return
+            # Staying open would not help (e.g. the config folder is offline): say so, then close
+            QMessageBox.warning(self, "设置未能保存", self.status_hint.text().lstrip("! "))
+        # Re-register so the startup entry follows a moved or upgraded installation
+        if self._auto_persist and self.sw_autostart.isChecked() and not set_autostart_enabled(True):
+            QMessageBox.warning(self, "开机自启设置失败", "无法写入系统启动项，WordTeX 可能不会随系统启动。")
         self.accept()

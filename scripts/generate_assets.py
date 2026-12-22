@@ -39,7 +39,7 @@ from wordtex.preview_renderer import render_latex_preview_image
 from wordtex.ui.floating_window import WordTeXPopup
 from wordtex.ui.settings_dialog import SettingsDialog
 from wordtex.ui.win11_dwm import configure_font_fallbacks, make_ui_font
-from wordtex.word_bridge import check_word_uipi_and_health
+from wordtex.host_health import check_word_uipi_and_health
 
 
 def render_brand_logo_qimage(size: int = 256) -> QImage:

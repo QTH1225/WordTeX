@@ -66,6 +66,11 @@ try:
     _u32.GetWindowThreadProcessId.restype = wintypes.DWORD
     _k32.GetCurrentThreadId.argtypes = []
     _k32.GetCurrentThreadId.restype = wintypes.DWORD
+    # Without these types the pseudo handle (-1) is truncated to 32 bits and the calls below fail
+    _k32.GetCurrentProcess.argtypes = []
+    _k32.GetCurrentProcess.restype = wintypes.HANDLE
+    _k32.SetProcessWorkingSetSize.argtypes = [wintypes.HANDLE, ctypes.c_size_t, ctypes.c_size_t]
+    _k32.SetProcessWorkingSetSize.restype = wintypes.BOOL
     _u32.AttachThreadInput.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.BOOL]
     _u32.AttachThreadInput.restype = wintypes.BOOL
     _u32.AllowSetForegroundWindow.argtypes = [wintypes.DWORD]
@@ -120,20 +125,19 @@ except Exception:
     _set_class_long_ptr = None
 
 
-def trim_process_working_set() -> None:
-    """Gently trim unused OS working-set pages while WordTeX sits idle in the system tray."""
+def trim_process_working_set() -> bool:
+    """Gently trim unused OS working-set pages while WordTeX sits idle in the system tray.
+    Returns whether Windows accepted the request."""
     if sys.platform != "win32" or _k32 is None:
-        return
+        return False
     try:
         import gc
         gc.collect()
-        hproc = ctypes.windll.kernel32.GetCurrentProcess()
-        try:
-            ctypes.windll.psapi.EmptyWorkingSet(hproc)
-        except Exception:
-            ctypes.windll.kernel32.SetProcessWorkingSetSize(hproc, ctypes.c_size_t(-1), ctypes.c_size_t(-1))
+        # `(SIZE_T)-1` twice asks Windows to empty the working set (same effect as `EmptyWorkingSet`)
+        everything = ctypes.c_size_t(-1)
+        return bool(_k32.SetProcessWorkingSetSize(_k32.GetCurrentProcess(), everything, everything))
     except Exception:
-        pass
+        return False
 
 
 def apply_toolwindow_exstyle(hwnd: int) -> None:
@@ -666,16 +670,6 @@ def normalize_skin_id(theme_setting: str) -> str:
 
 def get_skin_palette(theme_setting: str) -> ThemePalette:
     return SKIN_MAP[normalize_skin_id(theme_setting)]
-
-
-def resolve_is_dark(theme_setting: str) -> bool:
-    return get_skin_palette(theme_setting).dark
-
-
-def get_palette(dark_or_skin: bool | str) -> ThemePalette:
-    if isinstance(dark_or_skin, str):
-        return get_skin_palette(dark_or_skin)
-    return DARK_PALETTE if dark_or_skin else LIGHT_PALETTE
 
 
 UI_FONT_CSS = '"Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif'

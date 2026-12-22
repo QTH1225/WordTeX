@@ -308,6 +308,8 @@ class SnippetLineEdit(QLineEdit):
         self._active_stop_idx: int = -1
         self._prev_text: str = ""
         self._internal_change: bool = False
+        self._redo_was_available: bool = False
+        self._last_query_state: Optional[Tuple[str, int]] = None
 
         self._history: List[str] = []
         self._history_idx: int = -1
@@ -392,8 +394,11 @@ class SnippetLineEdit(QLineEdit):
         self._active_stop_idx = -1
         self._history_idx = -1
         self._history_draft = initial_text
+        # `setText` deliberately drops the undo stack here: undo must never reach a previous session.
         self.setText(initial_text)
         self._prev_text = initial_text
+        self._redo_was_available = False
+        self._last_query_state = None
         self._opened_with_backslash = opened_via_backslash
         self._untouched_since_open = opened_via_backslash and (initial_text == "\\")
         if select_all and initial_text:
@@ -404,6 +409,27 @@ class SnippetLineEdit(QLineEdit):
         self._disable_win32_ime()
         self._emit_tabstop_hint()
         self._update_backslash_query()
+
+    def _separate_undo_step(self) -> None:
+        """Close the current undo group. `QLineEdit` only does so when the cursor moves,
+        so nudge it one character and back (callers hold `_internal_change`)."""
+        if not self.text():
+            return
+        pos = self.cursorPosition()
+        self.setCursorPosition(pos - 1 if pos > 0 else 1)
+        self.setCursorPosition(pos)
+
+    def _replace_range(self, start: int, end: int, replacement: str) -> None:
+        """Replace `[start:end]` as one undoable step (`setText` would wipe the undo stack).
+        Callers hold `_internal_change` and reposition the cursor / tabstops afterwards."""
+        self.setCursorPosition(end)
+        self._separate_undo_step()
+        if end > start:
+            self.setSelection(start, end - start)
+        self.insert(replacement)
+        self._separate_undo_step()
+        self._prev_text = self.text()
+        self._redo_was_available = self.isRedoAvailable()
 
     def has_active_tabstops(self) -> bool:
         return 0 <= self._active_stop_idx < len(self._tabstops)
@@ -447,12 +473,11 @@ class SnippetLineEdit(QLineEdit):
         self._untouched_since_open = False
         self._tabstops.clear()
         self._active_stop_idx = -1
-        self.setText(chosen)
-        self._prev_text = chosen
+        self._replace_range(0, len(self.text()), chosen)
         self.setCursorPosition(len(chosen))
         self._internal_change = False
         self._emit_tabstop_hint()
-        self.backslash_query_changed.emit("", -1)
+        self._clear_backslash_query()
         return True
 
     def paste(self) -> None:
@@ -468,9 +493,16 @@ class SnippetLineEdit(QLineEdit):
     def apply_completion_snippet(self, token_start: int, token_end: int, snippet: str) -> None:
         """Replace `[token_start:token_end]` with parsed `snippet`, preserving outer
         snippet placeholders cleanly when autocompleting inside `$1` / `$2`."""
-        current = self.text()
         clean_ins, local_stops = parse_snippet_template(snippet)
-        new_text = current[:token_start] + clean_ins + current[token_end:]
+        self._insert_parsed_snippet(token_start, token_end, clean_ins, local_stops)
+
+    def _insert_parsed_snippet(
+        self,
+        token_start: int,
+        token_end: int,
+        clean_ins: str,
+        local_stops: List[TabStopAnchor],
+    ) -> None:
         delta = len(clean_ins) - (token_end - token_start)
 
         prior_outer: List[TabStopAnchor] = []
@@ -502,8 +534,7 @@ class SnippetLineEdit(QLineEdit):
 
         self._internal_change = True
         self._untouched_since_open = False
-        self.setText(new_text)
-        self._prev_text = new_text
+        self._replace_range(token_start, token_end, clean_ins)
 
         target_len = 0
         if local_non_zero:
@@ -550,7 +581,7 @@ class SnippetLineEdit(QLineEdit):
             self.setCursorPosition(target_pos)
         self._internal_change = False
         self._emit_tabstop_hint()
-        self.backslash_query_changed.emit("", -1)
+        self._clear_backslash_query()
 
     def _find_structural_jump_target(self, forward: bool = True) -> Optional[int]:
         """Smart LaTeX structural navigation when no snippet tabstops are active:
@@ -699,6 +730,21 @@ class SnippetLineEdit(QLineEdit):
         if self._internal_change:
             return
         self._untouched_since_open = False
+        redo_available = self.isRedoAvailable()
+        came_from_undo_stack = redo_available or self._redo_was_available
+        self._redo_was_available = redo_available
+        if came_from_undo_stack:
+            # Undo / redo (keyboard or context menu) can change several places at once, so saved
+            # placeholder offsets are meaningless; Tab falls back to structural `{}` navigation.
+            if self._tabstops:
+                self.clear_tabstops()
+            token, tok_start, tok_end = self.get_active_backslash_token()
+            if token and self.selectedText() == token and self.selectionStart() == tok_start:
+                # Undoing a completion re-selects the typed prefix; the next key must extend it.
+                self._internal_change = True
+                self.setCursorPosition(tok_end)
+                self._internal_change = False
+
         cpos = self.cursorPosition()
         change_start, old_change_end, delta = _compute_edit_interval(self._prev_text, new_text, cpos)
 
@@ -759,8 +805,17 @@ class SnippetLineEdit(QLineEdit):
         self._update_backslash_query()
 
     def _update_backslash_query(self) -> None:
+        # One keystroke fires both `textEdited` and `cursorPositionChanged`; query only once.
+        state = (self.text(), self.cursorPosition())
+        if state == self._last_query_state:
+            return
+        self._last_query_state = state
         token, start, _end = self.get_active_backslash_token()
         self.backslash_query_changed.emit(token, start)
+
+    def _clear_backslash_query(self) -> None:
+        self._last_query_state = None
+        self.backslash_query_changed.emit("", -1)
 
     def _emit_tabstop_hint(self) -> None:
         editable_stops = [
@@ -834,12 +889,10 @@ class SnippetLineEdit(QLineEdit):
             surround_pairs = {"{": ("{", "}"), "(": ("(", ")"), "[": ("[", "]")}
             if ch in surround_pairs:
                 o_ch, c_ch = surround_pairs[ch]
-                cur = self.text()
                 wrapped = f"{o_ch}{sel_txt}{c_ch}"
-                new_t = cur[:sel_start] + wrapped + cur[sel_end:]
                 self._internal_change = True
                 self._untouched_since_open = False
-                self.setText(new_t)
+                self._replace_range(sel_start, sel_end, wrapped)
                 new_cpos = sel_start + len(wrapped)
                 self.setCursorPosition(new_cpos)
                 if self._tabstops:
@@ -849,25 +902,23 @@ class SnippetLineEdit(QLineEdit):
                             stop.length = 0
                         elif stop.pos >= sel_end:
                             stop.pos += 2
-                self._prev_text = new_t
                 self._internal_change = False
                 self._update_backslash_query()
                 event.accept()
                 return
 
             if ch == "/":
-                # Escape any accidental `$digit` inside numerator before snippet parse, then restore
-                token_guard = "\x01"
-                guarded_num = sel_txt.replace("$", token_guard)
-                self.apply_completion_snippet(sel_start, sel_end, rf"\frac{{{guarded_num}}}{{$1}}$0")
-                if token_guard in self.text():
-                    cpos_now = self.cursorPosition()
-                    restored = self.text().replace(token_guard, "$")
-                    self._internal_change = True
-                    self.setText(restored)
-                    self._prev_text = restored
-                    self.setCursorPosition(cpos_now)
-                    self._internal_change = False
+                # Build the stops directly: the numerator is user text and may contain `$digit`
+                fraction = rf"\frac{{{sel_txt}}}{{}}"
+                self._insert_parsed_snippet(
+                    sel_start,
+                    sel_end,
+                    fraction,
+                    [
+                        TabStopAnchor(index=1, pos=len(fraction) - 1),
+                        TabStopAnchor(index=0, pos=len(fraction), is_final_exit=True),
+                    ],
+                )
                 event.accept()
                 return
 
@@ -878,11 +929,13 @@ class SnippetLineEdit(QLineEdit):
             is_escaped = _is_char_escaped(txt, cpos)
 
             if ch == "{" and not is_escaped:
+                self._internal_change = True
+                self._separate_undo_step()  # so one undo removes `{}` but keeps earlier typing
+                self._internal_change = False
                 super().keyPressEvent(event)
-                cur = self.text()
                 p = self.cursorPosition()
                 self._internal_change = True
-                self.setText(cur[:p] + "}" + cur[p:])
+                self.insert("}")
                 self.setCursorPosition(p)
                 if self._tabstops:
                     for idx, stop in enumerate(self._tabstops):
@@ -906,8 +959,7 @@ class SnippetLineEdit(QLineEdit):
                 and not _is_char_escaped(txt, cpos - 1)
             ):
                 self._internal_change = True
-                new_t = txt[: cpos - 1] + txt[cpos + 1 :]
-                self.setText(new_t)
+                self._replace_range(cpos - 1, cpos + 1, "")
                 self.setCursorPosition(cpos - 1)
                 if self._tabstops:
                     for idx, stop in enumerate(self._tabstops):
@@ -917,7 +969,6 @@ class SnippetLineEdit(QLineEdit):
                             stop.pos = max(0, stop.pos - 2)
                         elif stop.pos == cpos:
                             stop.pos = max(0, cpos - 1)
-                self._prev_text = new_t
                 self._internal_change = False
                 self._update_backslash_query()
                 event.accept()

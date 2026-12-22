@@ -5,73 +5,9 @@ from __future__ import annotations
 import struct
 from pathlib import Path
 
-from PyQt5.QtCore import QBuffer, QIODevice, QPointF, QPropertyAnimation, QRectF, QSize, Qt, pyqtProperty
-from PyQt5.QtGui import QColor, QFont, QIcon, QImage, QPainter, QPainterPath, QPen, QPixmap
-from PyQt5.QtWidgets import QAbstractButton, QApplication, QWidget
-
-
-def _current_dpr() -> float:
-    scr = QApplication.primaryScreen()
-    return max(2.0, scr.devicePixelRatio() if scr else 2.0)
-
-
-def create_wordtex_brand_pixmap(
-    size: int = 32,
-    paused: bool = False,
-    bg_hex: str = "#FFFFFF",
-    fg_hex: str = "#111111",
-) -> QPixmap:
-    """Render a crisp @2x/@3x vector brand icon tinted to the active skin."""
-    dpr = _current_dpr()
-    px = int(round(size * dpr))
-    pix = QPixmap(px, px)
-    pix.fill(Qt.transparent)
-
-    p = QPainter(pix)
-    p.setRenderHint(QPainter.Antialiasing, True)
-    p.setRenderHint(QPainter.TextAntialiasing, True)
-    p.scale(dpr, dpr)
-
-    stroke_w = max(1.4, size * 0.08)
-    pad = stroke_w * 0.5 + size * 0.04
-    rect = QRectF(pad, pad, size - 2 * pad, size - 2 * pad)
-    radius = size * 0.22
-
-    bg_col = QColor("#E5E5E5") if paused else QColor(bg_hex)
-    fg_col = QColor("#737373") if paused else QColor(fg_hex)
-
-    border_pen = QPen(fg_col, stroke_w)
-    border_pen.setJoinStyle(Qt.RoundJoin)
-    p.setPen(border_pen)
-    p.setBrush(bg_col)
-    p.drawRoundedRect(rect, radius, radius)
-
-    # Crisp geometric Sigma `∑` path in pure ink-black
-    pen = QPen(fg_col, max(1.6, size * 0.085))
-    pen.setCapStyle(Qt.RoundCap)
-    pen.setJoinStyle(Qt.RoundJoin)
-    p.setPen(pen)
-
-    left = size * 0.31
-    right = size * 0.69
-    top = size * 0.27
-    bot = size * 0.73
-    mid_x = size * 0.50
-    mid_y = size * 0.50
-
-    path = QPainterPath()
-    path.moveTo(right, top + size * 0.04)
-    path.lineTo(right, top)
-    path.lineTo(left, top)
-    path.lineTo(mid_x, mid_y)
-    path.lineTo(left, bot)
-    path.lineTo(right, bot)
-    path.lineTo(right, bot - size * 0.04)
-    p.drawPath(path)
-
-    p.end()
-    pix.setDevicePixelRatio(dpr)
-    return pix
+from PyQt5.QtCore import QBuffer, QIODevice, QPropertyAnimation, QRectF, QSize, Qt, pyqtProperty
+from PyQt5.QtGui import QColor, QIcon, QImage, QPainter, QPainterPath, QPen, QPixmap
+from PyQt5.QtWidgets import QAbstractButton, QWidget
 
 
 def _render_brand_qimage_1x(
@@ -182,83 +118,6 @@ def create_wordtex_icon(paused: bool = False, bg_hex: str = "#FFFFFF", fg_hex: s
     for sz in (16, 20, 24, 32, 48, 64, 128, 256):
         icon.addPixmap(QPixmap.fromImage(_render_brand_qimage_1x(sz, paused=paused, bg_hex=bg_hex, fg_hex=fg_hex)))
     return icon
-
-
-def render_line_icon(kind: str, color_hex: str, size: int = 16) -> QPixmap:
-    """Draw razor-sharp 1.5px-stroke monochrome Fluent line icons at HiDPI."""
-    dpr = _current_dpr()
-    px = int(round(size * dpr))
-    pix = QPixmap(px, px)
-    pix.fill(Qt.transparent)
-
-    p = QPainter(pix)
-    p.setRenderHint(QPainter.Antialiasing, True)
-    p.scale(dpr, dpr)
-
-    col = QColor(color_hex)
-    pen = QPen(col, 1.5)
-    pen.setCapStyle(Qt.RoundCap)
-    pen.setJoinStyle(Qt.RoundJoin)
-    p.setPen(pen)
-    p.setBrush(Qt.NoBrush)
-
-    s = float(size)
-    if kind == "formula":
-        # Stylized `fx` / Sigma symbol
-        path = QPainterPath()
-        path.moveTo(s * 0.75, s * 0.22)
-        path.lineTo(s * 0.25, s * 0.22)
-        path.lineTo(s * 0.52, s * 0.50)
-        path.lineTo(s * 0.25, s * 0.78)
-        path.lineTo(s * 0.75, s * 0.78)
-        p.drawPath(path)
-    elif kind == "font":
-        # Crisp `Aa` glyph
-        f = QFont("Segoe UI", 1)
-        f.setPixelSize(int(s * 0.76))
-        f.setWeight(QFont.DemiBold)
-        p.setFont(f)
-        p.drawText(QRectF(0, -1, s, s), Qt.AlignCenter, "Aa")
-    elif kind == "settings":
-        # Minimalist gear / sliders icon (3 horizontal tuning sliders like modern apps)
-        for idx, (y_frac, knob_x) in enumerate([(0.26, 0.36), (0.50, 0.66), (0.74, 0.42)]):
-            y = s * y_frac
-            cx = s * knob_x
-            p.drawLine(QPointF(s * 0.16, y), QPointF(cx - 2.2, y))
-            p.drawLine(QPointF(cx + 2.2, y), QPointF(s * 0.84, y))
-            p.drawEllipse(QPointF(cx, y), 2.0, 2.0)
-    elif kind == "macro":
-        # Code brackets `{ }` / `</>`
-        path = QPainterPath()
-        path.moveTo(s * 0.36, s * 0.24)
-        path.lineTo(s * 0.18, s * 0.50)
-        path.lineTo(s * 0.36, s * 0.76)
-        path.moveTo(s * 0.64, s * 0.24)
-        path.lineTo(s * 0.82, s * 0.50)
-        path.lineTo(s * 0.64, s * 0.76)
-        p.drawPath(path)
-    elif kind == "keyboard":
-        p.drawRoundedRect(QRectF(s * 0.12, s * 0.24, s * 0.76, s * 0.52), 2.5, 2.5)
-        p.drawLine(QPointF(s * 0.32, s * 0.60), QPointF(s * 0.68, s * 0.60))
-        for x_f in (0.28, 0.50, 0.72):
-            p.drawPoint(QPointF(s * x_f, s * 0.41))
-    elif kind == "quit":
-        # Clean power icon
-        p.drawArc(QRectF(s * 0.20, s * 0.22, s * 0.60, s * 0.60), 130 * 16, 280 * 16)
-        p.drawLine(QPointF(s * 0.50, s * 0.14), QPointF(s * 0.50, s * 0.48))
-    elif kind == "pause":
-        p.drawLine(QPointF(s * 0.36, s * 0.26), QPointF(s * 0.36, s * 0.74))
-        p.drawLine(QPointF(s * 0.64, s * 0.26), QPointF(s * 0.64, s * 0.74))
-    elif kind == "check":
-        path = QPainterPath()
-        path.moveTo(s * 0.20, s * 0.52)
-        path.lineTo(s * 0.42, s * 0.74)
-        path.lineTo(s * 0.80, s * 0.28)
-        p.drawPath(path)
-
-    p.end()
-    pix.setDevicePixelRatio(dpr)
-    return pix
 
 
 class FluentToggleSwitch(QAbstractButton):

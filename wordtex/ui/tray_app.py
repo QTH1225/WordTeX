@@ -1,18 +1,18 @@
 """Lightweight system tray controller for WordTeX with on-demand lazy loading.
 
-Keeps idle memory minimal (~15-25 MB working set) by deferring `OMMLEngine`,
-`WordBridge`, `WordTeXPopup`, `TrayFlyoutMenu`, and `SettingsDialog` allocation
-until the user actually invokes them."""
+Keeps idle memory minimal by deferring `OMMLEngine`, `WordBridge`, and `WordTeXPopup` until
+Word / WPS is running (they are then warmed up so the first trigger opens quickly), and
+`TrayFlyoutMenu` and `SettingsDialog` until the user opens them."""
 
 from __future__ import annotations
 
-import inspect
-from typing import TYPE_CHECKING, Any, Optional, Tuple
+import ctypes
+from typing import TYPE_CHECKING, Any, List, Optional, Tuple
 
-from PyQt5.QtCore import QTimer
+from PyQt5.QtCore import Qt, QTimer
 from PyQt5.QtGui import QCursor
 from PyQt5.QtNetwork import QLocalServer
-from PyQt5.QtWidgets import QApplication, QSystemTrayIcon
+from PyQt5.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon
 
 from wordtex import __version__
 from wordtex.config import WordTeXConfig, WordTeXUsageStore, format_hotkey_display
@@ -25,10 +25,19 @@ from wordtex.ui.win11_dwm import trim_process_working_set
 IPC_SERVER_NAME = "WordTeX_IPC_v1"
 _log = get_logger("tray_app")
 
+# How often to look for a Word / WPS window until the popup has been warmed up
+PREWARM_POLL_MS = 3000
+# A closed settings window is kept this long for a fast reopen, then destroyed to free its memory
+SETTINGS_RELEASE_MS = 60_000
+
 if TYPE_CHECKING:
     from wordtex.ui.floating_window import WordTeXPopup
     from wordtex.ui.tray_flyout import TrayFlyoutMenu
     from wordtex.word_bridge import EditSessionContext, WordBridge
+
+
+def _is_word_window_present() -> bool:
+    return bool(ctypes.windll.user32.FindWindowW("OpusApp", None))
 
 
 class WordTeXTrayApp:
@@ -45,19 +54,36 @@ class WordTeXTrayApp:
         self._flyout: Optional["TrayFlyoutMenu"] = None
         self._settings_dlg: Optional[Any] = None
         self._ipc_server: Optional[QLocalServer] = None
+        self._quitting: bool = False
+
+        self._notices: List[Tuple[str, str, QSystemTrayIcon.MessageIcon, int]] = []
+        self._notice_timer = self._make_timer(self._show_next_notice)
+        self._prewarm_timer = self._make_timer(self._prewarm_step)
+        self._settings_release_timer = self._make_timer(self._release_settings_dialog)
 
         self.hook = WordKeyboardHook(
             trigger_mode=self.config.trigger_mode,
-            is_popup_visible_cb=lambda: (self._popup is not None and self._popup.isVisible()),
+            is_popup_visible_cb=self._is_popup_open,
             edit_hotkey=self.config.edit_hotkey,
         )
 
-        # Wire keyboard hook signals
-        self.hook.backslash_triggered.connect(self.on_word_backslash)
-        self.hook.dollar_triggered.connect(self.on_word_dollar)
-        self.hook.edit_hotkey_triggered.connect(self.on_word_edit_or_new)
+        # The hook emits from its own thread; the slots must run on the UI thread
+        self.hook.backslash_triggered.connect(self.on_word_backslash, Qt.QueuedConnection)
+        self.hook.dollar_triggered.connect(self.on_word_dollar, Qt.QueuedConnection)
+        self.hook.edit_hotkey_triggered.connect(self.on_word_edit_or_new, Qt.QueuedConnection)
 
         self._setup_tray()
+
+    def _make_timer(self, slot) -> QTimer:
+        timer = QTimer(self.app)
+        timer.setSingleShot(True)
+        timer.timeout.connect(slot)
+        return timer
+
+    def _is_popup_open(self) -> bool:
+        """Called from the keyboard hook thread: reads plain Python attributes only."""
+        popup = self._popup
+        return popup is not None and popup.is_open
 
     @property
     def usage_store(self) -> WordTeXUsageStore:
@@ -164,36 +190,101 @@ class WordTeXTrayApp:
 
         if ok:
             _log.info("Keyboard hook active (mode=%s, hotkey=%s)", self.config.trigger_mode, self.config.edit_hotkey)
-            self.tray.showMessage(
-                "WordTeX 已就绪",
-                f"在 Word / WPS 正文中{trig_desc}即可输入 LaTeX 公式（字体：{self.config.math_font}）。",
-                QSystemTrayIcon.Information,
-                2200,
-            )
         else:
             _log.warning("Failed to register global keyboard hook")
-            self.tray.showMessage(
+            self._notify(
                 "WordTeX 键盘钩子注册失败",
                 "未能注册全局键盘监听，请检查安全软件设置。",
                 QSystemTrayIcon.Warning,
                 4000,
             )
-        # Release one-time startup pages back to Windows once idle in tray & run silent UIPI check
-        QTimer.singleShot(1400, trim_process_working_set)
-        QTimer.singleShot(2600, self._silent_uipi_health_check)
+        reported = self._report_startup_results()
+        if ok and not reported:
+            self._notify(
+                "WordTeX 已就绪",
+                f"在 Word / WPS 正文中{trig_desc}即可输入 LaTeX 公式（字体：{self.config.math_font}）。",
+                QSystemTrayIcon.Information,
+                2200,
+            )
+        QTimer.singleShot(2600, self._finish_startup)
+
+    def _notify(self, title: str, message: str, icon=QSystemTrayIcon.Information, duration_ms: int = 4500) -> None:
+        """Show a tray message once earlier ones had their time (a new message replaces the old one)."""
+        self._notices.append((title, message, icon, duration_ms))
+        if not self._notice_timer.isActive():
+            self._show_next_notice()
+
+    def _show_next_notice(self) -> None:
+        if self._notices and not self._quitting:
+            title, message, icon, duration_ms = self._notices.pop(0)
+            self.tray.showMessage(title, message, icon, duration_ms)
+            self._notice_timer.start(duration_ms)
+
+    def _report_startup_results(self) -> bool:
+        """Tell the user about configuration problems and the outcome of the last silent upgrade."""
+        _ = self.usage_store  # load it first, so that `load_warning()` also covers `usage.json`
+        reported = False
+        warning = WordTeXConfig.load_warning()
+        if warning:
+            self._notify("WordTeX 配置提示", warning, QSystemTrayIcon.Warning, 8000)
+            reported = True
+
+        from wordtex.updater import consume_last_upgrade_result
+
+        try:
+            result = consume_last_upgrade_result()
+        except Exception:
+            _log.exception("Could not read the last upgrade result")
+            result = None
+        if result is not None:
+            version = result["version"] or __version__
+            if result["ok"]:
+                self._notify("WordTeX 升级完成", f"已升级到 v{str(version).lstrip('vV')}。", duration_ms=2500)
+            else:
+                text = str(result["message"] or "升级未完成。")
+                if result["log_path"]:
+                    text += f"\n日志：{result['log_path']}"
+                self._notify("WordTeX 升级失败", text, QSystemTrayIcon.Warning, 8000)
+            reported = True
+        return reported
+
+    def _finish_startup(self) -> None:
+        if self._quitting:
+            return
+        self._silent_uipi_health_check()
+        # Release one-time startup pages back to Windows, then wait for Word before loading more
+        trim_process_working_set()
+        self._prewarm_step()
+
+    def _prewarm_step(self) -> None:
+        """Load the bridge and popup in short steps once Word / WPS is open.
+
+        Warmed up they cost about 14-17 MB of private memory, so nothing is loaded while Word is
+        closed; a trigger during that time still works, the hook just holds the keys a bit longer."""
+        if self._quitting or self._popup is not None:
+            return
+        try:
+            if not _is_word_window_present():
+                self._prewarm_timer.start(PREWARM_POLL_MS)
+                return
+            if self._bridge is None:
+                _ = self.bridge
+                self._prewarm_timer.start(50)
+                return
+            _ = self.popup
+        except Exception:
+            # Not retried: the first trigger loads the same parts and reports the error
+            _log.exception("Could not warm up the formula popup")
+            return
+        QTimer.singleShot(600, trim_process_working_set)
 
     def _silent_uipi_health_check(self) -> None:
         try:
-            from wordtex.word_bridge import check_word_uipi_and_health
-
-            diag = check_word_uipi_and_health(
-                math_font=self.config.math_font,
-                hook_active=self.hook.is_active,
-            )
+            diag = self._run_diagnostics_snapshot()
             if diag.get("uipi_mismatch"):
                 host_label = str(diag.get("host_name") or "Word / WPS")
                 _log.warning("UIPI elevation mismatch detected for host: %s", host_label)
-                self.tray.showMessage(
+                self._notify(
                     "WordTeX 权限隔离提示 (UIPI)",
                     f"检测到 {host_label} 以管理员身份运行，Windows 安全隔离会拦截普通权限进程的快捷键；建议以相同权限启动 WordTeX。",
                     QSystemTrayIcon.Warning,
@@ -203,56 +294,77 @@ class WordTeXTrayApp:
             _log.debug("Silent UIPI health check skipped: %s", exc)
 
     def on_word_backslash(self) -> None:
-        px, py, ph = self.bridge.get_caret_screen_rect()
-        self.popup.summon(px, py, initial_text="\\", opened_via_backslash=True, edit_ctx=None, phys_line_h=ph)
+        try:
+            px, py, ph = self.bridge.get_caret_screen_rect()
+            self.popup.summon(px, py, initial_text="\\", opened_via_backslash=True, edit_ctx=None, phys_line_h=ph)
+        finally:
+            self.hook.notify_trigger_handled()
 
     def on_word_dollar(self) -> None:
-        px, py, ph = self.bridge.get_caret_screen_rect()
-        self.popup.summon(px, py, initial_text="", opened_via_backslash=False, edit_ctx=None, phys_line_h=ph)
+        try:
+            px, py, ph = self.bridge.get_caret_screen_rect()
+            self.popup.summon(px, py, initial_text="", opened_via_backslash=False, edit_ctx=None, phys_line_h=ph)
+        finally:
+            self.hook.notify_trigger_handled()
 
     def on_word_edit_or_new(self) -> None:
-        ctx = self.bridge.inspect_equation_for_reedit()
-        px, py, ph = self.bridge.get_caret_screen_rect()
-        if ctx is not None:
-            self.popup.summon(px, py, initial_text=ctx.original_latex, opened_via_backslash=False, edit_ctx=ctx, phys_line_h=ph)
-        else:
-            self.popup.summon(px, py, initial_text="", opened_via_backslash=False, edit_ctx=None, phys_line_h=ph)
+        try:
+            ctx = self.bridge.inspect_equation_for_reedit()
+            px, py, ph = self.bridge.get_caret_screen_rect()
+            text = ctx.original_latex if ctx is not None else ""
+            self.popup.summon(px, py, initial_text=text, opened_via_backslash=False, edit_ctx=ctx, phys_line_h=ph)
+        finally:
+            self.hook.notify_trigger_handled()
 
     def on_literal_backslash(self) -> None:
         self.bridge.focus_word_window()
         QTimer.singleShot(25, send_synthetic_backslash_key)
 
     def on_formula_submitted(self, latex: str, mode: str, edit_ctx: Optional["EditSessionContext"]) -> None:
-        insert_kwargs: dict = {
-            "latex": latex,
-            "mode": mode,
-            "math_font": self.config.math_font,
-            "numbering_style": self.config.numbering_style,
-            "macros": self.config.custom_macros,
-            "edit_ctx": edit_ctx,
-        }
-        try:
-            params = inspect.signature(self.bridge.insert_equation).parameters
-            has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
-            if has_var_kw or "font_size_pt" in params:
-                insert_kwargs["font_size_pt"] = self.config.font_size_pt
-            if "display_math_style" in params or has_var_kw:
-                insert_kwargs["display_math_style"] = self.config.display_math_style
-            elif "axmath_display_style" in params:
-                insert_kwargs["axmath_display_style"] = self.config.display_math_style
-        except (TypeError, ValueError):
-            pass
-
-        ok, msg = self.bridge.insert_equation(**insert_kwargs)
+        ok, msg = self.bridge.insert_equation(
+            latex=latex,
+            mode=mode,
+            math_font=self.config.math_font,
+            numbering_style=self.config.numbering_style,
+            macros=self.config.custom_macros,
+            edit_ctx=edit_ctx,
+            font_size_pt=self.config.font_size_pt,
+            display_math_style=self.config.display_math_style,
+        )
         if not ok:
             self.tray.showMessage("WordTeX 公式插入提示", msg, QSystemTrayIcon.Warning, 3200)
 
-    def on_xref_selected(self, xref_bookmark: str) -> None:
-        ok, msg = self.bridge.insert_equation_cross_reference(xref_bookmark)
+    def on_xref_selected(self, xref_id: object) -> None:
+        ok, msg = self.bridge.insert_equation_cross_reference(xref_id)
         if not ok:
             self.tray.showMessage("WordTeX 交叉引用提示", msg, QSystemTrayIcon.Warning, 3000)
 
+    def _confirm_whole_document_conversion(self) -> Optional[str]:
+        """Ask before converting a whole document. Returns the reason not to go on, or `None`."""
+        target = self.bridge.describe_batch_target()
+        if target is None:
+            # Also returned when Word could not be read: never convert a document nobody confirmed
+            reason = "未检测到可用的 Word 文档，或 Word 正忙，请稍后重试。"
+            self.tray.showMessage("LaTeX 公式转换提示", reason, QSystemTrayIcon.Warning, 3000)
+            return reason
+        doc_name, has_selection = target
+        if has_selection:
+            return None
+        dlg = self._settings_dlg
+        ans = QMessageBox.question(
+            dlg if dlg is not None and dlg.isVisible() else None,
+            "转换整篇文档？",
+            f"当前没有选中文本，将扫描并转换整篇文档中的 LaTeX 公式：\n{doc_name}\n\n是否继续？",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        # The bridge remembers the described window and refuses to convert if it changed meanwhile
+        return None if ans == QMessageBox.Yes else "已取消转换。"
+
     def batch_convert_selection_latex(self) -> Tuple[bool, str, int]:
+        stop_reason = self._confirm_whole_document_conversion()
+        if stop_reason is not None:
+            return False, stop_reason, 0
         ok, msg, count = self.bridge.convert_latex_in_selection_or_doc(
             math_font=self.config.math_font,
             macros=self.config.custom_macros,
@@ -295,6 +407,7 @@ class WordTeXTrayApp:
         self.tray.setToolTip(f"WordTeX v{__version__} ({state} · {self.config.math_font} · {hotkey_short})")
 
     def open_settings(self) -> None:
+        self._settings_release_timer.stop()
         if self._flyout is not None:
             self._flyout.hide()
         if self._settings_dlg is not None:
@@ -316,13 +429,14 @@ class WordTeXTrayApp:
             on_export_selection_cb=self.export_selection_as_latex,
             on_diag_cb=self._run_diagnostics_snapshot,
             on_quit_for_upgrade_cb=self.quit,
-            usage_store=self._usage_store,
+            usage_store=self.usage_store,
+            on_notify_cb=self._notify,
         )
         self._settings_dlg.finished.connect(self._on_settings_closed)
         self._settings_dlg.present_without_flash()
 
     def _run_diagnostics_snapshot(self) -> dict:
-        from wordtex.word_bridge import check_word_uipi_and_health
+        from wordtex.host_health import check_word_uipi_and_health
 
         return check_word_uipi_and_health(
             math_font=self.config.math_font,
@@ -330,6 +444,20 @@ class WordTeXTrayApp:
         )
 
     def _on_settings_closed(self, _result: int = 0) -> None:
+        if not self._quitting:
+            self._settings_release_timer.start(SETTINGS_RELEASE_MS)
+            QTimer.singleShot(600, trim_process_working_set)
+
+    def _release_settings_dialog(self) -> None:
+        dlg = self._settings_dlg
+        if dlg is None or dlg.isVisible():
+            return
+        if dlg.has_background_work():
+            # A download still reports to this window, or a finished installer waits in it
+            self._settings_release_timer.start(SETTINGS_RELEASE_MS)
+            return
+        self._settings_dlg = None
+        dlg.deleteLater()
         QTimer.singleShot(600, trim_process_working_set)
 
     def _apply_updated_config(self, cfg: WordTeXConfig) -> None:
@@ -353,6 +481,9 @@ class WordTeXTrayApp:
             self.flyout.popup_at_cursor(QCursor.pos())
 
     def quit(self) -> None:
+        self._quitting = True
+        for timer in (self._notice_timer, self._prewarm_timer, self._settings_release_timer):
+            timer.stop()
         if self._ipc_server is not None:
             try:
                 self._ipc_server.close()
@@ -361,6 +492,7 @@ class WordTeXTrayApp:
                 pass
             self._ipc_server = None
         if self._settings_dlg is not None:
+            self._settings_dlg.cancel_background_work()
             self._settings_dlg.close()
             self._settings_dlg = None
         if self._flyout is not None:
