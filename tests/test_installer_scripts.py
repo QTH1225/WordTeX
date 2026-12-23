@@ -377,7 +377,8 @@ def test_new_directory_is_not_writable_by_other_users(call, tmp_path):
     out = call(
         f"$f::PrepareStage({q(shared / 'WordTeX')}) | Out-Null\n$f::PrepareStage({q(shared / 'existing')}) | Out-Null\n"
         f"foreach ($d in {q(shared / 'WordTeX')}, {q(shared / 'WordTeX' / '.wtx-new')}, {q(shared / 'existing')}) {{ $f::IsWritableByOthers($d) }}\n"
-        f"(Get-Acl -LiteralPath {q(shared / 'existing')}).AreAccessRulesProtected"
+        # Not Get-Acl: like Get-FileHash, it may be missing when the tests are started from PowerShell 7
+        f"[IO.Directory]::GetAccessControl({q(shared / 'existing')}).AreAccessRulesProtected"
     )
     # A directory the user already had keeps its rights; the installers only warn
     assert out.splitlines() == ["False", "False", "True", "False"]
