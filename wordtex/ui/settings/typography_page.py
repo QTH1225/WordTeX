@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from PyQt5.QtCore import Qt
+import threading
+
+from PyQt5.QtCore import QObject, Qt, pyqtSignal
 from PyQt5.QtGui import QFont, QPixmap
 from PyQt5.QtWidgets import (
     QFrame,
@@ -19,13 +21,20 @@ from wordtex.config import (
     FONT_SIZE_PRESETS,
     KNOWN_MATH_FONTS,
     bundled_font_path,
+    can_download_math_font,
     detect_installed_math_fonts,
+    download_and_install_math_font,
     install_bundled_math_font,
 )
-from wordtex.i18n import font_size_label
+from wordtex.i18n import btn_text, font_size_label
 from wordtex.ui.icons import FluentToggleSwitch
 from wordtex.ui.settings.widgets import FluentComboBox, _make_card, _make_divider, _make_setting_row
 from wordtex.ui.win11_dwm import UI_FONT_CSS, make_ui_font
+
+
+class _FontDlSignals(QObject):
+    progress = pyqtSignal(str, int, int)  # (font_name, downloaded, total)
+    done = pyqtSignal(str, bool, str)     # (font_name, ok, message)
 
 
 class TypographyPageMixin:
@@ -55,8 +64,12 @@ class TypographyPageMixin:
         )
         c1_v.addWidget(self._font_row)
 
-        # Live OpenType Math Glyph Comparison Strip + One-Click Silent Font Installer
+        # Live OpenType Math Glyph Comparison Strip + One-Click Silent Font Installer / Downloader
         self._font_sample_cache: dict[tuple[str, str, int], QPixmap] = {}
+        self._font_downloading_name: str = ""
+        self._font_dl_signals = _FontDlSignals(self)
+        self._font_dl_signals.progress.connect(self._on_font_download_progress)
+        self._font_dl_signals.done.connect(self._on_font_download_done)
         self.font_preview_strip = QFrame()
         self.font_preview_strip.setObjectName("FontPreviewStrip")
         self.font_preview_strip.setFixedHeight(48)
@@ -363,15 +376,34 @@ class TypographyPageMixin:
 
         is_inst = bool(fname and fname in self._installed_math_fonts)
         has_bundle = bool(fname and bundled_font_path(fname) is not None)
+        can_dl = bool(fname and can_download_math_font(fname))
+        is_downloading = bool(fname and fname == self._font_downloading_name)
+
+        self._fp_tag.setText(
+            self._tr("typo.font_preview_tag" if is_inst else "typo.font_preview_fallback_tag")
+        )
         if is_inst:
             self.btn_install_font.hide()
             self.font_install_badge.setText(self._tr("typo.font_installed_badge"))
             self.font_install_badge.setToolTip(self._tr("typo.font_installed_tip", font=fname))
             self.font_install_badge.show()
+        elif is_downloading:
+            self.font_install_badge.hide()
+            self.btn_install_font.setEnabled(False)
+            self.btn_install_font.setText(btn_text(self._tr("typo.font_downloading_btn")))
+            self.btn_install_font.setToolTip(self._tr("typo.font_download_started", font=fname))
+            self.btn_install_font.show()
         elif has_bundle:
             self.font_install_badge.hide()
-            self.btn_install_font.setText(self._tr("typo.font_install_btn"))
+            self.btn_install_font.setEnabled(True)
+            self.btn_install_font.setText(btn_text(self._tr("typo.font_install_btn")))
             self.btn_install_font.setToolTip(self._tr("typo.font_install_tip", font=fname))
+            self.btn_install_font.show()
+        elif can_dl:
+            self.font_install_badge.hide()
+            self.btn_install_font.setEnabled(not self._font_downloading_name)
+            self.btn_install_font.setText(btn_text(self._tr("typo.font_download_btn")))
+            self.btn_install_font.setToolTip(self._tr("typo.font_download_tip", font=fname))
             self.btn_install_font.show()
         else:
             self.btn_install_font.hide()
@@ -379,19 +411,69 @@ class TypographyPageMixin:
             self.font_install_badge.setToolTip(self._tr("typo.font_missing_tip", font=fname))
             self.font_install_badge.show()
 
+    def _finish_font_installed(self, fname: str, status_msg: str) -> None:
+        from wordtex.preview_renderer import invalidate_preview_font_cache
+
+        invalidate_preview_font_cache()
+        self._font_sample_cache.clear()
+        self._installed_math_fonts = set(detect_installed_math_fonts(force_refresh=True))
+        idx = self.cmb_font.findData(fname)
+        if idx >= 0:
+            self.cmb_font.setItemText(idx, f"{fname}{self._tr('typo.font_installed_suffix')}")
+        self._update_font_preview_strip(self._selected_font_name())
+        self._refresh_diagnostics_card()
+        self._set_status(f"✓ {status_msg}")
+
     def _on_click_install_bundled_font(self) -> None:
         fname = self._selected_font_name()
-        ok, msg = install_bundled_math_font(fname)
+        if bundled_font_path(fname) is not None:
+            ok, msg = install_bundled_math_font(fname)
+            if ok:
+                self._finish_font_installed(fname, msg)
+            else:
+                QMessageBox.warning(self, self._tr("typo.font_install_err_title"), msg)
+            return
+
+        if not can_download_math_font(fname) or self._font_downloading_name:
+            return
+        self._font_downloading_name = fname
+        self.btn_install_font.setEnabled(False)
+        self.btn_install_font.setText(btn_text(self._tr("typo.font_downloading_btn")))
+        self._set_status(self._tr("typo.font_download_started", font=fname))
+        signals = self._font_dl_signals
+
+        def _worker() -> None:
+            ok, msg = download_and_install_math_font(
+                fname,
+                progress_cb=lambda d, t: self._emit_font_signal(signals.progress, fname, d, t),
+            )
+            self._emit_font_signal(signals.done, fname, ok, msg)
+
+        threading.Thread(target=_worker, name="WordTeXFontDownload", daemon=True).start()
+
+    @staticmethod
+    def _emit_font_signal(signal, *args) -> None:
+        try:
+            signal.emit(*args)
+        except RuntimeError:
+            pass
+
+    def _on_font_download_progress(self, fname: str, downloaded: int, total: int) -> None:
+        if fname != self._font_downloading_name or fname != self._selected_font_name():
+            return
+        if total > 0:
+            pct = max(0, min(100, int(downloaded * 100 / total)))
+            self.btn_install_font.setText(btn_text(self._tr("typo.font_downloading_pct", pct=pct)))
+
+    def _on_font_download_done(self, fname: str, ok: bool, msg: str) -> None:
+        self._font_downloading_name = ""
         if ok:
-            self._installed_math_fonts = set(detect_installed_math_fonts(force_refresh=True))
-            idx = self.cmb_font.findData(fname)
-            if idx >= 0:
-                self.cmb_font.setItemText(idx, f"{fname}{self._tr('typo.font_installed_suffix')}")
-            self._update_font_preview_strip(fname)
-            self._refresh_diagnostics_card()
-            self._set_status(f"✓ {msg}")
+            self._finish_font_installed(fname, self._tr("typo.font_download_ok", font=fname))
         else:
-            QMessageBox.warning(self, self._tr("typo.font_install_err_title"), msg)
+            err_txt = self._tr("typo.font_download_fail", font=fname, err=msg)
+            self._update_font_preview_strip(self._selected_font_name())
+            self._set_status(f"! {err_txt}", error=True)
+            QMessageBox.warning(self, self._tr("typo.font_install_err_title"), err_txt)
 
     def _on_math_font_text_changed(self, _txt: str = "") -> None:
         self._update_font_preview_strip(self._selected_font_name())

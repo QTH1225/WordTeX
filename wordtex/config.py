@@ -9,11 +9,12 @@ import re
 import shutil
 import sys
 import time
+import urllib.request
 import uuid
 import winreg
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Callable, Dict, List, Optional, Set, Tuple
 
 from wordtex.i18n import DEFAULT_LANGUAGE, normalize_language
 from wordtex.logger import get_logger
@@ -408,6 +409,80 @@ BUNDLED_MATH_FONTS: Dict[str, Tuple[str, str]] = {
     "STIX Two Math": ("STIXTwoMath-Regular.otf", "STIX Two Math Regular (OpenType)"),
 }
 
+# Verified official CTAN HTTPS mirrors (TUNA first for fast domestic access, MIT as global fallback)
+DOWNLOADABLE_MATH_FONTS: Dict[str, Tuple[str, str, Tuple[str, ...]]] = {
+    "Latin Modern Math": (
+        "latinmodern-math.otf",
+        "Latin Modern Math (OpenType)",
+        (
+            "https://mirrors.tuna.tsinghua.edu.cn/CTAN/fonts/lm-math/opentype/latinmodern-math.otf",
+            "https://mirrors.mit.edu/CTAN/fonts/lm-math/opentype/latinmodern-math.otf",
+        ),
+    ),
+    "New Computer Modern Math": (
+        "NewCMMath-Regular.otf",
+        "New Computer Modern Math Regular (OpenType)",
+        (
+            "https://mirrors.tuna.tsinghua.edu.cn/CTAN/fonts/newcomputermodern/otf/NewCMMath-Regular.otf",
+            "https://mirrors.mit.edu/CTAN/fonts/newcomputermodern/otf/NewCMMath-Regular.otf",
+        ),
+    ),
+    "STIX Two Math": (
+        "STIXTwoMath-Regular.otf",
+        "STIX Two Math Regular (OpenType)",
+        (
+            "https://mirrors.tuna.tsinghua.edu.cn/CTAN/fonts/stix2-otf/STIXTwoMath-Regular.otf",
+            "https://mirrors.mit.edu/CTAN/fonts/stix2-otf/STIXTwoMath-Regular.otf",
+        ),
+    ),
+    "XITS Math": (
+        "XITSMath-Regular.otf",
+        "XITS Math Regular (OpenType)",
+        (
+            "https://mirrors.tuna.tsinghua.edu.cn/CTAN/fonts/xits/XITSMath-Regular.otf",
+            "https://mirrors.mit.edu/CTAN/fonts/xits/XITSMath-Regular.otf",
+        ),
+    ),
+    "TeX Gyre Termes Math": (
+        "texgyretermes-math.otf",
+        "TeX Gyre Termes Math (OpenType)",
+        (
+            "https://mirrors.tuna.tsinghua.edu.cn/CTAN/fonts/tex-gyre-math/opentype/texgyretermes-math.otf",
+            "https://mirrors.mit.edu/CTAN/fonts/tex-gyre-math/opentype/texgyretermes-math.otf",
+        ),
+    ),
+    "TeX Gyre Pagella Math": (
+        "texgyrepagella-math.otf",
+        "TeX Gyre Pagella Math (OpenType)",
+        (
+            "https://mirrors.tuna.tsinghua.edu.cn/CTAN/fonts/tex-gyre-math/opentype/texgyrepagella-math.otf",
+            "https://mirrors.mit.edu/CTAN/fonts/tex-gyre-math/opentype/texgyrepagella-math.otf",
+        ),
+    ),
+    "Fira Math": (
+        "FiraMath-Regular.otf",
+        "Fira Math Regular (OpenType)",
+        (
+            "https://mirrors.tuna.tsinghua.edu.cn/CTAN/fonts/firamath/FiraMath-Regular.otf",
+            "https://mirrors.mit.edu/CTAN/fonts/firamath/FiraMath-Regular.otf",
+        ),
+    ),
+    "Libertinus Math": (
+        "LibertinusMath-Regular.otf",
+        "Libertinus Math Regular (OpenType)",
+        (
+            "https://mirrors.tuna.tsinghua.edu.cn/CTAN/fonts/libertinus-fonts/otf/LibertinusMath-Regular.otf",
+            "https://mirrors.mit.edu/CTAN/fonts/libertinus-fonts/otf/LibertinusMath-Regular.otf",
+        ),
+    ),
+}
+
+_FONT_MAGIC_HEADERS = (b"OTTO", b"\x00\x01\x00\x00", b"true", b"ttcf")
+
+
+def can_download_math_font(font_name: str) -> bool:
+    return (font_name or "").strip() in DOWNLOADABLE_MATH_FONTS
+
 _FONT_STEM_MAP: Dict[str, str] = {
     "latinmodern-math": "Latin Modern Math",
     "latinmodernmath": "Latin Modern Math",
@@ -534,6 +609,61 @@ def ensure_bundled_fonts_loaded_in_qt() -> List[str]:
     return loaded
 
 
+def register_font_file_in_qt(font_path: Path) -> List[str]:
+    """Register an installed `.otf`/`.ttf` file into the current Qt process so previews use it immediately."""
+    if "PyQt5.QtGui" not in sys.modules or not font_path.exists():
+        return []
+    try:
+        from PyQt5.QtGui import QFontDatabase
+
+        fid = QFontDatabase.addApplicationFont(str(font_path))
+        if fid >= 0:
+            fams = list(QFontDatabase.applicationFontFamilies(fid))
+            existing = list(_QT_BUNDLED_STATE["families"])  # type: ignore[arg-type]
+            for fam in fams:
+                if fam not in existing:
+                    existing.append(fam)
+            _QT_BUNDLED_STATE["families"] = existing
+            return fams
+    except Exception:
+        pass
+    return []
+
+
+def _resolve_user_fonts_dir(dest_fonts_dir: Optional[Path]) -> Optional[Path]:
+    if dest_fonts_dir is not None:
+        return Path(dest_fonts_dir)
+    local_app = os.environ.get("LOCALAPPDATA", "").strip()
+    if not local_app:
+        return None
+    return Path(local_app) / "Microsoft" / "Windows" / "Fonts"
+
+
+def _register_per_user_font_file(dst: Path, reg_value_name: str, update_registry: bool = True) -> None:
+    if update_registry:
+        import ctypes
+
+        reg_path = r"Software\Microsoft\Windows NT\CurrentVersion\Fonts"
+        with winreg.CreateKeyEx(
+            winreg.HKEY_CURRENT_USER, reg_path, 0, winreg.KEY_SET_VALUE
+        ) as key:
+            winreg.SetValueEx(key, reg_value_name, 0, winreg.REG_SZ, str(dst))
+
+        try:
+            ctypes.windll.gdi32.AddFontResourceW(str(dst))
+            res = ctypes.c_ulong(0)
+            # HWND_BROADCAST=0xFFFF, WM_FONTCHANGE=0x001D, SMTO_ABORTIFHUNG=0x0002
+            ctypes.windll.user32.SendMessageTimeoutW(
+                0xFFFF, 0x001D, 0, 0, 0x0002, 250, ctypes.byref(res)
+            )
+        except Exception:
+            pass
+
+        register_font_file_in_qt(dst)
+
+    _INSTALLED_MATH_FONTS_STATE["fonts"] = None
+
+
 def install_bundled_math_font(
     font_name: str = "Latin Modern Math",
     dest_fonts_dir: Optional[Path] = None,
@@ -547,45 +677,90 @@ def install_bundled_math_font(
         return False, f"内置资源中未包含 {font_name} 字体文件"
 
     filename, reg_value_name = entry
-    if dest_fonts_dir is None:
-        local_app = os.environ.get("LOCALAPPDATA", "").strip()
-        if not local_app:
-            return False, "无法解析当前用户的 LOCALAPPDATA 字体目录"
-        target_dir = Path(local_app) / "Microsoft" / "Windows" / "Fonts"
-    else:
-        target_dir = Path(dest_fonts_dir)
+    target_dir = _resolve_user_fonts_dir(dest_fonts_dir)
+    if target_dir is None:
+        return False, "无法解析当前用户的 LOCALAPPDATA 字体目录"
 
     try:
         target_dir.mkdir(parents=True, exist_ok=True)
         dst = target_dir / filename
         if not dst.exists() or dst.stat().st_size != src.stat().st_size:
             shutil.copy2(src, dst)
-
-        if update_registry:
-            import ctypes
-
-            reg_path = r"Software\Microsoft\Windows NT\CurrentVersion\Fonts"
-            with winreg.CreateKeyEx(
-                winreg.HKEY_CURRENT_USER, reg_path, 0, winreg.KEY_SET_VALUE
-            ) as key:
-                winreg.SetValueEx(key, reg_value_name, 0, winreg.REG_SZ, str(dst))
-
-            try:
-                ctypes.windll.gdi32.AddFontResourceW(str(dst))
-                res = ctypes.c_ulong(0)
-                # HWND_BROADCAST=0xFFFF, WM_FONTCHANGE=0x001D, SMTO_ABORTIFHUNG=0x0002
-                ctypes.windll.user32.SendMessageTimeoutW(
-                    0xFFFF, 0x001D, 0, 0, 0x0002, 250, ctypes.byref(res)
-                )
-            except Exception:
-                pass
-
-            ensure_bundled_fonts_loaded_in_qt()
-
-        _INSTALLED_MATH_FONTS_STATE["fonts"] = None
+        _register_per_user_font_file(dst, reg_value_name, update_registry=update_registry)
         return True, f"已为当前用户安装 {font_name}（无需重启 Word，立即生效）"
     except Exception as exc:
         return False, f"安装 {font_name} 失败：{exc}"
+
+
+def download_and_install_math_font(
+    font_name: str,
+    dest_fonts_dir: Optional[Path] = None,
+    update_registry: bool = True,
+    timeout: float = 20.0,
+    progress_cb: Optional[Callable[[int, int], None]] = None,
+    url_overrides: Optional[Tuple[str, ...]] = None,
+) -> Tuple[bool, str]:
+    """Download an open-source OpenType Math font from official CTAN HTTPS mirrors
+    and install it per-user without admin rights or restarting Word."""
+    spec = DOWNLOADABLE_MATH_FONTS.get(font_name)
+    if not spec:
+        return False, f"暂无 {font_name} 的在线下载地址"
+    filename, reg_value_name, default_urls = spec
+    urls = url_overrides if url_overrides is not None else default_urls
+
+    target_dir = _resolve_user_fonts_dir(dest_fonts_dir)
+    if target_dir is None:
+        return False, "无法解析当前用户的 LOCALAPPDATA 字体目录"
+
+    try:
+        target_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        return False, f"无法创建字体目录：{exc}"
+
+    part_path = target_dir / f".{filename}.{uuid.uuid4().hex[:8]}.part"
+    dst = target_dir / filename
+    last_err = "No download URL configured"
+
+    for url in urls:
+        if not str(url).lower().startswith("https://"):
+            last_err = "Untrusted non-HTTPS URL"
+            continue
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "WordTeX"}, method="GET")
+            downloaded = 0
+            total = 0
+            with urllib.request.urlopen(req, timeout=timeout) as resp, open(part_path, "wb") as out_f:
+                if not resp.geturl().lower().startswith("https://"):
+                    raise OSError("Redirected to non-HTTPS URL")
+                cl = resp.headers.get("Content-Length")
+                if cl and cl.isdigit():
+                    total = int(cl)
+                while True:
+                    chunk = resp.read(32768)
+                    if not chunk:
+                        break
+                    out_f.write(chunk)
+                    downloaded += len(chunk)
+                    if progress_cb is not None:
+                        progress_cb(downloaded, total)
+            if downloaded < 32768:
+                raise OSError(f"File too small ({downloaded} B)")
+            with open(part_path, "rb") as check_f:
+                magic = check_f.read(4)
+            if magic not in _FONT_MAGIC_HEADERS:
+                raise OSError("Invalid OpenType/TrueType font header")
+            os.replace(str(part_path), str(dst))
+            _register_per_user_font_file(dst, reg_value_name, update_registry=update_registry)
+            return True, f"已下载并安装 {font_name}（无需重启 Word，立即生效）"
+        except Exception as exc:
+            last_err = str(exc)
+            try:
+                part_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            _log.warning("Failed downloading font %s from %s: %s", font_name, url, exc)
+
+    return False, last_err
 
 
 def pick_default_math_font() -> str:

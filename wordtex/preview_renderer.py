@@ -190,6 +190,11 @@ _PREFERRED_MATH_FONT: contextvars.ContextVar[Optional[str]] = contextvars.Contex
 )
 
 
+def invalidate_preview_font_cache() -> None:
+    """Clear the cached math font fallback chain after a new OpenType Math font is installed."""
+    _PREVIEW_MATH_CHAIN_BOX[0] = None
+
+
 def _get_preview_font_chain() -> List[str]:
     cached = _PREVIEW_MATH_CHAIN_BOX[0]
     if cached is None:
