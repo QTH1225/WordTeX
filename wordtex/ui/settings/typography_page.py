@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from PyQt5.QtCore import Qt
-from PyQt5.QtGui import QFont
+from PyQt5.QtGui import QFont, QPixmap
 from PyQt5.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -56,9 +56,10 @@ class TypographyPageMixin:
         c1_v.addWidget(self._font_row)
 
         # Live OpenType Math Glyph Comparison Strip + One-Click Silent Font Installer
+        self._font_sample_cache: dict[tuple[str, str, int], QPixmap] = {}
         self.font_preview_strip = QFrame()
         self.font_preview_strip.setObjectName("FontPreviewStrip")
-        self.font_preview_strip.setFixedHeight(42)
+        self.font_preview_strip.setFixedHeight(48)
         fp_h = QHBoxLayout(self.font_preview_strip)
         fp_h.setContentsMargins(16, 4, 16, 4)
         fp_h.setSpacing(12)
@@ -66,11 +67,13 @@ class TypographyPageMixin:
         self._fp_tag = QLabel(self._tr("typo.font_preview_tag"))
         self._fp_tag.setProperty("role", "rowSub")
         self._fp_tag.setFont(make_ui_font(11, QFont.Normal))
+        self._fp_tag.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Preferred)
         fp_h.addWidget(self._fp_tag)
 
-        self.font_glyph_sample = QLabel("∫ f(x) dx = √π / 2   ·   ∑ αᵢ = ∂ℒ/∂θ   ·   ∀x ∈ ℝⁿ")
+        self.font_glyph_sample = QLabel("")
         self.font_glyph_sample.setObjectName("FontGlyphSample")
-        self.font_glyph_sample.setFixedHeight(32)
+        self.font_glyph_sample.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        self.font_glyph_sample.setFixedHeight(38)
         self.font_glyph_sample.setMinimumWidth(80)
         self.font_glyph_sample.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         fp_h.addWidget(self.font_glyph_sample, 1)
@@ -78,6 +81,7 @@ class TypographyPageMixin:
         self.font_install_badge = QLabel(self._tr("typo.font_installed_badge"))
         self.font_install_badge.setProperty("role", "rowSub")
         self.font_install_badge.setFont(make_ui_font(11, QFont.Normal))
+        self.font_install_badge.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Preferred)
         fp_h.addWidget(self.font_install_badge)
 
         self.btn_install_font = QPushButton(self._tr("typo.font_install_btn"))
@@ -307,16 +311,55 @@ class TypographyPageMixin:
         self.cmb_font.clearFocus()
         self._commit_typed_font()  # re-picking the current entry after typing changes no index
 
+    _GLYPH_PREVIEW_LATEX = (
+        r"\int f(x)\,\mathrm{d}x = \sqrt{\pi}/2 \quad\cdot\quad "
+        r"\sum \alpha_i = \partial\mathcal{L}/\partial\theta \quad\cdot\quad "
+        r"\forall x \in \mathbb{R}^n"
+    )
+
     def _update_font_preview_strip(self, fname: str) -> None:
         clean_fam = (fname or "Cambria Math").replace('"', "").strip() or "Cambria Math"
+        fg_hex = self._pal.text_primary
+        dpr = max(1.0, float(self.devicePixelRatioF() or 1.5))
+        cache_key = (clean_fam, fg_hex, int(round(dpr * 100)))
+        pix = self._font_sample_cache.get(cache_key)
+        if pix is None:
+            try:
+                from wordtex.preview_renderer import render_latex_preview_image
+
+                img, err = render_latex_preview_image(
+                    self._GLYPH_PREVIEW_LATEX,
+                    fg_hex=fg_hex,
+                    macros=None,
+                    dpr=dpr,
+                    preferred_font=clean_fam,
+                    base_px=15.0,
+                )
+                if not err and img is not None and not img.isNull():
+                    pix = QPixmap.fromImage(img)
+                    pix.setDevicePixelRatio(dpr)
+                    self._font_sample_cache[cache_key] = pix
+            except Exception:
+                pix = None
+
         sample_font = QFont(clean_fam)
         sample_font.setPixelSize(16)
         sample_font.setStyleStrategy(QFont.PreferAntialias)
         self.font_glyph_sample.setFont(sample_font)
-        self.font_glyph_sample.setStyleSheet(
-            f'font-family: "{clean_fam}", "Cambria Math", {UI_FONT_CSS}; '
-            f"font-size: 16px; color: {self._pal.text_primary}; background: transparent;"
-        )
+
+        if pix is not None and not pix.isNull():
+            self.font_glyph_sample.setStyleSheet(
+                f'font-family: "{clean_fam}", "Cambria Math", {UI_FONT_CSS}; background: transparent;'
+            )
+            self.font_glyph_sample.setText("")
+            self.font_glyph_sample.setPixmap(pix)
+        else:
+            self.font_glyph_sample.setPixmap(QPixmap())
+            self.font_glyph_sample.setStyleSheet(
+                f'font-family: "{clean_fam}", "Cambria Math", {UI_FONT_CSS}; '
+                f"font-size: 16px; color: {fg_hex}; background: transparent;"
+            )
+            self.font_glyph_sample.setText("∫ f(x) dx = π/2 · ∑ αᵢ = ∂ℒ/∂θ · ∀x ∈ ℝⁿ")
 
         is_inst = bool(fname and fname in self._installed_math_fonts)
         has_bundle = bool(fname and bundled_font_path(fname) is not None)

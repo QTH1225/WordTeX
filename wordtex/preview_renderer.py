@@ -7,6 +7,7 @@ fallback for CJK `\\text{中文}`). Saves ~60+ MB of idle/active RAM compared to
 
 from __future__ import annotations
 
+import contextvars
 import re
 from dataclasses import dataclass, replace
 from typing import Callable, Dict, List, Optional, Tuple
@@ -184,30 +185,36 @@ def heal_incomplete_latex(latex: str) -> str:
 # =============================================================================
 
 _PREVIEW_MATH_CHAIN_BOX: List[Optional[List[str]]] = [None]
+_PREFERRED_MATH_FONT: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar(
+    "wordtex_preferred_math_font", default=None
+)
 
 
 def _get_preview_font_chain() -> List[str]:
     cached = _PREVIEW_MATH_CHAIN_BOX[0]
-    if cached is not None:
-        return cached
-    try:
-        installed = set(QFontDatabase().families())
-    except Exception:
-        installed = set()
-    chain: List[str] = []
-    for cand in (
-        "Latin Modern Math",
-        "New Computer Modern Math",
-        "STIX Two Math",
-        "Cambria Math",
-        "Segoe UI Symbol",
-        "Microsoft YaHei UI",
-    ):
-        if cand in installed or cand in ("Cambria Math", "Microsoft YaHei UI"):
-            if cand not in chain:
-                chain.append(cand)
-    _PREVIEW_MATH_CHAIN_BOX[0] = chain
-    return chain
+    if cached is None:
+        try:
+            installed = set(QFontDatabase().families())
+        except Exception:
+            installed = set()
+        chain: List[str] = []
+        for cand in (
+            "Latin Modern Math",
+            "New Computer Modern Math",
+            "STIX Two Math",
+            "Cambria Math",
+            "Segoe UI Symbol",
+            "Microsoft YaHei UI",
+        ):
+            if cand in installed or cand in ("Cambria Math", "Microsoft YaHei UI"):
+                if cand not in chain:
+                    chain.append(cand)
+        cached = chain
+        _PREVIEW_MATH_CHAIN_BOX[0] = cached
+    override = (_PREFERRED_MATH_FONT.get() or "").strip()
+    if override:
+        return [override, *[fam for fam in cached if fam != override]]
+    return cached
 
 
 def _make_math_qfont(px_size: float, bold: bool = False, cjk_prefer: bool = False) -> QFont:
@@ -1247,11 +1254,14 @@ def render_latex_preview_image(
     fg_hex: str = "#e6edf3",
     macros: Dict[str, str] | None = None,
     dpr: float = 1.5,
+    preferred_font: Optional[str] = None,
+    base_px: float = 19.5,
 ) -> Tuple[Optional[QImage], Optional[str]]:
     """Render arbitrary LaTeX (including matrices, cases, aligned equations, CJK `\\text{}`,
     and incomplete expressions) into a 1:1 physical-DPI `QImage` with zero matplotlib/numpy."""
     from wordtex.omml_engine import _MSG_INCOMPLETE, _MSG_TOO_DEEP, LatexSyntaxError, OMMLEngine
 
+    token = _PREFERRED_MATH_FONT.set(preferred_font.strip() if preferred_font else None)
     try:
         healed = heal_incomplete_latex(OMMLEngine.expand_macros(latex, macros))
         if not healed:
@@ -1260,9 +1270,9 @@ def render_latex_preview_image(
         mml_root = OMMLEngine.latex_to_mathml(healed, known_macros=macros)
 
         eff_dpr = max(1.0, float(dpr))
-        base_px = 19.5 * eff_dpr
+        eff_px = max(10.0, float(base_px)) * eff_dpr
         qcol = QColor(fg_hex)
-        ts = _MathMLTypesetter(base_px=base_px, color=qcol)
+        ts = _MathMLTypesetter(base_px=eff_px, color=qcol)
         box = ts.layout(mml_root, scale=1.0)
 
         pad_x = max(6, int(round(7 * eff_dpr)))
@@ -1284,6 +1294,8 @@ def render_latex_preview_image(
         return None, _MSG_TOO_DEEP
     except Exception:
         return None, _MSG_INCOMPLETE
+    finally:
+        _PREFERRED_MATH_FONT.reset(token)
 
 
 class LivePreviewController(QObject):

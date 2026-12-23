@@ -672,7 +672,7 @@ def get_skin_palette(theme_setting: str) -> ThemePalette:
     return SKIN_MAP[normalize_skin_id(theme_setting)]
 
 
-UI_FONT_CSS = '"Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif'
+UI_FONT_CSS = '"Segoe UI", "Segoe UI Variable Text", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif'
 CODE_FONT_CSS = '"Cascadia Code", "JetBrains Mono", "Consolas", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", monospace'
 
 _FONT_FALLBACK_STATE: Dict[str, bool] = {"configured": False}
@@ -706,7 +706,7 @@ def configure_font_fallbacks() -> None:
 
         ui_chain = [
             fam
-            for fam in ("Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei")
+            for fam in ("Segoe UI", "Segoe UI Variable Text", "Microsoft YaHei UI", "Microsoft YaHei")
             if fam in installed
         ]
         if "Microsoft YaHei UI" not in ui_chain:
@@ -739,7 +739,7 @@ def make_ui_font(pixel_size: int = 13, weight: int = QFont.Normal) -> QFont:
         f.setFamilies(chain)
     f.setPixelSize(pixel_size)
     f.setWeight(weight)
-    f.setHintingPreference(QFont.PreferFullHinting)
+    f.setHintingPreference(QFont.PreferVerticalHinting)
     f.setStyleStrategy(QFont.PreferAntialias | QFont.PreferQuality)
     return f
 
@@ -753,6 +753,6 @@ def make_code_font(pixel_size: int = 14, bold: bool = False) -> QFont:
         f.setFamilies(chain)
     f.setPixelSize(pixel_size)
     f.setWeight(QFont.DemiBold if bold else QFont.Normal)
-    f.setHintingPreference(QFont.PreferFullHinting)
+    f.setHintingPreference(QFont.PreferVerticalHinting)
     f.setStyleStrategy(QFont.PreferAntialias | QFont.PreferQuality)
     return f
