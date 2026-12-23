@@ -137,7 +137,10 @@ class CompletionItemDelegate(QStyledItemDelegate):
         painter.drawText(desc_rect, Qt.AlignVCenter | Qt.AlignRight, elided_desc)
 
         # 4. Middle snippet signature hint (omitted for `xref` items so formula summary has full room)
-        hint = "" if item.action_kind == "xref" else _pretty_snippet_hint(item.snippet)
+        if item.action_kind in ("fav", "draft"):
+            hint = item.snippet  # a user formula: `$1` in it is plain text
+        else:
+            hint = "" if item.action_kind == "xref" else _pretty_snippet_hint(item.snippet)
         if hint and hint != item.trigger and x_cursor < desc_rect.left() - 10:
             avail = desc_rect.left() - x_cursor - 8
             painter.setFont(self.code_font)

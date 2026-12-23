@@ -1056,8 +1056,9 @@ def import_macros_bundle_from_path(
     base_categories: Optional[Dict[str, str]] = None,
 ) -> Tuple[Dict[str, str], Dict[str, str], int]:
     """Import and merge a JSON macro pack (`{"custom_macros": {...}, "macro_categories": {...}}`
-    or flat `{...}`). Returns `(merged_macros, merged_categories, imported_count)`."""
-    raw = json.loads(source.read_text(encoding="utf-8"))
+    or flat `{...}`). Returns `(merged_macros, merged_categories, imported_count)`; entries whose
+    expansion is not a string are skipped."""
+    raw = json.loads(source.read_text(encoding="utf-8-sig"))
     data = raw.get("custom_macros", raw) if isinstance(raw, dict) else None
     raw_cats = raw.get("macro_categories", {}) if isinstance(raw, dict) else {}
     if not isinstance(data, dict):
@@ -1066,8 +1067,10 @@ def import_macros_bundle_from_path(
     merged_cats = dict(base_categories or {})
     imported = 0
     for k, v in data.items():
+        if not isinstance(v, str):
+            continue
         ks = str(k).strip()
-        vs = str(v).strip()
+        vs = v.strip()
         if ks.startswith("\\") and vs:
             merged[ks] = vs
             c_val = str(raw_cats.get(ks, "")).strip() if isinstance(raw_cats, dict) else ""

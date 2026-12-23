@@ -18,7 +18,7 @@ from PyQt5.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon
 
 from wordtex import __version__
 from wordtex.config import WordTeXConfig, WordTeXUsageStore, format_hotkey_display
-from wordtex.keyboard_hook import WordKeyboardHook, send_synthetic_backslash_key
+from wordtex.keyboard_hook import WordKeyboardHook, send_synthetic_backslash_key, send_synthetic_dollar_key
 from wordtex.logger import get_logger
 from wordtex.ui.icons import create_wordtex_icon
 from wordtex.ui.win11_dwm import trim_process_working_set
@@ -143,6 +143,7 @@ class WordTeXTrayApp:
             self._popup.formula_submitted.connect(self.on_formula_submitted)
             self._popup.xref_selected.connect(self.on_xref_selected)
             self._popup.literal_backslash_triggered.connect(self.on_literal_backslash)
+            self._popup.literal_dollar_triggered.connect(self.on_literal_dollar)
             self._popup.popup_cancelled.connect(self._on_popup_cancelled)
         return self._popup
 
@@ -429,8 +430,24 @@ class WordTeXTrayApp:
         except Exception as exc:
             _log.debug("Silent UIPI health check skipped: %s", exc)
 
+    def _blocked_by_modal_dialog(self, send_trigger_key: Optional[Callable[[], None]] = None) -> bool:
+        """While a modal dialog is open the popup would get no input, so give the trigger key back to Word.
+
+        The dialog is only raised, never activated: the keys held back meanwhile must not answer it."""
+        dlg = QApplication.activeModalWidget()
+        if dlg is None:
+            return False
+        dlg.raise_()
+        QApplication.alert(dlg)
+        if send_trigger_key is not None:
+            # Before `notify_trigger_handled()`, so that it stays ahead of the keys typed after it
+            send_trigger_key()
+        return True
+
     def on_word_backslash(self) -> None:
         try:
+            if self._blocked_by_modal_dialog(send_synthetic_backslash_key):
+                return
             px, py, ph = self.bridge.get_caret_screen_rect()
             self.popup.summon(px, py, initial_text="\\", opened_via_backslash=True, edit_ctx=None, phys_line_h=ph)
         finally:
@@ -438,13 +455,20 @@ class WordTeXTrayApp:
 
     def on_word_dollar(self) -> None:
         try:
+            if self._blocked_by_modal_dialog(send_synthetic_dollar_key):
+                return
             px, py, ph = self.bridge.get_caret_screen_rect()
-            self.popup.summon(px, py, initial_text="", opened_via_backslash=False, edit_ctx=None, phys_line_h=ph)
+            self.popup.summon(
+                px, py, initial_text="", opened_via_backslash=False, edit_ctx=None, phys_line_h=ph,
+                opened_via_dollar=True,
+            )
         finally:
             self.hook.notify_trigger_handled()
 
     def on_word_edit_or_new(self) -> None:
         try:
+            if self._blocked_by_modal_dialog():
+                return
             ctx = self.bridge.inspect_equation_for_reedit()
             px, py, ph = self.bridge.get_caret_screen_rect()
             text = ctx.original_latex if ctx is not None else ""
@@ -455,6 +479,10 @@ class WordTeXTrayApp:
     def on_literal_backslash(self) -> None:
         self.bridge.focus_word_window()
         QTimer.singleShot(25, send_synthetic_backslash_key)
+
+    def on_literal_dollar(self) -> None:
+        self.bridge.focus_word_window()
+        QTimer.singleShot(25, send_synthetic_dollar_key)
 
     def on_formula_submitted(self, latex: str, mode: str, edit_ctx: Optional["EditSessionContext"]) -> None:
         ok, msg = self.bridge.insert_equation(

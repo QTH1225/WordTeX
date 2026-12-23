@@ -8,7 +8,7 @@ import ctypes.wintypes as wintypes
 import os
 import threading
 import time
-from typing import Callable, FrozenSet, List, NamedTuple, Optional, Set
+from typing import Callable, Dict, FrozenSet, List, NamedTuple, Optional, Set, Tuple
 
 from PyQt5.QtCore import QObject, QTimer, pyqtSignal
 
@@ -120,6 +120,7 @@ def parse_edit_hotkey(spec: str) -> tuple[int, bool, bool, bool, bool]:
     return (vk, ctrl, alt, shift, win)
 
 INPUT_KEYBOARD = 1
+MAPVK_VK_TO_CHAR = 2
 KEYEVENTF_EXTENDEDKEY = 0x0001
 KEYEVENTF_KEYUP = 0x0002
 
@@ -191,6 +192,12 @@ user32.SetTimer.argtypes = [wintypes.HWND, ctypes.c_size_t, wintypes.UINT, ctype
 user32.SetTimer.restype = ctypes.c_size_t
 user32.KillTimer.argtypes = [wintypes.HWND, ctypes.c_size_t]
 user32.KillTimer.restype = wintypes.BOOL
+user32.GetKeyboardLayout.argtypes = [wintypes.DWORD]
+user32.GetKeyboardLayout.restype = wintypes.HKL
+user32.VkKeyScanExW.argtypes = [wintypes.WCHAR, wintypes.HKL]
+user32.VkKeyScanExW.restype = ctypes.c_short
+user32.MapVirtualKeyExW.argtypes = [wintypes.UINT, wintypes.UINT, wintypes.HKL]
+user32.MapVirtualKeyExW.restype = wintypes.UINT
 
 
 class KeyEvent(NamedTuple):
@@ -225,13 +232,78 @@ def _is_own_window(hwnd: int) -> bool:
     return int(pid.value) == os.getpid()
 
 
-def send_synthetic_backslash_key() -> None:
-    """Replay a physical `VK_OEM_5` (`\\`) keystroke marked as injected (`LLKHF_INJECTED`),
-    so English mode outputs `\\` and Chinese IME naturally outputs `、` (顿号)."""
+class CharKey(NamedTuple):
+    """The key that types a character, with the exact modifiers it needs (`Ctrl+Alt` is AltGr)."""
+
+    vk: int
+    shift: bool = False
+    ctrl: bool = False
+    alt: bool = False
+
+
+# US layout, also used whenever the active layout cannot be resolved
+_DEFAULT_CHAR_KEYS = {"\\": CharKey(VK_OEM_5), "$": CharKey(VK_4, shift=True)}
+_DIRECT_TRIGGER_CHARS = {"backslash": "\\", "dollar": "$"}
+_CHAR_KEY_CACHE: Dict[Tuple[int, str], CharKey] = {}
+
+
+def _key_for_char(ch: str) -> CharKey:
+    """Find the key typing `ch` in the foreground window's keyboard layout.
+
+    Called from the hook callback: only a few in-memory lookups, and each layout is resolved once."""
+    default = _DEFAULT_CHAR_KEYS[ch]
+    try:
+        tid = user32.GetWindowThreadProcessId(wintypes.HWND(_foreground_window()), None)
+        layout = int(user32.GetKeyboardLayout(tid) or 0) if tid else 0
+        if not layout:
+            return default
+        key = _CHAR_KEY_CACHE.get((layout, ch))
+        if key is None:
+            scan = int(user32.VkKeyScanExW(ch, layout))  # -1 when the layout cannot type `ch`
+            vk, state = scan & 0xFF, (scan >> 8) & 0xFF
+            # Plain, Shift, AltGr, and Shift+AltGr are the only states a user can type directly
+            usable = scan != -1 and vk and state in (0, 1, 6, 7)
+            # Some layouts have two such keys (Japanese): keep the usual one if it types `ch` unshifted
+            if not default.shift and user32.MapVirtualKeyExW(default.vk, MAPVK_VK_TO_CHAR, layout) == ord(ch):
+                usable = False
+            key = CharKey(vk, bool(state & 1), bool(state & 2), bool(state & 4)) if usable else default
+            _CHAR_KEY_CACHE[(layout, ch)] = key
+        return key
+    except Exception:
+        return default
+
+
+def _send_literal_char_key(ch: str) -> None:
+    """Replay the physical keystroke for `ch` marked as injected (`LLKHF_INJECTED`), adding only the
+    modifiers that are not held right now."""
+    key = _key_for_char(ch)
+    scan = {VK_OEM_5: 0x2B, VK_4: 0x05}.get(key.vk, 0)
+    extra = [
+        mod
+        for needed, generic, mod in (
+            (key.shift, VK_SHIFT, VK_LSHIFT),
+            (key.ctrl, VK_CONTROL, VK_LCONTROL),
+            (key.alt, VK_MENU, VK_RMENU),
+        )
+        if needed and not _is_vk_down(generic)
+    ]
     _send_key_events([
-        KeyEvent(VK_OEM_5, 0x2B, False, False),
-        KeyEvent(VK_OEM_5, 0x2B, False, True),
+        *(KeyEvent(mod, *_MODIFIER_SCAN[mod], False) for mod in extra),
+        KeyEvent(key.vk, scan, False, False),
+        KeyEvent(key.vk, scan, False, True),
+        *(KeyEvent(mod, *_MODIFIER_SCAN[mod], True) for mod in reversed(extra)),
     ])
+
+
+def send_synthetic_backslash_key() -> None:
+    """Type `\\` as the keyboard would, so English mode outputs `\\` and Chinese IME naturally
+    outputs `、` (顿号)."""
+    _send_literal_char_key("\\")
+
+
+def send_synthetic_dollar_key() -> None:
+    """Type `$` as the keyboard would (Chinese IME may turn it into `￥`)."""
+    _send_literal_char_key("$")
 
 
 class _PendingInputGate:
@@ -611,9 +683,9 @@ class WordKeyboardHook(QObject):
 
     def _match_trigger(self, vk: int):
         is_hotkey_vk = bool(self._hotkey_vk) and vk == self._hotkey_vk
-        is_direct_vk = (self.trigger_mode == "backslash" and vk == VK_OEM_5) or (
-            self.trigger_mode == "dollar" and vk == VK_4
-        )
+        trigger_char = _DIRECT_TRIGGER_CHARS.get(self.trigger_mode)
+        direct = _key_for_char(trigger_char) if trigger_char else None
+        is_direct_vk = direct is not None and vk == direct.vk
         if not is_hotkey_vk and not is_direct_vk:
             return None
         shift = _is_vk_down(VK_SHIFT)
@@ -626,10 +698,7 @@ class WordKeyboardHook(QObject):
             self._hotkey_ctrl, self._hotkey_alt, self._hotkey_shift, self._hotkey_win
         ):
             return self.edit_hotkey_triggered
-        if not is_direct_vk or ctrl or alt or win:
+        # 2. Direct `\` or `$` trigger, only with exactly the modifiers that type it (US: none / Shift)
+        if not is_direct_vk or win or (shift, ctrl, alt) != (direct.shift, direct.ctrl, direct.alt):
             return None
-        # 2. Direct `\` trigger (bare backslash)
-        if self.trigger_mode == "backslash":
-            return None if shift else self.backslash_triggered
-        # 3. `$` trigger (`Shift + 4`)
-        return self.dollar_triggered if shift else None
+        return self.backslash_triggered if trigger_char == "\\" else self.dollar_triggered

@@ -281,6 +281,84 @@ def test_popup_callback_error_counts_as_closed(monkeypatch):
     assert desk.key(kh.VK_OEM_5)
 
 
+# --- Keyboard layouts -------------------------------------------------------------------------
+
+ALTGR = 0x600  # `VkKeyScanExW` state bits for Ctrl+Alt
+VK_SZ = 0xDB  # German `ß` key
+
+
+def _use_layout(monkeypatch, keys, unshifted=None, layout=0x04070407):
+    """Pretend the foreground window uses `layout`, where `VkKeyScanExW` answers from `keys`."""
+    lookups = []
+
+    def _scan(ch, hkl):
+        assert hkl == layout
+        lookups.append(ch)
+        return keys.get(ch, -1)
+
+    monkeypatch.setattr(kh, "_CHAR_KEY_CACHE", {})
+    kh.user32.GetWindowThreadProcessId = lambda _hwnd, _pid: 7
+    kh.user32.GetKeyboardLayout = lambda _tid: layout
+    kh.user32.VkKeyScanExW = _scan
+    kh.user32.MapVirtualKeyExW = lambda vk, _kind, _hkl: (unshifted or {}).get(vk, 0)
+    return lookups
+
+
+def test_german_backslash_needs_altgr_and_the_caret_key_stays_native(desk, monkeypatch):
+    lookups = _use_layout(monkeypatch, {"\\": ALTGR | VK_SZ})
+    assert not desk.key(kh.VK_OEM_5)  # types `^` on a German keyboard
+    desk.key(kh.VK_OEM_5, is_up=True)
+    assert not desk.key(VK_SZ)
+    desk.key(VK_SZ, is_up=True)
+    desk.key(kh.VK_LCONTROL)
+    desk.key(kh.VK_RMENU)
+    assert desk.key(VK_SZ) and desk.signals == ["backslash_triggered"]
+    assert lookups == ["\\"], "a layout must be resolved only once"
+
+
+def test_french_dollar_key_is_plain_and_digit_four_stays_native(desk, monkeypatch):
+    vk_dollar = 0xBA
+    _use_layout(monkeypatch, {"$": vk_dollar}, layout=0x040C040C)
+    desk.hook.trigger_mode = "dollar"
+    desk.key(kh.VK_LSHIFT)
+    assert not desk.key(kh.VK_4)  # types `4` on a French keyboard
+    desk.key(kh.VK_4, is_up=True)
+    desk.key(kh.VK_LSHIFT, is_up=True)
+    assert desk.key(vk_dollar) and desk.signals == ["dollar_triggered"]
+
+
+def test_usual_backslash_key_is_kept_when_a_layout_has_two(desk, monkeypatch):
+    _use_layout(monkeypatch, {"\\": 0xE2}, unshifted={kh.VK_OEM_5: ord("\\")}, layout=0x04110411)
+    assert desk.key(kh.VK_OEM_5) and desk.signals == ["backslash_triggered"]
+
+
+@pytest.mark.parametrize("fault", ["no_layout", "no_such_key", "error"])
+def test_unresolved_layout_falls_back_to_the_us_keys(desk, monkeypatch, fault):
+    _use_layout(monkeypatch, {})
+    if fault == "no_layout":
+        kh.user32.GetKeyboardLayout = lambda _tid: 0
+    elif fault == "error":
+        kh.user32.VkKeyScanExW = lambda *_a: 1 / 0
+    assert desk.key(kh.VK_OEM_5) and desk.signals == ["backslash_triggered"]
+
+
+def test_real_layout_functions_accept_our_signatures():
+    layout = kh.user32.GetKeyboardLayout(0)
+    assert layout and kh.user32.VkKeyScanExW("a", layout) != 0
+    kh.user32.MapVirtualKeyExW(kh.VK_OEM_5, kh.MAPVK_VK_TO_CHAR, layout)
+
+
+@pytest.mark.parametrize("held, expected", [
+    ((), [(kh.VK_LSHIFT, False), (kh.VK_4, False), (kh.VK_4, True), (kh.VK_LSHIFT, True)]),
+    ((kh.VK_LSHIFT,), [(kh.VK_4, False), (kh.VK_4, True)]),
+])
+def test_literal_dollar_adds_only_the_missing_shift(desk, held, expected):
+    desk.down.update(held)
+    kh.send_synthetic_dollar_key()
+    assert [(vk, up) for _w, vk, up, _s in desk.received] == expected
+    assert desk.down == set(held)
+
+
 def test_input_struct_has_the_size_sendinput_expects():
     assert ctypes.sizeof(kh.INPUT) == (40 if ctypes.sizeof(ctypes.c_void_p) == 8 else 28)
 

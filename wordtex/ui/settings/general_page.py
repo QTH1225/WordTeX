@@ -68,7 +68,7 @@ class GeneralPageMixin:
         c1_v.addWidget(
             _make_setting_row(
                 "公式唤起方式",
-                r"仅在 Word 正文生效；连按两次 \\ 输出原字符或中文顿号",
+                r"仅在 Word 正文生效；连按两次触发键（\ 或 $）输出原字符",
                 self.cmb_trigger,
             )
         )

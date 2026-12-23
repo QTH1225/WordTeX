@@ -131,6 +131,10 @@ def parse_snippet_template(snippet: str) -> Tuple[str, List[TabStopAnchor]]:
     return "".join(out_chars), nonzero + zeros
 
 
+# `\ref` / `\eqref` plus an equation number, whose brackets, `-` and `.` end every other command
+_XREF_TOKEN_RE = re.compile(r"(?<!\\)\\(?:eq)?ref(?:[(\[][0-9A-Za-z.\-]*[)\]]?|\d[0-9A-Za-z.\-]*)$", re.IGNORECASE)
+
+
 def _is_char_escaped(txt: str, pos: int) -> bool:
     """Return True if `txt[pos]` is preceded by an odd number of backslashes."""
     bs = 0
@@ -295,6 +299,7 @@ class SnippetLineEdit(QLineEdit):
     submit_requested = pyqtSignal(str)              # mode: "inline" | "display" | "numbered"
     cancel_requested = pyqtSignal()
     literal_backslash_requested = pyqtSignal()      # Double `\` escape hatch
+    literal_dollar_requested = pyqtSignal()         # Double `$` escape hatch (`$` trigger mode)
     tabstop_status_changed = pyqtSignal(str)        # e.g. "Tab 下一空位 (1/2)"
     backslash_query_changed = pyqtSignal(str, int)  # (token e.g. `\fr`, start_char_index)
 
@@ -388,7 +393,13 @@ class SnippetLineEdit(QLineEdit):
         QTimer.singleShot(10, self._disable_win32_ime)
         QTimer.singleShot(45, self._disable_win32_ime)
 
-    def reset_for_session(self, initial_text: str = "", opened_via_backslash: bool = False, select_all: bool = False) -> None:
+    def reset_for_session(
+        self,
+        initial_text: str = "",
+        opened_via_backslash: bool = False,
+        select_all: bool = False,
+        opened_via_dollar: bool = False,
+    ) -> None:
         self._internal_change = True
         self._tabstops.clear()
         self._active_stop_idx = -1
@@ -400,7 +411,9 @@ class SnippetLineEdit(QLineEdit):
         self._redo_was_available = False
         self._last_query_state = None
         self._opened_with_backslash = opened_via_backslash
-        self._untouched_since_open = opened_via_backslash and (initial_text == "\\")
+        self._untouched_since_open = (opened_via_backslash and initial_text == "\\") or (
+            opened_via_dollar and not initial_text
+        )
         if select_all and initial_text:
             self.selectAll()
         else:
@@ -495,6 +508,10 @@ class SnippetLineEdit(QLineEdit):
         snippet placeholders cleanly when autocompleting inside `$1` / `$2`."""
         clean_ins, local_stops = parse_snippet_template(snippet)
         self._insert_parsed_snippet(token_start, token_end, clean_ins, local_stops)
+
+    def insert_literal_text(self, token_start: int, token_end: int, text: str) -> None:
+        """Like `apply_completion_snippet`, but for user formulas, where `$0` or `$1` is plain text."""
+        self._insert_parsed_snippet(token_start, token_end, text, [])
 
     def _insert_parsed_snippet(
         self,
@@ -716,6 +733,9 @@ class SnippetLineEdit(QLineEdit):
         txt = self.text()
         cpos = self.cursorPosition()
         prefix = txt[:cpos]
+        m_ref = _XREF_TOKEN_RE.search(prefix)
+        if m_ref:
+            return (m_ref.group(0), m_ref.start(), cpos)
         m = re.search(r"(?<!\\)(\\[A-Za-z0-9_@:()\[\]{}|]*)$", prefix)
         if m:
             token = m.group(1)
@@ -842,6 +862,11 @@ class SnippetLineEdit(QLineEdit):
         # 1. Double-`\` escape hatch: opened via `\` in Word, still untouched `"\\"`, user presses `\` again
         if ch == "\\" and self._untouched_since_open and self.text() == "\\":
             self.literal_backslash_requested.emit()
+            event.accept()
+            return
+        # 1b. Same for `$`: an empty box is only untouched when `$` opened it; any later `$` is typed
+        if ch == "$" and self._untouched_since_open and not self.text():
+            self.literal_dollar_requested.emit()
             event.accept()
             return
 

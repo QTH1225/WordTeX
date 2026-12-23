@@ -7,16 +7,17 @@ import os
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 os.environ.setdefault("QT_ENABLE_HIGHDPI_SCALING", "1")
 os.environ.setdefault("QT_SCALE_FACTOR_ROUNDING_POLICY", "PassThrough")
 
-from PyQt5.QtCore import Qt
+from PyQt5.QtCore import QObject, Qt, pyqtSignal
 from PyQt5.QtGui import QInputMethodEvent
 from PyQt5.QtTest import QTest
-from PyQt5.QtWidgets import QApplication, QFileDialog, QMessageBox
+from PyQt5.QtWidgets import QApplication, QDialog, QFileDialog, QMessageBox
 
 from wordtex import config as config_module
 from wordtex.config import ConfigWriteBlockedError, WordTeXConfig, WordTeXUsageStore
@@ -275,6 +276,172 @@ def test_failing_xref_scan_is_not_repeated_in_the_same_session(make_popup):
     QTest.keyClick(popup.editor, Qt.Key_Backspace)
     QTest.keyClicks(popup.editor, "f")
     assert calls == [1]
+
+
+def _type_command(popup, keys):
+    """Open a fresh popup, type `keys` after `\\`, and return the listed triggers."""
+    popup.summon(200, 180, initial_text="\\", opened_via_backslash=True)
+    QTest.keyClicks(popup.editor, keys)
+    return [it.trigger for it in popup.completion_list._items]
+
+
+def _numbered(labels):
+    return lambda: [(label, f"id {label}", "x") for label in labels]
+
+
+@pytest.mark.parametrize("command", ["ref", "eqref"])
+def test_every_numbered_equation_is_listed_and_can_be_found_by_number(make_popup, command):
+    popup = make_popup(xref_provider_cb=_numbered([f"({i})" for i in range(1, 21)]))
+    assert _type_command(popup, command) == [rf"\ref ({i})" for i in range(1, 21)]
+    assert _type_command(popup, command + "1")[:3] == [r"\ref (1)", r"\ref (10)", r"\ref (11)"]
+    assert _type_command(popup, command + "(1)") == [r"\ref (1)"]
+    assert _type_command(popup, command + "99") == []
+
+    picked = []
+    popup.xref_selected.connect(picked.append)
+    _type_command(popup, command + "15")
+    QTest.keyClick(popup.editor, Qt.Key_Tab)
+    _wait_until(lambda: picked)
+    assert picked == ["id (15)"]
+
+
+def test_chapter_numbers_can_be_typed_after_ref(make_popup):
+    popup = make_popup(xref_provider_cb=_numbered(["(1-1)", "(1-2)", "[2.1]", "(1-12)"]))
+    assert _type_command(popup, "ref1-1") == [r"\ref (1-1)", r"\ref (1-12)"]
+    assert _type_command(popup, "ref(1-2") == [r"\ref (1-2)"]
+    assert _type_command(popup, "eqref[2.1]") == [r"\ref [2.1]"]
+    # Inside a formula the whole typed number is replaced
+    popup.summon(200, 180, initial_text="x+", opened_via_backslash=False)
+    QTest.keyClicks(popup.editor, r"\ref(1-2)")
+    QTest.keyClick(popup.editor, Qt.Key_Tab)
+    assert popup.editor.text() == r"x+\text{(1-2)}"
+
+
+def test_favourite_number_means_exactly_that_favourite(make_popup):
+    pins = [f"a_{{{i}}}+b" for i in range(1, 21)]
+    popup = make_popup(usage_store=WordTeXUsageStore(pinned_formulas=pins))
+    assert [t for t in _type_command(popup, "fav") if t.startswith(r"\fav")] == [rf"\fav{i}" for i in range(1, 21)]
+    for number in (1, 2, 10, 15):
+        assert _type_command(popup, f"fav{number}")[0] == rf"\fav{number}"
+        QTest.keyClick(popup.editor, Qt.Key_Tab)
+        assert popup.editor.text() == pins[number - 1]
+    assert not [t for t in _type_command(popup, "fav21") if t.startswith(r"\fav")]
+
+
+def test_ordinary_completions_stay_capped(make_popup):
+    popup = make_popup(usage_store=WordTeXUsageStore(pinned_formulas=["a+b"]))
+    assert len(_type_command(popup, "")) == 12
+    assert len(_type_command(popup, "a")) == 12
+    assert len(_type_command(popup, "fa")) <= 12
+
+
+@pytest.mark.parametrize("word", ["fav", "draft"])
+@pytest.mark.parametrize("key", [Qt.Key_Tab, Qt.Key_Return])
+def test_user_formula_keeps_dollar_digits(make_popup, word, key):
+    formula = r"\begin{cases}1 & \text{if $0<x$ or $1<y$}\end{cases}"
+    popup = make_popup(usage_store=WordTeXUsageStore(pinned_formulas=[formula], last_unsaved_draft=formula))
+    _type_command(popup, word)
+    QTest.keyClick(popup.editor, key)
+    assert popup.editor.text() == formula
+
+
+def test_double_dollar_asks_for_a_literal_dollar(make_popup):
+    popup = make_popup()
+    literal = []
+    popup.literal_dollar_triggered.connect(lambda: literal.append(popup.is_open))
+    popup.summon(200, 180, opened_via_dollar=True)
+    QTest.keyClicks(popup.editor, "$")
+    assert literal == [False] and popup.editor.text() == ""
+
+
+def test_dollar_is_typed_normally_everywhere_else(make_popup):
+    popup = make_popup()
+    literal = []
+    popup.literal_dollar_triggered.connect(lambda: literal.append(1))
+    popup.summon(200, 180, opened_via_dollar=True)
+    QTest.keyClicks(popup.editor, "a$b$")
+    assert popup.editor.text() == "a$b$"
+    popup.summon(200, 180, opened_via_dollar=True)
+    QTest.keyClicks(popup.editor, "a")
+    QTest.keyClick(popup.editor, Qt.Key_Backspace)
+    QTest.keyClicks(popup.editor, "$")  # empty again, but no longer untouched
+    assert popup.editor.text() == "$"
+    popup.summon(200, 180)  # opened by the shortcut
+    QTest.keyClicks(popup.editor, "$")
+    assert popup.editor.text() == "$" and literal == []
+
+
+# --- Trigger slots of the tray app ------------------------------------------------------------
+
+
+class _FakeHook(QObject):
+    backslash_triggered = pyqtSignal()
+    dollar_triggered = pyqtSignal()
+    edit_hotkey_triggered = pyqtSignal()
+
+    def __init__(self, **_kw):
+        super().__init__()
+        self.paused, self.is_active, self.log = False, True, []
+
+    def stop(self):
+        pass
+
+    def notify_trigger_handled(self):
+        self.log.append("handled")
+
+
+@pytest.fixture
+def tray(monkeypatch):
+    from wordtex.ui import tray_app
+
+    monkeypatch.setattr(tray_app, "WordKeyboardHook", _FakeHook)
+    monkeypatch.setattr(_app, "quit", lambda: None, raising=False)
+    created = tray_app.WordTeXTrayApp(_app)
+    log = created.hook.log
+    monkeypatch.setattr(tray_app, "send_synthetic_backslash_key", lambda: log.append("\\"))
+    monkeypatch.setattr(tray_app, "send_synthetic_dollar_key", lambda: log.append("$"))
+    created._bridge = SimpleNamespace(
+        get_caret_screen_rect=lambda: (200, 180, 28),
+        inspect_equation_for_reedit=lambda: None,
+        focus_word_window=lambda: log.append("focus"),
+    )
+    yield created
+    if created._popup is not None:
+        created._popup.hide()
+    created.quit()
+
+
+@pytest.mark.parametrize("slot, returned", [
+    ("on_word_backslash", ["\\"]), ("on_word_dollar", ["$"]), ("on_word_edit_or_new", []),
+])
+def test_trigger_goes_back_to_word_while_a_dialog_blocks_the_popup(tray, slot, returned):
+    dlg = QDialog()
+    dlg.setWindowModality(Qt.ApplicationModal)
+    dlg.show()
+    try:
+        getattr(tray, slot)()
+        assert tray.hook.log == [*returned, "handled"], "the key must precede the keys typed after it"
+        assert not tray._is_popup_open()
+    finally:
+        dlg.close()
+        dlg.deleteLater()
+    getattr(tray, slot)()
+    assert tray._is_popup_open()
+
+
+def test_double_dollar_returns_the_character_to_word(tray):
+    tray.on_word_dollar()
+    QTest.keyClicks(tray.popup.editor, "$")
+    _wait_until(lambda: "$" in tray.hook.log)
+    assert tray.hook.log == ["handled", "focus", "$"] and not tray._is_popup_open()
+
+
+def test_copied_report_asks_the_user_to_check_it(make_dialog, monkeypatch):
+    copied = []
+    monkeypatch.setattr(QApplication, "clipboard", lambda: SimpleNamespace(setText=copied.append))
+    dlg = make_dialog()
+    dlg._on_copy_diag_clicked()
+    assert len(copied) == 1 and "请先检查内容" in dlg._diag_feedback_lbl.text()
 
 
 def test_one_completion_query_per_keystroke(make_popup, monkeypatch):
