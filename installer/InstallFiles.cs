@@ -357,7 +357,7 @@ namespace WordTeXSetup
             if (inner.Contains("/"))
                 return new[] { "lib/", "scripts/", "include/", "share/" }.Any(d => inner.StartsWith(d));
             return new[] { ".dll", ".exe", ".pyd", ".zip", "._pth", ".cat" }.Any(e => inner.EndsWith(e))
-                || inner == "pyvenv.cfg" || inner == "license.txt";
+                || inner == "pyvenv.cfg" || inner == "license.txt" || inner == ".gitignore";
         }
 
         private static void WalkFiles(string dir, Action<string> onFile, Action<string> onLink)

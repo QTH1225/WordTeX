@@ -299,9 +299,11 @@ class _DocEdit:
         self._undo = None
         self._owns_record = False
         self._prev_updating = True
+        self._prev_smart_cut_paste: Optional[bool] = None
         self._backup: Optional[Tuple[int, int, str]] = None  # (start, characters after it, XML)
         self._old_variables: Dict[str, Optional[str]] = {}
         self._touched = False
+        self._deferred: List = []
 
     def __enter__(self) -> "_DocEdit":
         self._before = self._story_text()
@@ -318,6 +320,12 @@ class _DocEdit:
             self._app.ScreenUpdating = False
         except Exception:
             self._prev_updating = True
+        try:
+            # SmartCutPaste collapses adjacent spaces on Range.Delete(), shifting subsequent offsets
+            self._prev_smart_cut_paste = bool(self._app.Options.SmartCutPaste)
+            self._app.Options.SmartCutPaste = False
+        except Exception:
+            self._prev_smart_cut_paste = None
         return self
 
     def __exit__(self, *_exc) -> None:
@@ -327,6 +335,12 @@ class _DocEdit:
         return _story_range(self._anchor).Text or ""
 
     def _close(self) -> None:
+        if self._prev_smart_cut_paste is not None:
+            try:
+                self._app.Options.SmartCutPaste = self._prev_smart_cut_paste
+            except Exception:
+                pass
+            self._prev_smart_cut_paste = None
         try:
             self._app.ScreenUpdating = self._prev_updating
         except Exception:
@@ -338,6 +352,16 @@ class _DocEdit:
             except Exception:
                 self._owns_record = False
                 _log.warning("EndCustomRecord failed", exc_info=True)
+        deferred, self._deferred = self._deferred, []
+        for fn in deferred:
+            try:
+                fn()
+            except Exception:
+                _log.debug("Deferred post-edit step skipped", exc_info=True)
+
+    def defer_after_close(self, fn) -> None:
+        """Run `fn` once the custom undo record has closed (cleared on rollback)."""
+        self._deferred.append(fn)
 
     @property
     def reverts_everything(self) -> bool:
@@ -399,6 +423,7 @@ class _DocEdit:
 
     def rollback(self) -> bool:
         """Undo this change after a failure. Returns False if the original could not be restored."""
+        self._deferred.clear()
         self._close()
         restored = False
         try:
@@ -816,23 +841,47 @@ class WordBridge:
         else:
             bm_name = f"{WTX_BOOKMARK_PREFIX}{uuid.uuid4().hex[:12].upper()}"
 
-        fingerprint = None
+        # Attach the hidden bookmark and raw LaTeX inside the undo record, and defer reading
+        # `WordOpenXML` until after `EndCustomRecord()`: in Microsoft Word, `WordOpenXML`
+        # followed by `Bookmarks.Add` (even across separate equations in one batch) breaks `Undo`.
         try:
-            fingerprint = omml_fingerprint(omath_rng.WordOpenXML)
-        except Exception:
-            _log.info("Host cannot export equation XML; manual edits will not be detected")
-
-        try:
-            edit.set_variable(bm_name, raw_clean)
-            # Always written on re-edit: a stale fingerprint would discard the new source
-            edit.set_variable(bm_name + WTX_FINGERPRINT_SUFFIX, fingerprint or "none")
             with _hidden_bookmarks(doc):
                 if doc.Bookmarks.Exists(bm_name):
                     doc.Bookmarks(bm_name).Delete()
                 doc.Bookmarks.Add(bm_name, omath_rng)
+            edit.set_variable(bm_name, raw_clean)
+            # Clear any stale fingerprint immediately so a failed deferred read cannot leave an old one
+            edit.set_variable(bm_name + WTX_FINGERPRINT_SUFFIX, "none")
         except Exception:
             _log.warning("Could not store the LaTeX source of an equation", exc_info=True)
+            try:
+                with _hidden_bookmarks(doc):
+                    if doc.Bookmarks.Exists(bm_name):
+                        doc.Bookmarks(bm_name).Delete()
+            except Exception:
+                pass
             return None
+
+        try:
+            snap_rng = omath_rng.Duplicate
+        except Exception:
+            snap_rng = omath_rng
+
+        def _write_fingerprint() -> None:
+            try:
+                fp = omml_fingerprint(snap_rng.WordOpenXML)
+            except Exception:
+                _log.info("Host cannot export equation XML; manual edits will not be detected")
+                return
+            if not fp:
+                return
+            fp_name = bm_name + WTX_FINGERPRINT_SUFFIX
+            try:
+                doc.Variables(fp_name).Value = fp
+            except Exception:
+                doc.Variables.Add(fp_name, fp)
+
+        edit.defer_after_close(_write_fingerprint)
         return bm_name
 
     @staticmethod
@@ -1001,8 +1050,23 @@ class WordBridge:
                                 if not self._stored_latex(doc, bm_name):
                                     continue
                                 bm_rng = bm.Range
+                                omath = None
                                 if bm_rng.OMaths.Count > 0:
-                                    omath = bm_rng.OMaths.Item(1)
+                                    # Word clips `bm.Range.OMaths.Item(1)` to the bookmark bounds; resolve
+                                    # the enclosing equation from the paragraph so appended edits are seen.
+                                    bm_s, bm_e = int(bm_rng.Start), int(bm_rng.End)
+                                    try:
+                                        p_omaths = bm_rng.Paragraphs.Item(1).Range.OMaths
+                                        for j in range(1, p_omaths.Count + 1):
+                                            cand = p_omaths.Item(j)
+                                            cs, ce = int(cand.Range.Start), int(cand.Range.End)
+                                            if cs < bm_e and ce > bm_s:
+                                                omath = cand
+                                                break
+                                    except Exception:
+                                        omath = None
+                                    if omath is None:
+                                        omath = bm_rng.OMaths.Item(1)
                                 elif rng.OMaths.Count > 0:
                                     omath = rng.OMaths.Item(1)
                                 else:
