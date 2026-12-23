@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import _winapi
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -275,6 +276,117 @@ def test_interrupted_switch_is_undone_by_the_next_run(call, tmp_path):
     assert [p.name for p in root.glob(".wtx*")] == [".wtx-new"]
 
 
+def test_restored_runtime_is_reported_to_the_installer(call, tmp_path):
+    # A failed install removes `runtime` unless it was there before; an interrupted switch may have moved it away
+    root = tmp_path / "WordTeX"
+    make_install(root)
+    stage_new_version(root)
+    put(root, ".wtx-switch.json", text=json.dumps([{"Rel": "runtime", "IsDir": True, "HadOld": True, "HasNew": True}]))
+    (root / ".wtx-old").mkdir()
+    (root / "runtime").rename(root / ".wtx-old" / "runtime")
+    assert call(f"$f::PrepareStage({q(root)})") == "True"
+    assert (root / "runtime" / "python312.dll").read_text() == "x"
+    assert call(f"$f::PrepareStage({q(tmp_path / 'new')})") == "False"
+    # Both installers have to use that result instead of looking before the restore
+    setup = (REPO / "installer" / "Setup.cs").read_text(encoding="utf-8")
+    script = (REPO / "scripts" / "install.ps1").read_text(encoding="utf-8-sig")
+    assert re.findall(r"\bhadRuntime = (.+?);", setup) == ["true", "InstallFiles.PrepareStage(fullInstall)"]
+    assert re.findall(r"\$hadRuntime = (\S+)", script) == ["$true", "$files::PrepareStage($targetDir)"]
+
+
+@pytest.mark.parametrize("missing", ["WordTeX.exe", "runtime/pythonw.exe", "runtime.json", "installed_manifest.json"])
+def test_incomplete_stage_never_replaces_the_installed_version(call, tmp_path, missing):
+    root = tmp_path / "WordTeX"
+    make_install(root)
+    before = {p: (root / p).read_bytes() for p in tree(root)}
+    stage_new_version(root)
+    (root / ".wtx-new" / missing).unlink()
+    assert f"缺少 {missing}" in call(f"$f::SwitchToStage({q(root)}, $log)", ok=False)
+    assert {p: b for p, b in ((p, (root / p).read_bytes()) for p in tree(root)) if not p.startswith(".wtx")} == before
+    assert not (root / ".wtx-switch.json").exists()
+
+
+# --- Lock, running copies, access rights --------------------------------------------------------------------
+
+
+def test_only_one_installer_works_on_a_directory(call, tmp_path):
+    root, other = tmp_path / "软件 & WordTeX", tmp_path / "other"
+    root.mkdir()
+    _winapi.CreateJunction(str(root), str(tmp_path / "alias"))
+    out = call(
+        "function Try-Lock($dir) { try { $f::AcquireLock($dir, 0).Dispose(); 'free' } "
+        "catch [WordTeXSetup.InstallBusyException] { 'busy' } }\n"
+        f"$held = $f::AcquireLock({q(root)}, 0)\n"
+        f"Try-Lock {q(root)}\nTry-Lock {q(str(root).upper() + chr(92))}\nTry-Lock {q(tmp_path / 'alias')}\nTry-Lock {q(other)}\n"
+        f"$held.Dispose()\nTry-Lock {q(root)}"
+    )
+    assert out.splitlines() == ["busy", "busy", "busy", "free", "free"]
+
+
+def test_lock_works_between_processes_and_ends_with_its_owner(call, install_files_dll, tmp_path):
+    root = tmp_path / "WordTeX"
+    owner = subprocess.Popen(
+        [*POWERSHELL, "-Command", f"Add-Type -Path {q(install_files_dll)}; "
+         f"$l = [WordTeXSetup.InstallFiles]::AcquireLock({q(root)}, 0); 'locked'; [Console]::In.ReadLine() | Out-Null; "
+         "[Environment]::Exit(0)"],  # without Dispose, like a crash
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+    )
+    try:
+        assert owner.stdout.readline().strip() == "locked"
+        assert "正在处理该目录" in call(f"$f::AcquireLock({q(root)}, 300)", ok=False)
+    finally:
+        owner.communicate("\n", timeout=60)
+    call(f"$f::AcquireLock({q(root)}, 0).Dispose()")
+
+
+def test_only_processes_of_the_target_directory_count_as_running(call, tmp_path):
+    root, other = tmp_path / "my apps" / "WordTeX", tmp_path / "other"
+    for folder in (root, other):
+        put(folder, "WordTeX.exe", "WordTeX.pyw", "runtime/pythonw.exe")
+    _winapi.CreateJunction(str(root), str(tmp_path / "alias"))
+    python = r"C:\Python312\pythonw.exe"
+    own = root / "runtime" / "pythonw.exe"
+    cases = [
+        (True, "WordTeX.exe", root / "WordTeX.exe", ""),
+        (True, "WordTeX.exe", tmp_path / "alias" / "WordTeX.exe", ""),
+        (False, "WordTeX.exe", other / "WordTeX.exe", ""),
+        (False, "WordTeX.exe", "", ""),
+        (True, "pythonw.exe", own, f'"{own}" "{root}\\WordTeX.pyw"'),
+        # An interpreter outside the directory
+        (True, "pythonw.exe", python, f'"{python}" "{root}\\WordTeX.pyw"'),
+        (True, "python.exe", python, f'python -X utf8 -Wd "{str(root).upper()}\\wordtex.pyw" --flag'),
+        (True, "pythonw.exe", python, f'pythonw "{tmp_path}\\alias\\WordTeX.pyw"'),
+        (True, "pythonw.exe", own, "pythonw WordTeX.pyw"),
+        (False, "pythonw.exe", python, f'"{python}" "{other}\\WordTeX.pyw"'),
+        # Editors that only have the file open
+        (False, "pythonw.exe", python, f'"{python}" -m idlelib "{root}\\WordTeX.pyw"'),
+        (False, "pythonw.exe", python, f'"{python}" "C:\\Python312\\Lib\\idlelib\\idle.pyw" "{root}\\WordTeX.pyw"'),
+        (False, "notepad.exe", r"C:\Windows\notepad.exe", f'notepad "{root}\\WordTeX.pyw"'),
+        (False, "python.exe", python, ""),
+    ]
+    out = call("\n".join(f"$f::IsRunningFrom({q(root)}, {q(n)}, {q(e)}, {q(c)})" for _, n, e, c in cases))
+    assert out.splitlines() == [str(expected) for expected, *_ in cases]
+
+
+def test_new_directory_is_not_writable_by_other_users(call, tmp_path):
+    shared = tmp_path / "drive"
+    (shared / "existing").mkdir(parents=True)
+    # What the root of a data drive hands down: Authenticated Users may modify, inherited by everything below
+    subprocess.run(["icacls", str(shared), "/grant", "*S-1-5-11:(OI)(CI)(IO)(M)"], check=True, capture_output=True)
+    subprocess.run(["icacls", str(shared / "existing"), "/grant", "*S-1-5-11:(OI)(CI)(M)"], check=True, capture_output=True)
+    out = call(
+        f"$f::PrepareStage({q(shared / 'WordTeX')}) | Out-Null\n$f::PrepareStage({q(shared / 'existing')}) | Out-Null\n"
+        f"foreach ($d in {q(shared / 'WordTeX')}, {q(shared / 'WordTeX' / '.wtx-new')}, {q(shared / 'existing')}) {{ $f::IsWritableByOthers($d) }}\n"
+        f"(Get-Acl -LiteralPath {q(shared / 'existing')}).AreAccessRulesProtected"
+    )
+    # A directory the user already had keeps its rights; the installers only warn
+    assert out.splitlines() == ["False", "False", "True", "False"]
+    put(shared / "WordTeX", "still-writable-for-the-user.txt")
+    for text in ((REPO / "installer" / "Setup.cs").read_text(encoding="utf-8"),
+                 (REPO / "scripts" / "install.ps1").read_text(encoding="utf-8-sig")):
+        assert "IsWritableByOthers(" in text
+
+
 # --- Configuration ---------------------------------------------------------------------------------------
 
 
@@ -301,6 +413,92 @@ def test_moving_the_install_carries_configuration_over(call, tmp_path):
 def test_offline_data_directory_still_counts_as_configured(call, tmp_path):
     put(tmp_path, "data_location.json", text=json.dumps({"data_dir": str(tmp_path / "unplugged")}))
     assert call(f"$f::HasExistingConfig({q(tmp_path)})") == "True"
+
+
+def test_moving_the_install_keeps_an_offline_data_directory(call, tmp_path):
+    old, new, usb = tmp_path / "old", tmp_path / "new", tmp_path / "usb"
+    make_install(old)  # its config/config.json is outdated: the current one is on the unplugged drive
+    put(old, "data_location.json", text=json.dumps({"data_dir": str(usb)}))
+    new.mkdir()
+    out = call(
+        f"$from = $f::FindConfigDir({q(old)}); $from\n$f::CarryOverConfig({q(new)}, $from, {q(old)}, $false, $log)\n{remove(old)}"
+    )
+    assert out.splitlines()[0] == str(usb) and "当前不可用" in out
+    assert tree(new) == {"data_location.json"}
+    for folder in (old, new):
+        assert json.loads((folder / "data_location.json").read_text(encoding="utf-8")) == {"data_dir": str(usb)}
+
+
+def test_unreadable_data_location_is_carried_over_as_it_is(call, tmp_path):
+    old, new = tmp_path / "old", tmp_path / "new"
+    make_install(old)
+    put(old, "data_location.json", text="{broken")
+    new.mkdir()
+    call(f"$f::CarryOverConfig({q(new)}, $f::FindConfigDir({q(old)}), {q(old)}, $false, $log)")
+    assert tree(new) == {"data_location.json"} and (new / "data_location.json").read_text() == "{broken"
+
+
+def test_failed_migration_can_be_repeated(call, tmp_path):
+    old, new = tmp_path / "old", tmp_path / "new"
+    make_install(old)
+    put(old, "config/usage.json", text="{}")
+    new.mkdir()
+    carry = f"$f::CarryOverConfig({q(new)}, {q(old / 'config')}, {q(old)}, $false, $log)"
+    # `usage.json` sorts after `config.json`, which has to stay missing for the source to be detected again
+    opened = f"$h = [IO.File]::Open({q(old / 'config' / 'usage.json')}, 'Open', 'Read', 'None')\n"
+    call(opened + carry, ok=False)
+    assert call(f"$f::HasExistingConfig({q(new)})") == "False"
+    call(carry)
+    assert tree(new) == {"config/config.json", "config/usage.json"}
+    # The previous install is found through the registry, so that is only updated after the migration
+    setup = (REPO / "installer" / "Setup.cs").read_text(encoding="utf-8")
+    assert 0 < setup.index("InstallFiles.CarryOverConfig(") < setup.index('appKey.SetValue("InstallDir"')
+
+
+def test_backup_survives_the_purge(call, tmp_path):
+    root, cloud, dest = tmp_path / "WordTeX", tmp_path / "OneDrive", tmp_path / "backup"
+    make_install(root)
+    put(cloud, "config.json", text="current")
+    put(root, "data_location.json", text=json.dumps({"data_dir": str(cloud)}))
+    put(dest, "config.json", text="earlier backup")
+    _winapi.CreateJunction(str(root / "config"), str(tmp_path / "alias"))
+
+    def backup(to: Path) -> str:
+        return f"$f::BackupConfig({q(root)}, {q(to)}, $log)"
+
+    for bad in (cloud, root, root / "config", root / "new", tmp_path / "alias"):
+        assert "请另选一个目录" in call(backup(bad), ok=False), bad
+    call(backup(dest) + "\n" + remove(root, purge=True))
+    assert not (cloud / "config.json").exists()
+    assert (dest / "config.json").read_text() == "current"
+    assert (dest / "config.json.bak").read_text() == "earlier backup"
+
+
+def test_backup_of_an_offline_data_directory_is_refused(call, tmp_path):
+    root = tmp_path / "WordTeX"
+    make_install(root)
+    put(root, "data_location.json", text=json.dumps({"data_dir": str(tmp_path / "unplugged")}))
+    assert "无法备份" in call(f"$f::BackupConfig({q(root)}, {q(tmp_path / 'backup')}, $log)", ok=False)
+    assert not (tmp_path / "backup").exists()
+
+
+def test_state_files_are_cleaned_up_and_do_not_block_an_install(call, tmp_path, monkeypatch):
+    from wordtex import update_state
+
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    state = tmp_path / "WordTeX"
+    update_state.UpdateCheckState(last_success_ts=1.0).save()
+    assert tree(state) == {"update_state.json"}
+    put(state, "setup.log", "last_upgrade.json", ".update_state.json.0123abcd.tmp")
+    assert call(f"$f::ResolveInstallTarget({q(state)}, $false)") == str(state)
+    put(state, "mine.txt")
+    assert "已拒绝安装" in call(f"$f::ResolveInstallTarget({q(state)}, $false)", ok=False)
+    call(f"$f::DeleteStateFiles({q(state)})")
+    assert tree(state) == {"mine.txt"}
+    (state / "mine.txt").unlink()
+    call(f"$f::DeleteStateFiles({q(state)})\n$f::DeleteStateFiles({q(state)})")
+    assert not state.exists()
+    assert "InstallFiles.DeleteStateFiles(StateDir())" in (REPO / "installer" / "Setup.cs").read_text(encoding="utf-8")
 
 
 def test_upgrade_result_is_complete_json_without_bom(call, tmp_path):
@@ -344,9 +542,43 @@ def test_scripts_hash_files_without_get_filehash(call, tmp_path):
         assert not re.search(r"\(Get-FileHash", path.read_text(encoding="utf-8-sig")), path.name
 
 
-def test_python_lookup_does_not_need_every_drive_to_exist():
+def test_python_lookup_only_trusts_path_registry_and_profile():
+    script = (REPO / "scripts" / "install.ps1").read_text(encoding="utf-8-sig")
+    assert not re.search(r"Join-Path \$dir\b", script)  # fails for a drive that does not exist
+    for text in (script, *((REPO / "installer" / name).read_text(encoding="utf-8") for name in ("Setup.cs", "Launcher.cs"))):
+        code = "\n".join(ln for ln in text.splitlines() if not ln.strip().startswith(("#", "//")))
+        # Folders that any user of the PC can create
+        assert not re.search(r"(ana|mini)conda3|ProgramData", code, re.I)
+        assert r"Software\Python" in code and "InstallPath" in code
+
+
+def test_registered_anaconda_is_found(tmp_path):
     text = (REPO / "scripts" / "install.ps1").read_text(encoding="utf-8-sig")
-    assert not re.search(r"Join-Path \$drv\b", text)
+    funcs = [re.search(rf"function {name} \{{.*?\n\}}", text, re.S).group(0) for name in ("Invoke-Quiet", "Find-PythonRuntime")]
+    conda = Path(sys.executable).parent
+    # Only the registry provider is replaced; the lookup itself is the real one
+    done = run_ps(
+        "\n".join(funcs) + f"""
+$env:PATH = ''; $env:LOCALAPPDATA = {q(tmp_path)}
+function Get-Command {{ }}
+function Test-Path {{ param($LiteralPath) if ($LiteralPath -like 'HK*') {{ return $LiteralPath -like 'HKCU:*' }}
+    Microsoft.PowerShell.Management\\Test-Path -LiteralPath $LiteralPath }}
+function Get-ChildItem {{ [CmdletBinding()] param([Parameter(ValueFromPipeline)]$InputObject, $LiteralPath)
+    process {{
+        if ($LiteralPath) {{ return 'ContinuumAnalytics' }}
+        foreach ($dir in 'Q:\\missing drive', {q(str(conda) + chr(92))}) {{
+            $tag = [PSCustomObject]@{{ Dir = $dir }}
+            $tag | Add-Member ScriptMethod OpenSubKey {{ param($n)
+                $key = [PSCustomObject]@{{ Dir = $this.Dir }}
+                $key | Add-Member ScriptMethod GetValue {{ param($n) $this.Dir }}
+                $key | Add-Member ScriptMethod Close {{ }} -PassThru }} -PassThru
+        }} }} }}
+(Find-PythonRuntime).Python""",
+        tmp_path,
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert Path(done.stdout.strip()).samefile(conda / "python.exe")
+
 
 # `HKCU:` and `HKLM:` become a drive that does not exist, so an access these stubs miss fails
 # instead of reaching the real registry.
@@ -452,6 +684,110 @@ def test_source_install_and_uninstall_round_trip(sandbox):
     assert set(reg) == {r"FAKE:\Software\Microsoft\Windows\CurrentVersion\Run", r"FAKE:\Software\Microsoft\Windows NT\CurrentVersion\Fonts"}
     assert reg[r"FAKE:\Software\Microsoft\Windows\CurrentVersion\Run"] == {"Other": "x"}
     assert not list(tmp.glob("**/*.lnk")) and not (tmp / "Programs" / "WordTeX").exists()
+
+
+def test_script_gives_up_with_its_own_exit_code_while_the_directory_is_locked(sandbox):
+    src, tmp, run = sandbox
+    target = tmp / "app"
+    make_install(target)
+    before = tree(target)
+    rules = src / "installer" / "InstallFiles.cs"
+    text = rules.read_text(encoding="utf-8")
+    assert "SilentLockWaitMs = 30000;" in text
+    rules.write_text(text.replace("SilentLockWaitMs = 30000;", "SilentLockWaitMs = 300;"), encoding="utf-8")
+    out = run(
+        f"Add-Type -TypeDefinition ([IO.File]::ReadAllText({q(rules)})) -ReferencedAssemblies 'System.Core', 'System.Web.Extensions'\n"
+        f"$held = [WordTeXSetup.InstallFiles]::AcquireLock({q(target)}, 0)\n"
+        f"& $install -InstallDir {q(target)}\n\"install=$LASTEXITCODE\"\n"
+        f"& $install -Uninstall -InstallDir {q(target)}\n\"uninstall=$LASTEXITCODE\"\n$held.Dispose()"
+    )
+    assert "install=2" in out.splitlines() and "uninstall=2" in out.splitlines()
+    assert "正在处理该目录" in out and "START" not in out
+    assert tree(target) == before
+
+
+def test_setting_up_again_keeps_autostart_switched_off(sandbox):
+    src, _tmp, run = sandbox
+    put(src, "WordTeX.exe", "Uninstall.exe", "runtime/pythonw.exe")
+    out = run("& $install -NoLaunch\n$global:Reg[$run].Remove('WordTeX')\n& $install -NoLaunch")
+    assert json.loads(out.splitlines()[-1])[r"FAKE:\Software\Microsoft\Windows\CurrentVersion\Run"] == {"Other": "x"}
+
+
+# --- Setup.exe: compiled and inspected, never started -------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def setup_exe(tmp_path_factory) -> Path:
+    exe = tmp_path_factory.mktemp("setup") / "Setup.exe"
+    done = subprocess.run(
+        [*POWERSHELL, "-File", str(REPO / "scripts" / "build_native.ps1"), "-Kind", "Setup", "-OutFile", str(exe)],
+        capture_output=True, text=True, errors="replace", timeout=120,
+    )
+    assert done.returncode == 0 and exe.is_file(), done.stdout + done.stderr
+    return exe
+
+
+def inspect_setup(exe: Path, folder: Path, script: str) -> str:
+    done = run_ps(
+        f"Add-Type -AssemblyName System.Windows.Forms\n$asm = [Reflection.Assembly]::LoadFrom({q(exe)})\n"
+        "$any = [Reflection.BindingFlags]'Public,NonPublic,Static,Instance'\n" + script,
+        folder,
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    return done.stdout.strip()
+
+
+def test_setup_window_cannot_be_closed_while_files_are_changed(setup_exe, tmp_path):
+    # Not UserClosing: that one shows a message box as well
+    out = inspect_setup(setup_exe, tmp_path, """
+$type = $asm.GetType('WordTeXSetup.InstallForm')
+$form = [Runtime.Serialization.FormatterServices]::GetUninitializedObject($type)
+foreach ($working in $true, $false) {
+    $type.GetField('_working', $any).SetValue($form, $working)
+    $e = New-Object Windows.Forms.FormClosingEventArgs ([Windows.Forms.CloseReason]::WindowsShutDown), $false
+    $type.GetMethod('OnFormClosing', $any).Invoke($form, [object[]]@($e.PSObject.BaseObject)) | Out-Null
+    $e.Cancel
+}""")
+    assert out.split() == ["True", "False"]
+    setup = (REPO / "installer" / "Setup.cs").read_text(encoding="utf-8")
+    assert setup.count("_working = true;") == setup.count("await Task.Run(") == 2
+    assert setup.count("_working = false;") == 4  # after success and failure of both
+
+
+def test_setup_loads_nothing_from_its_own_folder(setup_exe, tmp_path):
+    out = inspect_setup(setup_exe, tmp_path, """
+$a = [Reflection.CustomAttributeExtensions]::GetCustomAttribute($asm, [Runtime.InteropServices.DefaultDllImportSearchPathsAttribute])
+$a.Paths
+$asm.GetType('WordTeXSetup.SetupCore').GetField('PowerShellExe', $any).GetValue($null)""").splitlines()
+    assert out[0] == "System32"
+    assert Path(out[1]).is_absolute() and Path(out[1]).is_file()
+    setup = (REPO / "installer" / "Setup.cs").read_text(encoding="utf-8")
+    assert '"powershell.exe"' not in setup
+    assert re.search(r"Main\(string\[\] args\)\s*\{\s*SetupCore\.UseSystemDllsOnly\(\);", setup)
+
+
+@pytest.mark.parametrize("reinstalled", [False, True])
+def test_uninstaller_deletes_itself_after_its_window_is_closed(setup_exe, tmp_path, reinstalled):
+    command = inspect_setup(
+        setup_exe, tmp_path, "$asm.GetType('WordTeXSetup.SetupCore').GetField('SelfDeleteCommand', $any).GetRawConstantValue()"
+    )
+    root = tmp_path / "软件 & WordTeX"
+    exe, manifest = root / "Uninstall.exe", root / "installed_manifest.json"
+    put(root, "Uninstall.exe")
+    window = subprocess.Popen([*POWERSHELL, "-Command", "[Console]::In.ReadLine() | Out-Null"], stdin=subprocess.PIPE)
+    env = {**os.environ, "WTX_SELF_PID": str(window.pid), "WTX_SELF_EXE": str(exe),
+           "WTX_MANIFEST": str(manifest), "WTX_INSTALL_DIR": str(root)}
+    cleanup = subprocess.Popen([*POWERSHELL, "-Command", command], env=env)
+    try:
+        with pytest.raises(subprocess.TimeoutExpired):
+            cleanup.wait(4)
+        assert exe.exists()
+        if reinstalled:
+            put(root, "installed_manifest.json")
+    finally:
+        window.communicate(b"\n", timeout=60)
+        cleanup.wait(60)
+    assert exe.exists() is reinstalled and root.exists() is reinstalled
 
 
 # --- Scripts and release metadata ----------------------------------------------------------------------------

@@ -4,10 +4,13 @@ using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.ComTypes;
+using System.Security.AccessControl;
 using System.Security.Cryptography;
+using System.Security.Principal;
 using System.Text;
 using System.Threading;
 using System.Web.Script.Serialization;
+using Microsoft.Win32.SafeHandles;
 
 namespace WordTeXSetup
 {
@@ -37,6 +40,12 @@ namespace WordTeXSetup
         ExistingWordTeX,
         SourceRepository,
         Foreign
+    }
+
+    /// <summary>Another installer or uninstaller is working on the same directory.</summary>
+    public sealed class InstallBusyException : Exception
+    {
+        public InstallBusyException(string message) : base(message) { }
     }
 
     /// <summary>
@@ -119,6 +128,10 @@ namespace WordTeXSetup
 
         public static int MoveAttempts = 40;
         public static int MoveDelayMs = 250;
+
+        // Exit code and longest wait of runs without a window when the directory is locked
+        public const int ExitBusy = 2;
+        public const int SilentLockWaitMs = 30000;
 
         private static readonly string[] OwnedDirs = { "wordtex", "runtime" };
 
@@ -228,6 +241,215 @@ namespace WordTeXSetup
             return rel.StartsWith(topDir + "/", StringComparison.OrdinalIgnoreCase);
         }
 
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern SafeFileHandle CreateFileW(
+            string name, uint access, FileShare share, IntPtr security, FileMode mode, uint flags, IntPtr template);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern uint GetFinalPathNameByHandleW(SafeFileHandle file, StringBuilder path, uint size, uint flags);
+
+        /// <summary>
+        /// One spelling for a location that is reachable by several: junctions, short names, substituted
+        /// drives. The part that does not exist yet is kept as it is. For comparisons only.
+        /// </summary>
+        private static string RealPath(string path)
+        {
+            string full = NormalizeDir(path);
+            string rest = "";
+            for (string p = full; !string.IsNullOrEmpty(p); p = Path.GetDirectoryName(p))
+            {
+                if (Directory.Exists(p) || File.Exists(p))
+                {
+                    // FILE_FLAG_BACKUP_SEMANTICS is needed to open directories
+                    using (var handle = CreateFileW(p, 0, FileShare.ReadWrite | FileShare.Delete, IntPtr.Zero, FileMode.Open, 0x02000000, IntPtr.Zero))
+                    {
+                        var real = new StringBuilder(32768);
+                        if (handle.IsInvalid || GetFinalPathNameByHandleW(handle, real, (uint)real.Capacity, 0) == 0) return full;
+                        return real.ToString().TrimEnd('\\') + rest;
+                    }
+                }
+                rest = "\\" + Path.GetFileName(p) + rest;
+            }
+            return full;
+        }
+
+        private static bool SameRealPath(string a, string b)
+        {
+            return SamePath(a, b) || string.Equals(RealPath(a), RealPath(b), StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static bool IsReallyInside(string path, string dir)
+        {
+            return IsInside(path, dir) || RealPath(path).StartsWith(RealPath(dir) + "\\", StringComparison.OrdinalIgnoreCase);
+        }
+
+        // ---- One installer per directory -------------------------------------------------------
+
+        /// <summary>
+        /// Taken by install, upgrade and uninstall for as long as they change <paramref name="root"/>.
+        /// Whoever creates the named object holds the lock. Windows removes it with the last handle, so a
+        /// crash leaves nothing behind, and child processes do not inherit the handle.
+        /// </summary>
+        public static IDisposable AcquireLock(string root, int waitMs)
+        {
+            string dir = NormalizeDir(root);
+            string name;
+            using (var sha = SHA256.Create())
+                name = @"Global\WordTeX-Setup-" + string.Concat(
+                    sha.ComputeHash(Encoding.UTF8.GetBytes(RealPath(dir).ToUpperInvariant())).Select(b => b.ToString("x2")));
+            for (int waited = 0; ; waited += 200)
+            {
+                try
+                {
+                    bool created;
+                    var handle = new Mutex(false, name, out created);
+                    if (created) return handle;
+                    handle.Dispose();
+                }
+                catch (UnauthorizedAccessException) { } // held by another Windows user
+                if (waited >= waitMs)
+                    throw new InstallBusyException("另一个 WordTeX 安装或卸载程序正在处理该目录，请等它完成后重试：" + dir);
+                Thread.Sleep(200);
+            }
+        }
+
+        // ---- Running copies --------------------------------------------------------------------
+
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern IntPtr CommandLineToArgvW(string commandLine, out int count);
+
+        [DllImport("kernel32.dll")]
+        private static extern IntPtr LocalFree(IntPtr memory);
+
+        /// <summary>Script file a Python command line runs, or null (-m, -c, interactive).</summary>
+        private static string PythonScript(string commandLine)
+        {
+            if (string.IsNullOrWhiteSpace(commandLine)) return null;
+            int count;
+            IntPtr list = CommandLineToArgvW(commandLine, out count);
+            if (list == IntPtr.Zero) return null;
+            var args = new List<string>();
+            try
+            {
+                for (int i = 0; i < count; i++)
+                    args.Add(Marshal.PtrToStringUni(Marshal.ReadIntPtr(list, i * IntPtr.Size)));
+            }
+            finally { LocalFree(list); }
+
+            for (int i = 1; i < args.Count; i++)
+            {
+                string arg = args[i];
+                if (!arg.StartsWith("-")) return arg;
+                if (arg.StartsWith("--"))
+                {
+                    if (arg == "--check-hash-based-pycs") i++;
+                    continue;
+                }
+                // The first of these letters takes the rest of the argument, or else the next one, as its value
+                int option = arg.IndexOfAny(new[] { 'm', 'c', 'W', 'X' });
+                if (arg == "-" || (option > 0 && (arg[option] == 'm' || arg[option] == 'c'))) return null;
+                if (option == arg.Length - 1) i++;
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// Whether a process is the WordTeX installed at <paramref name="root"/>: its launcher, or any
+        /// Python (also one outside the directory) that runs its WordTeX.pyw. An editor that merely has
+        /// the file open, and other copies of WordTeX, do not count.
+        /// </summary>
+        public static bool IsRunningFrom(string root, string processName, string exePath, string commandLine)
+        {
+            try
+            {
+                if (string.Equals(processName, "WordTeX.exe", StringComparison.OrdinalIgnoreCase))
+                    return !string.IsNullOrEmpty(exePath) && SameRealPath(exePath, Path.Combine(root, "WordTeX.exe"));
+                if (!string.Equals(processName, "python.exe", StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(processName, "pythonw.exe", StringComparison.OrdinalIgnoreCase)) return false;
+                string script = PythonScript(commandLine);
+                if (script == null) return false;
+                if (Path.IsPathRooted(script)) return SameRealPath(script, Path.Combine(root, "WordTeX.pyw"));
+                // The working directory of another process is unknown; its own runtime still identifies it
+                return string.Equals(Path.GetFileName(script), "WordTeX.pyw", StringComparison.OrdinalIgnoreCase)
+                    && !string.IsNullOrEmpty(exePath) && IsReallyInside(exePath, root);
+            }
+            catch { return false; }
+        }
+
+        // ---- Access rights ---------------------------------------------------------------------
+
+        // Replacing a directory as a whole, by its own rights or those of its parent
+        private const FileSystemRights ReplaceChild =
+            FileSystemRights.DeleteSubdirectoriesAndFiles | FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership;
+        private const FileSystemRights ChangeContent =
+            ReplaceChild | FileSystemRights.Delete | FileSystemRights.WriteData | FileSystemRights.AppendData;
+
+        private static bool OthersMay(FileSystemRights rights, string dir, bool inherited)
+        {
+            var others = new[] { WellKnownSidType.WorldSid, WellKnownSidType.AuthenticatedUserSid,
+                                 WellKnownSidType.BuiltinUsersSid, WellKnownSidType.InteractiveSid }
+                .Select(t => new SecurityIdentifier(t, null)).ToList();
+            // GENERIC_ALL and GENERIC_WRITE stay unmapped in entries that are only there to be inherited
+            uint mask = (uint)rights | 0x50000000u;
+            return Directory.GetAccessControl(dir, AccessControlSections.Access)
+                .GetAccessRules(true, true, typeof(SecurityIdentifier)).Cast<FileSystemAccessRule>()
+                .Any(r => r.AccessControlType == AccessControlType.Allow && others.Contains((SecurityIdentifier)r.IdentityReference)
+                    && ((uint)r.FileSystemRights & mask) != 0
+                    && (inherited ? r.InheritanceFlags != InheritanceFlags.None
+                                  : (r.PropagationFlags & PropagationFlags.InheritOnly) == 0));
+        }
+
+        /// <summary>
+        /// Whether all other accounts of this PC can change <paramref name="dir"/>, or swap it by renaming
+        /// one of the directories above. A missing one is fine by itself: CreateInstallDir protects it.
+        /// </summary>
+        public static bool IsWritableByOthers(string dir)
+        {
+            try
+            {
+                dir = NormalizeDir(dir);
+                for (string d = dir; !string.IsNullOrEmpty(d); d = Path.GetDirectoryName(d))
+                {
+                    if (!Directory.Exists(d)) continue;
+                    bool isRoot = string.IsNullOrEmpty(Path.GetDirectoryName(d));
+                    if (OthersMay(d == dir ? ChangeContent : isRoot ? ReplaceChild : ReplaceChild | FileSystemRights.Delete, d, false))
+                        return true;
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        /// <summary>
+        /// Create a missing install directory. Below a drive root it would inherit write access for all
+        /// users, who could then replace a program that starts with Windows. Existing directories keep
+        /// their access rights.
+        /// </summary>
+        private static void CreateInstallDir(string root)
+        {
+            try
+            {
+                string parent = Path.GetDirectoryName(root);
+                while (!string.IsNullOrEmpty(parent) && !Directory.Exists(parent)) parent = Path.GetDirectoryName(parent);
+                if (!string.IsNullOrEmpty(parent) && OthersMay(ChangeContent, parent, true))
+                {
+                    const InheritanceFlags all = InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
+                    var access = new DirectorySecurity();
+                    access.SetAccessRuleProtection(true, false);
+                    using (var user = WindowsIdentity.GetCurrent())
+                        foreach (var sid in new[] { user.User, new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null),
+                                                    new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null) })
+                            access.AddAccessRule(new FileSystemAccessRule(sid, FileSystemRights.FullControl, all, PropagationFlags.None, AccessControlType.Allow));
+                    access.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null),
+                        FileSystemRights.ReadAndExecute, all, PropagationFlags.None, AccessControlType.Allow));
+                    Directory.CreateDirectory(root, access);
+                    return;
+                }
+            }
+            catch { } // e.g. a network share without access rights; the callers warn when it stays writable
+            Directory.CreateDirectory(root);
+        }
+
         // ---- Install state -------------------------------------------------------------------
 
         public static PayloadManifest ReadInstalledManifest(string root)
@@ -252,22 +474,42 @@ namespace WordTeXSetup
             return set;
         }
 
+        /// <summary>Directory recorded in data_location.json whether it exists or not; null when unset.</summary>
+        private static string ReadDataPointer(string root)
+        {
+            string ptr = Path.Combine(root, PointerName);
+            if (!File.Exists(ptr)) return null;
+            var dict = new JavaScriptSerializer()
+                .Deserialize<Dictionary<string, object>>(File.ReadAllText(ptr, Encoding.UTF8));
+            if (dict == null || !dict.ContainsKey("data_dir")) throw new FormatException(ptr);
+            string raw = Convert.ToString(dict["data_dir"]).Trim();
+            if (raw.Length == 0) return null;
+            return NormalizeDir(Path.IsPathRooted(raw) ? raw : Path.Combine(root, raw));
+        }
+
         /// <summary>Directory recorded in data_location.json, or null when unset or missing on disk.</summary>
         public static string ResolveDataDir(string root)
         {
             try
             {
-                string ptr = Path.Combine(root, PointerName);
-                if (!File.Exists(ptr)) return null;
-                var dict = new JavaScriptSerializer()
-                    .Deserialize<Dictionary<string, object>>(File.ReadAllText(ptr, Encoding.UTF8));
-                if (dict == null || !dict.ContainsKey("data_dir")) return null;
-                string raw = Convert.ToString(dict["data_dir"]).Trim();
-                if (raw.Length == 0) return null;
-                string full = NormalizeDir(Path.IsPathRooted(raw) ? raw : Path.Combine(root, raw));
-                return Directory.Exists(full) ? full : null;
+                string full = ReadDataPointer(root);
+                return full != null && Directory.Exists(full) ? full : null;
             }
             catch { return null; }
+        }
+
+        /// <summary>
+        /// The recorded configuration directory while it cannot be reached (OneDrive, USB drive), or the
+        /// pointer file itself when it is unreadable; otherwise null. config\ is outdated in that case.
+        /// </summary>
+        public static string UnavailableDataDir(string root)
+        {
+            try
+            {
+                string full = ReadDataPointer(root);
+                return full == null || Directory.Exists(full) || IsInside(full, root) ? null : full;
+            }
+            catch { return Path.Combine(root, PointerName); }
         }
 
         public static bool IsSourceRepository(string dir)
@@ -301,8 +543,7 @@ namespace WordTeXSetup
             }
             catch { }
             bool onlyLeftovers = Directory.GetFileSystemEntries(dir).Select(Path.GetFileName).All(n =>
-                IsProtected(n) || n == StageName || n == BackupName
-                || n == "Uninstall.exe" || n == "setup.log" || n == "last_upgrade.json");
+                IsProtected(n) || n == StageName || n == BackupName || n == "Uninstall.exe" || IsStateFile(n));
             return onlyLeftovers ? InstallTargetKind.Available : InstallTargetKind.Foreign;
         }
 
@@ -445,6 +686,7 @@ namespace WordTeXSetup
             if (File.Exists(Path.Combine(root, JournalName))) RollbackSwitch(root);
 
             string dataDir = ResolveDataDir(root);
+            string offline = UnavailableDataDir(root);
             var manifest = ReadInstalledManifest(root);
             var listed = ManifestPaths(manifest);
             bool runtimeOurs = IsRuntimeOurs(root, listed);
@@ -515,7 +757,9 @@ namespace WordTeXSetup
                 }
                 else DeleteOwnConfigFiles(localConfig);
             }
-            if (purgeConfig || !dataInside) TryDeleteFile(Path.Combine(root, PointerName));
+            if (offline != null)
+                log((purgeConfig ? "配置目录当前不可用，其中的配置没有删除：" : "配置目录当前不可用，已保留它的位置记录：") + offline);
+            if (purgeConfig || (!dataInside && offline == null)) TryDeleteFile(Path.Combine(root, PointerName));
 
             var left = Directory.GetFileSystemEntries(root).Where(e =>
                 (keepFile == null || !SamePath(e, keepFile))
@@ -540,10 +784,14 @@ namespace WordTeXSetup
             return File.Exists(Path.Combine(root, "config", "config.json")) || File.Exists(Path.Combine(root, PointerName));
         }
 
-        /// <summary>Configuration directory in use by the install at <paramref name="root"/>, or null.</summary>
+        /// <summary>
+        /// Configuration directory in use by the install at <paramref name="root"/>, or null. It may be
+        /// unavailable at the moment, or the pointer file if that is unreadable: an outdated config\ must
+        /// not silently take its place.
+        /// </summary>
         public static string FindConfigDir(string root)
         {
-            string external = ResolveDataDir(root);
+            string external = ResolveDataDir(root) ?? UnavailableDataDir(root);
             if (external != null) return external;
             string local = Path.Combine(root, "config");
             return File.Exists(Path.Combine(local, "config.json")) ? local : null;
@@ -551,21 +799,30 @@ namespace WordTeXSetup
 
         /// <summary>
         /// Bring the configuration at <paramref name="migrateFrom"/> to a new install. A directory outside the
-        /// previous install (e.g. OneDrive) stays where it is and is only referenced; others are copied.
+        /// previous install (e.g. OneDrive) stays where it is and is only referenced, even while it is
+        /// unavailable; others are copied.
         /// </summary>
         public static void CarryOverConfig(string root, string migrateFrom, string previousInstall, bool keepPointer, Action<string> log)
         {
-            if (!Directory.Exists(migrateFrom) && !File.Exists(migrateFrom))
-                throw new DirectoryNotFoundException("旧配置目录不存在：" + migrateFrom);
             string pointer = Path.Combine(root, PointerName);
             bool moved = !string.IsNullOrEmpty(previousInstall) && !SamePath(previousInstall, root);
-            string external = moved ? ResolveDataDir(previousInstall) : null;
+            string external = moved ? FindConfigDir(previousInstall) : null;
+            string oldPointer = moved ? Path.Combine(previousInstall, PointerName) : null;
+            if (external != null && SamePath(external, oldPointer) && SamePath(external, migrateFrom))
+            {
+                File.Copy(oldPointer, pointer, true); // WordTeX explains the problem and saves nothing until it is solved
+                log("无法读取原有的配置位置记录，已原样保留，请启动 WordTeX 后按提示重新选择配置目录：" + oldPointer);
+                return;
+            }
             if (external != null && SamePath(external, migrateFrom) && !IsInside(external, previousInstall))
             {
                 WriteDurable(pointer, new JavaScriptSerializer().Serialize(new Dictionary<string, string> { { "data_dir", external } }));
-                log("继续使用原有的外部配置目录：" + external);
+                log((Directory.Exists(external) ? "继续使用原有的外部配置目录："
+                    : "原有的外部配置目录当前不可用，已保留它的位置，恢复后重启 WordTeX 即可使用：") + external);
                 return;
             }
+            if (!Directory.Exists(migrateFrom) && !File.Exists(migrateFrom))
+                throw new DirectoryNotFoundException("旧配置目录不存在：" + migrateFrom);
             string configDir = Path.Combine(root, "config");
             int count = MigrateConfig(migrateFrom, configDir);
             if (!keepPointer && File.Exists(pointer)) File.Delete(pointer);
@@ -580,7 +837,9 @@ namespace WordTeXSetup
             if (!Directory.Exists(src) || SamePath(src, configDir)) return 0;
             Directory.CreateDirectory(configDir);
             int count = 0;
-            foreach (string file in Directory.GetFiles(src, "*.json"))
+            // config.json goes last: while it is missing, a repeated install still detects the old configuration
+            foreach (string file in Directory.GetFiles(src, "*.json")
+                .OrderBy(f => string.Equals(Path.GetFileName(f), "config.json", StringComparison.OrdinalIgnoreCase)))
             {
                 string name = Path.GetFileName(file);
                 if (IsProtected(name) || string.Equals(name, ManifestName, StringComparison.OrdinalIgnoreCase)
@@ -597,6 +856,26 @@ namespace WordTeXSetup
                 count++;
             }
             return count;
+        }
+
+        /// <summary>Copy the configuration in use to a directory that the uninstall leaves alone, or throw.</summary>
+        public static void BackupConfig(string root, string backupTo, Action<string> log)
+        {
+            string offline = UnavailableDataDir(root);
+            if (offline != null)
+                throw new InvalidOperationException("配置目录当前不可用，无法备份。请恢复该目录后重试，或不备份直接卸载：" + offline);
+            string local = Path.Combine(root, "config");
+            string source = ResolveDataDir(root) ?? local;
+            string dest = NormalizeDir(backupTo);
+            if (SameRealPath(dest, source) || SameRealPath(dest, local) || SameRealPath(dest, root) || IsReallyInside(dest, root))
+                throw new InvalidOperationException("备份目录不能是当前配置目录，也不能在安装目录内，请另选一个目录：" + dest);
+            if (!Directory.Exists(source) || Directory.GetFiles(source, "*.json").Length == 0)
+            {
+                log("没有找到可备份的配置文件：" + source);
+                return;
+            }
+            MigrateConfig(source, dest);
+            log("已将配置数据备份至：" + dest);
         }
 
         private static void RemoveEmptyParents(string root, IEnumerable<string> files)
@@ -629,14 +908,33 @@ namespace WordTeXSetup
 
         // ---- Staged switch ----------------------------------------------------------------------
 
-        /// <summary>Undo a switch that never finished, then drop leftovers of earlier runs.</summary>
-        public static void PrepareStage(string root)
+        /// <summary>
+        /// Undo a switch that never finished, then drop leftovers of earlier runs. Returns whether there is
+        /// a runtime directory now, including one just restored; a failed install must not remove it.
+        /// </summary>
+        public static bool PrepareStage(string root)
         {
+            if (!Directory.Exists(root)) CreateInstallDir(root);
             if (File.Exists(Path.Combine(root, JournalName))) RollbackSwitch(root);
             string stage = Path.Combine(root, StageName);
             if (!DeleteTree(stage) || !DeleteTree(Path.Combine(root, BackupName)))
                 throw new IOException("无法清理上次安装留下的临时目录，请关闭占用它的程序后重试：" + root);
             Directory.CreateDirectory(stage);
+            return Directory.Exists(Path.Combine(root, "runtime"));
+        }
+
+        /// <summary>
+        /// Anything missing from the stage would be taken for a file the new version no longer ships, and
+        /// the installed one would be removed.
+        /// </summary>
+        private static void RequireCompleteStage(string stage)
+        {
+            var manifest = ReadInstalledManifest(stage);
+            string missing = manifest == null || manifest.Files.Count == 0
+                ? ManifestName
+                : ManifestPaths(manifest).Concat(new[] { "runtime.json" }).FirstOrDefault(rel => !File.Exists(ResolveUnder(stage, rel)));
+            if (missing != null)
+                throw new InvalidOperationException("待安装的文件不完整（缺少 " + missing + "），原有版本未改动，请重新运行安装程序。");
         }
 
         /// <summary>
@@ -650,6 +948,7 @@ namespace WordTeXSetup
             string journal = Path.Combine(root, JournalName);
             var previous = ManifestPaths(ReadInstalledManifest(root));
 
+            RequireCompleteStage(stage);
             foreach (string top in OwnedDirs)
             {
                 if (Directory.Exists(Path.Combine(stage, top))) KeepUserFiles(root, stage, top, previous, log);
@@ -807,7 +1106,24 @@ namespace WordTeXSetup
             }
         }
 
-        // ---- Result of silent installs ------------------------------------------------------------
+        // ---- %LOCALAPPDATA%\WordTeX ---------------------------------------------------------------
+
+        /// <summary>Files of the installer and of wordtex/update_state.py, with those of interrupted writes.</summary>
+        private static bool IsStateFile(string name)
+        {
+            return new[] { "setup.log", "last_upgrade.json", "last_upgrade.json.tmp", "update_state.json" }
+                    .Contains(name, StringComparer.OrdinalIgnoreCase)
+                || (name.StartsWith(".update_state.json.", StringComparison.OrdinalIgnoreCase)
+                    && name.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase));
+        }
+
+        public static void DeleteStateFiles(string stateDir)
+        {
+            if (!Directory.Exists(stateDir)) return;
+            foreach (string f in Directory.GetFiles(stateDir))
+                if (IsStateFile(Path.GetFileName(f))) TryDeleteFile(f);
+            TryRemoveEmptyDir(stateDir);
+        }
 
         public static void WriteUpgradeResult(string stateDir, bool ok, string version, string message, string logPath)
         {
