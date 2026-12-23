@@ -8,9 +8,12 @@ import io
 import json
 import os
 import sys
+import threading
 import time
 import urllib.error
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from PyQt5.QtWidgets import QApplication, QMessageBox
@@ -22,6 +25,7 @@ _app = QApplication.instance() or QApplication(sys.argv)
 from wordtex import updater
 from wordtex.config import WordTeXConfig
 from wordtex.ui.settings_dialog import LicenseViewerDialog, SettingsDialog
+from wordtex.update_state import UpdateCheckState
 from wordtex.updater import (
     ReleaseInfo,
     UpdateCheckResult,
@@ -257,8 +261,8 @@ def test_download_update_installer_sha256_fail_closed_and_host_check(tmp_path, m
     assert not ok_host and p_host is None and "受信任" in msg_host
 
     monkeypatch.setattr(
-        upd.urllib.request,
-        "urlopen",
+        upd,
+        "_open_url",
         lambda *_a, **_kw: _FakeResp(payload_bytes, gh_exe),
     )
 
@@ -379,13 +383,17 @@ def test_passive_update_notification_dedup_and_ui_badges(monkeypatch):
     toasts = []
     ctrl = WordTeXTrayApp(app)
     ctrl.config = WordTeXConfig(theme="dark", auto_check_updates=True)
-    monkeypatch.setattr(ctrl.config, "save", lambda *a, **kw: None)
+    monkeypatch.setattr(ctrl.config, "save", lambda *a, **kw: pytest.fail("a background check must not write config.json"))
     monkeypatch.setattr(ctrl.tray, "showMessage", lambda title, msg, *_a: toasts.append((title, msg)))
     ctrl._on_silent_update_check_done(upd_res)
     ctrl._on_silent_update_check_done(upd_res)
     assert len(toasts) == 1
     assert "v0.3.2" in toasts[0][0]
-    assert ctrl._toast_opens_about is True
+    opened = []
+    monkeypatch.setattr(ctrl, "open_settings", lambda initial_page=None: opened.append(initial_page))
+    ctrl._on_tray_message_clicked()
+    assert opened == [4]
+    ctrl._notice_timer.stop()
     ctrl.tray.hide()
 
 
@@ -414,7 +422,7 @@ class _FakeNet:
         self.exe_requests = 0
         self.sums_requests = 0
 
-    def urlopen(self, req, timeout=None):
+    def open_url(self, req, timeout, allowed_hosts):
         if req.full_url.endswith(".txt"):
             self.sums_requests += 1
             return self.sums[min(self.sums_requests, len(self.sums)) - 1]()
@@ -429,7 +437,7 @@ def _raise(exc: Exception):
 @pytest.fixture
 def net(monkeypatch, tmp_path):
     fake = _FakeNet()
-    monkeypatch.setattr(updater.urllib.request, "urlopen", fake.urlopen)
+    monkeypatch.setattr(updater, "_open_url", fake.open_url)
     monkeypatch.setattr(updater, "_RETRY_DELAY_S", 0)
     monkeypatch.setattr(updater.tempfile, "tempdir", str(tmp_path / "temp"))
     (tmp_path / "temp").mkdir()
@@ -558,6 +566,7 @@ def test_launch_silent_upgrade_arguments(tmp_path, monkeypatch):
     assert updater.launch_silent_upgrade(exe, install_dir=tmp_path)[0] is False and not launched
 
     exe.write_bytes(b"MZ")
+    monkeypatch.setitem(updater._VERIFIED_SHA256, str(exe), hashlib.sha256(b"MZ").hexdigest())
     target = tmp_path / "My Apps & Tools" / "WordTeX"
     base = [str(exe), "--silent", "--install-dir", str(target), "--keep-data-location", "--no-shortcuts"]
     assert updater.launch_silent_upgrade(exe, install_dir=target)[0]
@@ -583,3 +592,256 @@ def test_resolve_upgrade_target_dir(tmp_path, monkeypatch):
         monkeypatch.setattr(updater, "recorded_install_dir", lambda: unusable)
         target, is_src = updater.resolve_upgrade_target_dir(repo)
         assert is_src and target == Path(os.environ["LOCALAPPDATA"]) / "Programs" / "WordTeX"
+
+
+def test_source_zip_without_git_is_a_source_checkout(tmp_path, monkeypatch):
+    # The installer refuses such a folder, so it must never become the upgrade target
+    (tmp_path / "installer").mkdir()
+    (tmp_path / "installer" / "InstallFiles.cs").touch()  # shipped with every installation
+    assert not updater.is_source_checkout(tmp_path)
+    (tmp_path / "installer" / "Setup.cs").touch()
+    monkeypatch.setattr(updater, "recorded_install_dir", lambda: None)
+    target, is_src = updater.resolve_upgrade_target_dir(tmp_path)
+    assert is_src and target != tmp_path.resolve()
+
+
+# --- Response limits and redirects ------------------------------------------------------------
+
+
+@pytest.fixture
+def local_server():
+    """An HTTP server on the loopback interface; `routes` maps a path to `(status, headers, body)`."""
+    routes, hits = {}, []
+
+    class _Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            hits.append(self.path)
+            status, headers, body = routes[self.path]
+            self.send_response(status)
+            for name, value in headers.items():
+                self.send_header(name, value)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_a):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), _Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    yield SimpleNamespace(url=f"http://127.0.0.1:{server.server_port}", routes=routes, hits=hits)
+    server.shutdown()
+    server.server_close()
+    thread.join()
+
+
+def test_untrusted_redirect_is_refused_before_it_is_followed(local_server, monkeypatch):
+    monkeypatch.setenv("no_proxy", "*")
+    local_server.routes["/start"] = (302, {"Location": local_server.url + "/evil"}, b"")
+    local_server.routes["/evil"] = (302, {"Location": "https://github.com/x"}, b"")
+    with pytest.raises(updater._UnsafeRedirectError):
+        updater._http_get_bytes(local_server.url + "/start", allowed_hosts={"github.com"})
+    assert local_server.hits == ["/start"]
+
+
+def test_small_responses_are_limited_and_must_be_complete(local_server, monkeypatch):
+    monkeypatch.setenv("no_proxy", "*")
+    monkeypatch.setattr(updater, "_MAX_SMALL_RESPONSE_BYTES", 100)
+    local_server.routes.update({
+        "/fits": (200, {"Content-Length": "100"}, b"x" * 100),
+        "/big": (200, {}, b"x" * 101),
+        "/cut": (200, {"Content-Length": "90"}, b"x" * 50),
+    })
+    assert updater._http_get_bytes(local_server.url + "/fits") == b"x" * 100
+    with pytest.raises(updater._DownloadRejected):
+        updater._http_get_bytes(local_server.url + "/big")
+    with pytest.raises(OSError):
+        updater._http_get_bytes(local_server.url + "/cut")
+
+
+def test_release_lookup_only_trusts_the_api_host(monkeypatch):
+    seen = []
+    monkeypatch.setattr(updater, "_http_get_bytes", lambda *_a, **kw: (seen.append(kw["allowed_hosts"]), b"{}")[1])
+    check_latest_release()
+    assert seen == [{"api.github.com"}]
+
+
+@pytest.mark.parametrize("declared", [True, False])
+def test_oversized_installer_is_refused_without_retry(net, tmp_path, monkeypatch, declared):
+    monkeypatch.setattr(updater, "_INSTALLER_SIZE_SLACK", 0)
+
+    def _big():
+        resp = _Resp(PAYLOAD + b"X", GH + EXE_NAME)
+        if not declared:
+            resp.headers = {}
+        return resp
+
+    net.exe = [_big]
+    ok, msg, path = updater.download_update_installer(_release())
+    assert not ok and path is None and "大小" in msg and net.exe_requests == 1
+    assert not list((tmp_path / "temp").iterdir())
+
+
+# --- Installer re-check before launch ---------------------------------------------------------
+
+
+def test_installer_changed_after_download_is_never_launched(net, monkeypatch, tmp_path):
+    launched = []
+    monkeypatch.setattr(updater.subprocess, "Popen", lambda cmd, **_kw: launched.append(cmd))
+    _ok, _msg, exe = updater.download_update_installer(_release())
+    assert updater.launch_silent_upgrade(exe, install_dir=tmp_path)[0] and len(launched) == 1
+
+    exe.write_bytes(PAYLOAD + b"tampered")
+    ok, msg = updater.launch_silent_upgrade(exe, install_dir=tmp_path)
+    assert not ok and "SHA-256" in msg and len(launched) == 1
+
+    unknown = tmp_path / EXE_NAME
+    unknown.write_bytes(PAYLOAD)
+    assert not updater.launch_silent_upgrade(unknown, install_dir=tmp_path)[0] and len(launched) == 1
+
+
+def _update_dialog(**kw) -> SettingsDialog:
+    return SettingsDialog(
+        config=WordTeXConfig(), on_save_cb=lambda _c: None, on_batch_font_cb=lambda _f: (True, "", 0),
+        auto_persist=False, **kw,
+    )
+
+
+def _pump_until(cond, timeout=3.0):
+    deadline = time.monotonic() + timeout
+    while not cond() and time.monotonic() < deadline:
+        _app.processEvents()
+        time.sleep(0.005)
+    assert cond()
+
+
+@pytest.mark.parametrize("change", ["deleted", "modified", "blocked"])
+def test_unusable_installer_can_be_downloaded_again(net, monkeypatch, change):
+    warnings = []
+    monkeypatch.setattr(QMessageBox, "question", lambda *_a: QMessageBox.Yes)
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a: warnings.append(a[2]))
+    monkeypatch.setattr(updater.subprocess, "Popen", lambda *_a, **_k: _raise(OSError("blocked by policy")))
+    _ok, _msg, exe = updater.download_update_installer(_release())
+    dlg = _update_dialog()
+    dlg._latest_release, dlg._downloaded_installer, dlg._update_state = _release(), exe, "ready"
+    if change == "deleted":
+        exe.unlink()
+    elif change == "modified":
+        exe.write_bytes(b"MZ")
+
+    dlg.btn_update_action.click()
+    assert len(warnings) == 1
+    if change == "blocked":  # the file is fine: keep it for another attempt
+        assert dlg._update_state == "ready" and dlg._downloaded_installer == exe
+    else:
+        assert dlg._update_state == "available" and dlg._downloaded_installer is None
+        assert dlg.btn_update_action.text() == "立即下载升级"
+    dlg.close()
+
+
+# --- Background and manual checks at the same time --------------------------------------------
+
+
+def _found() -> UpdateCheckResult:
+    return UpdateCheckResult(ok=True, has_update=True, current_version="0", release=_release(), message="新版本")
+
+
+def test_background_result_does_not_disturb_a_running_manual_check():
+    release_check = threading.Event()
+    reported = []
+    current = UpdateCheckResult(ok=True, has_update=False, current_version="0")
+    dlg = _update_dialog(
+        on_check_update_cb=lambda: (release_check.wait(5), current)[1], on_update_checked_cb=reported.append
+    )
+    dlg._start_update_check()
+    dlg.apply_pending_update(_found())
+    assert dlg._update_state == "checking" and not dlg.btn_update_action.isEnabled()
+    release_check.set()
+    _pump_until(lambda: dlg._update_state == "up_to_date")
+    assert reported == [current]
+    dlg.close()
+
+
+def test_late_check_result_does_not_reset_a_running_download():
+    dlg = _update_dialog()
+    dlg._update_state = "downloading"
+    dlg._update_signals.check_done.emit(UpdateCheckResult(ok=False, has_update=False, current_version="0"))
+    assert dlg._update_state == "downloading" and dlg.has_background_work()
+    dlg._update_state = "idle"
+    dlg.close()
+
+
+# --- Stored state of the background check -----------------------------------------------------
+
+
+def _state_file() -> Path:
+    return Path(os.environ["LOCALAPPDATA"]) / "WordTeX" / "update_state.json"
+
+
+def test_update_state_survives_a_restart():
+    assert UpdateCheckState.load() == UpdateCheckState()
+    release = _release(html_url=updater.GITHUB_RELEASES_URL, body="说明")
+    state = UpdateCheckState(last_success_ts=5.0, last_notified_version="9.0.0", available=release)
+    state.save()
+    assert _state_file().is_file() and UpdateCheckState.load() == state
+
+
+@pytest.mark.parametrize("bad", ["abc", None, True, [1], -1, 10**400, float("nan"), float("inf")])
+def test_unusable_timestamp_means_a_check_is_due(bad):
+    _state_file().parent.mkdir()
+    _state_file().write_text(json.dumps({"last_success_ts": bad, "last_notified_version": "9.0.0"}), encoding="utf-8")
+    state = UpdateCheckState.load()
+    assert state.is_due(time.time()) and state.last_notified_version == "9.0.0"
+
+
+@pytest.mark.parametrize("raw", [b"{broken", b"[1]", b"\xff\xfe", b""])
+def test_damaged_update_state_falls_back_to_defaults(raw):
+    _state_file().parent.mkdir()
+    _state_file().write_bytes(raw)
+    assert UpdateCheckState.load() == UpdateCheckState()
+
+
+def test_check_is_due_after_a_day_or_a_clock_correction():
+    now = 1_000_000.0
+    assert not UpdateCheckState(last_success_ts=now - 86_399).is_due(now)
+    assert UpdateCheckState(last_success_ts=now - 86_400).is_due(now)
+    assert UpdateCheckState(last_success_ts=now + 10 * 365 * 86_400).is_due(now)
+
+
+@pytest.mark.parametrize(
+    "field, value",
+    [
+        ("installer_url", "https://github.com/evil/repo/releases/download/v9/WordTeX-Setup.exe"),
+        ("sha256_url", "https://github.com/evil/repo/releases/download/v9/SHA256SUMS.txt"),
+        ("html_url", "javascript:alert(1)"),
+        ("installer_size", "big"),
+        ("version", ""),
+    ],
+)
+def test_stored_release_of_another_origin_is_ignored(field, value):
+    good = _release(html_url=updater.GITHUB_RELEASES_URL)
+    UpdateCheckState(available=good).save()
+    data = json.loads(_state_file().read_text(encoding="utf-8"))
+    data["available"][field] = value
+    _state_file().write_text(json.dumps(data), encoding="utf-8")
+    assert UpdateCheckState.load().available is None
+
+
+def test_config_ignores_old_update_fields_and_validates_the_switch(tmp_path):
+    path = tmp_path / "config.json"
+    path.write_text(
+        json.dumps({
+            "config_version": 8, "font_size_pt": 14.0, "display_math_style": False, "popup_skin": "mono_light",
+            "last_update_check_ts": "abc", "last_notified_version": 3, "auto_check_updates": 0,
+        }),
+        encoding="utf-8",
+    )
+    cfg = WordTeXConfig.load(path)
+    assert cfg.auto_check_updates is False and cfg.font_size_pt == 14.0
+    assert WordTeXConfig.load_warning() is None
+    cfg.save(path)
+    assert "last_update_check_ts" not in path.read_text(encoding="utf-8")
+
+    path.write_text(json.dumps({"config_version": 8, "auto_check_updates": "false"}), encoding="utf-8")
+    assert WordTeXConfig.load(path).auto_check_updates is True
+    assert "auto_check_updates" in WordTeXConfig.load_warning()

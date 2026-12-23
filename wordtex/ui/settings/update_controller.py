@@ -20,6 +20,7 @@ from wordtex.updater import (
     check_latest_release,
     download_update_installer,
     format_bytes_human,
+    is_installer_intact,
     launch_silent_upgrade,
     resolve_upgrade_target_dir,
 )
@@ -97,6 +98,13 @@ class UpdateControllerMixin:
         except RuntimeError:
             # The window was destroyed while the application was quitting
             _log.info("Dropped an update result: the settings window no longer exists")
+
+    def _on_manual_check_done(self, res: UpdateCheckResult) -> None:
+        if self._update_state != "checking":
+            return
+        self._on_update_check_done(res)
+        if self._on_update_checked_cb is not None:
+            self._on_update_checked_cb(res)
 
     def _on_update_check_done(self, res: UpdateCheckResult) -> None:
         if not res.ok:
@@ -255,6 +263,10 @@ class UpdateControllerMixin:
             )
         if not ok:
             QMessageBox.warning(self, "启动升级失败", msg)
+            if not is_installer_intact(installer_path):
+                # Deleted or changed since the download: only a new download can help
+                self._downloaded_installer = None
+                self._on_update_download_done(False, msg, None)
             return
 
         self.lbl_update_status.setText(msg)

@@ -365,7 +365,7 @@ class DiagnosticsPageMixin:
         clip = QApplication.clipboard()
         if clip is not None:
             clip.setText(report)
-        msg = "✓ 已复制诊断报告到剪贴板（可用于提交 Issue）。"
+        msg = "✓ 已复制诊断报告（用户名、用户目录和公式命令已隐藏）。提交 Issue 前请先检查内容。"
         self._diag_feedback_lbl.setText(msg)
         self._diag_feedback_lbl.show()
         self.status_hint.setText(msg)

@@ -103,13 +103,17 @@ def _make_run(
         rpr = ET.SubElement(r, _q("rPr"))
         if normal_text:
             ET.SubElement(rpr, _q("nor"))
-        else:
+            # Same output as MML2OMML.XSL: styled text (`\textbf`, `\texttt`) keeps its style next to <m:nor>
             if scr is not None:
-                scr_el = ET.SubElement(rpr, _q("scr"))
-                scr_el.set(_q("val"), scr)
-            if sty is not None:
-                sty_el = ET.SubElement(rpr, _q("sty"))
-                sty_el.set(_q("val"), sty)
+                sty = sty or "p"
+            elif sty == "p":
+                sty = None
+        if scr is not None:
+            scr_el = ET.SubElement(rpr, _q("scr"))
+            scr_el.set(_q("val"), scr)
+        if sty is not None:
+            sty_el = ET.SubElement(rpr, _q("sty"))
+            sty_el.set(_q("val"), sty)
     t = ET.SubElement(r, _q("t"))
     t.text = text
     return r
@@ -430,7 +434,7 @@ def _convert_node(node: ET._Element) -> List[ET._Element]:
         txt = node.text or ""
         if not txt:
             return []
-        return [_make_run(txt, normal_text=True)]
+        return [_make_run(txt, mathvariant=node.get("mathvariant"), normal_text=True)]
 
     if ln == "mspace":
         sp = _space_text_for_width(node.get("width") or "")
@@ -488,8 +492,8 @@ def _convert_node(node: ET._Element) -> List[ET._Element]:
                 if ln in ("msup", "sup") and len(kids) >= 2
                 else (kids[2] if ln == "msubsup" and len(kids) >= 3 else None)
             )
-            loc = "subSup" if nary_chr in _INTEGRAL_CHARS else "undOvr"
-            return [_make_nary_node(nary_chr, sub_n, sup_n, lim_loc=loc)]
+            # Limits below/above arrive as <munder>/<munderover>; scripts are the inline side limits
+            return [_make_nary_node(nary_chr, sub_n, sup_n, lim_loc="subSup")]
 
         if ln == "msub" and len(kids) >= 2:
             el = ET.Element(_q("sSub"))

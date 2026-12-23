@@ -6,6 +6,7 @@ using System.Reflection;
 using System.Text;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
+using Microsoft.Win32;
 
 [assembly: AssemblyTitle("WordTeX")]
 [assembly: AssemblyDescription("WordTeX — TeX your Word")]
@@ -242,12 +243,29 @@ namespace WordTeXLauncher
                 catch { }
             }
 
-            foreach (string drive in new[] { "C:\\", "D:\\", "E:\\" })
+            // Registered interpreters, including Anaconda (PEP 514). Fixed folders such as C:\Anaconda3 are not
+            // searched: any user of the PC could create them and put a program there.
+            foreach (var hive in new[] { RegistryHive.CurrentUser, RegistryHive.LocalMachine })
             {
-                foreach (string rel in new[] { "Anaconda3", "Miniconda3", "ProgramData\\anaconda3", "ProgramData\\miniconda3" })
+                foreach (var view in new[] { RegistryView.Registry64, RegistryView.Registry32 })
                 {
-                    string p = Path.Combine(drive, rel, "pythonw.exe");
-                    if (File.Exists(p) && !IsStoreStub(p)) candidates.Add(p);
+                    try
+                    {
+                        using (var baseKey = RegistryKey.OpenBaseKey(hive, view))
+                        using (var root = baseKey.OpenSubKey(@"Software\Python"))
+                        {
+                            if (root == null) continue;
+                            foreach (string company in root.GetSubKeyNames())
+                                using (var tags = root.OpenSubKey(company))
+                                    foreach (string tag in tags.GetSubKeyNames())
+                                        using (var path = tags.OpenSubKey(tag + @"\InstallPath"))
+                                        {
+                                            string dir = path == null ? "" : Convert.ToString(path.GetValue("")).Trim();
+                                            if (dir.Length > 0) candidates.Add(Path.Combine(dir, "pythonw.exe"));
+                                        }
+                        }
+                    }
+                    catch { }
                 }
             }
 

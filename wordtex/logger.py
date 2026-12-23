@@ -7,7 +7,9 @@ stays minimal while ensuring windowless `pythonw.exe` runs never lose crash trac
 from __future__ import annotations
 
 import logging
+import os
 import platform
+import re
 import sys
 import threading
 import traceback
@@ -132,8 +134,40 @@ def read_log_tail(max_lines: int = 30, log_path: Optional[Path] = None) -> str:
         return ""
 
 
+_USERS_DIR_RE = re.compile(r"[A-Za-z]:[\\/]+Users[\\/]+[^\\/:*?\"'<>|\r\n]+", re.IGNORECASE)
+# Paths stay readable; every other backslash word in a log line may come from the user's formula
+_PATH_OR_COMMAND_RE = re.compile(
+    r"""(?P<path>File\ "[^"\r\n]*"|(?:\b[A-Z]:|%USERPROFILE%)[\\/][^\s"'<>|]*)|\\+[A-Za-z0-9@:]+\*?""", re.VERBOSE
+)
+_UNKNOWN_NAME_RE = re.compile(r"(未知命令|未知环境)\s.*")
+
+
+def _redact_user(text: str) -> str:
+    """Hide the user folder and the user name, whatever slashes or upper / lower case they appear in."""
+    home = os.environ.get("USERPROFILE", "").strip().rstrip("\\/")
+    parts = [p for p in re.split(r"[\\/]+", home) if p]
+    if len(parts) > 1:
+        # A log may hold paths as `C:\x`, `C:/x`, or `C:\\x` (from `repr`)
+        home_re = r"[\\/]+".join(re.escape(p) for p in parts) + r"(?![\w.\-])"
+        text = re.sub(home_re, "%USERPROFILE%", text, flags=re.IGNORECASE)
+    text = _USERS_DIR_RE.sub("%USERPROFILE%", text)
+    for name in {os.environ.get("USERNAME", "").strip(), parts[-1] if len(parts) > 1 else ""} - {""}:
+        # Not a drive letter, in case the name is a single character
+        text = re.sub(
+            rf"(?<![A-Za-z0-9]){re.escape(name)}(?![A-Za-z0-9]|:[\\/])", "<用户名>", text, flags=re.IGNORECASE
+        )
+    return text
+
+
+def _redact_formula_names(log_text: str) -> str:
+    """Hide the command and environment names that LaTeX error messages quote from a formula."""
+    log_text = _UNKNOWN_NAME_RE.sub(r"\1 <已隐藏>", log_text)
+    return _PATH_OR_COMMAND_RE.sub(lambda m: m.group("path") or "<已隐藏>", log_text)
+
+
 def format_diagnostic_report(diag: dict, math_font: str = "", config_dir: Optional[Path] = None) -> str:
-    """Format a concise plain-text diagnostic snapshot safe for GitHub issue reports."""
+    """Format a concise plain-text diagnostic snapshot for GitHub issue reports, without the user's
+    folder, name, or formula commands. Other text is kept, so users should still look it over."""
     lines = [
         f"WordTeX v{__version__}",
         f"OS: {platform.platform()}",
@@ -156,5 +190,5 @@ def format_diagnostic_report(diag: dict, math_font: str = "", config_dir: Option
     if tail:
         lines.append("")
         lines.append("--- Recent wordtex.log ---")
-        lines.append(tail)
-    return "\n".join(lines)
+        lines.append(_redact_formula_names(_redact_user(tail)))
+    return _redact_user("\n".join(lines))

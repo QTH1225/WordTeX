@@ -26,7 +26,7 @@ class Ch:
     """One character; paragraph marks carry the paragraph's properties."""
 
     def __init__(self, ch, om=None, field=None, para=None):
-        self.ch, self.om, self.field = ch, om, field
+        self.ch, self.om, self.field, self.hidden = ch, om, field, False
         self.para = para or ({"outline": 10, "style": "正文", "tabs": [], "indent": 21} if ch == "\r" else None)
 
 
@@ -169,6 +169,8 @@ class Rng:
         self.ContentControls = Coll([])
         self.ParentContentControl = None
         self._find = None
+        if story.doc.has_retrieval_mode:
+            self.TextRetrievalMode = SimpleNamespace(IncludeHiddenText=False, IncludeFieldCodes=False)
 
     def SetRange(self, start, end):
         limit = len(self._s.chars)
@@ -185,7 +187,10 @@ class Rng:
 
     @property
     def Text(self):
-        return "".join(c.ch for c in self._s.chars[self.Start:self.End]) or None
+        """Like Word with hidden text not displayed: it is left out unless asked for."""
+        mode = getattr(self, "TextRetrievalMode", None)
+        with_hidden = mode is not None and mode.IncludeHiddenText
+        return "".join(c.ch for c in self._s.chars[self.Start:self.End] if with_hidden or not c.hidden) or None
 
     @property
     def Find(self):
@@ -412,6 +417,7 @@ class Doc:
         self.protected = self.drop_omath = self.extra_paragraph = False
         self.no_xml_export = self.find_disabled = self.selection_leaves_story = False
         self.TrackRevisions = False
+        self.has_retrieval_mode = True
         self.OMathFontName = "Cambria Math"
         self.stories = []
         self.sel = Selection(self.add_story(1, text))
@@ -970,6 +976,8 @@ class _FakeWindows:
             IsWindowVisible=lambda h: True,
             IsIconic=lambda h: h in self.minimized,
             GetForegroundWindow=lambda: self.focus,
+            GetAncestor=lambda h, _flag: h.value if h.value in self.order else (h.value or 0) - 1,
+            GetWindowThreadProcessId=lambda h, pid: setattr(pid._obj, "value", h.value),
         ))
         monkeypatch.setattr(word_bridge, "win32gui", SimpleNamespace(
             GetClassName=self.cls,
@@ -1059,6 +1067,343 @@ def test_describe_returns_none_and_forgets_the_target_when_word_is_unreadable(br
     assert bridge.describe_batch_target() is None
     assert bridge.convert_latex_in_selection_or_doc()[0] is False
     assert docs[200].text() == "乙 $y$\r"
+
+
+def _only_registered(monkeypatch, apps):
+    """The window in front cannot be bound directly; `apps` maps ProgIDs to registered instances."""
+    def _get(prog_id):
+        if prog_id not in apps:
+            raise RuntimeError("not registered")
+        return apps[prog_id]
+
+    monkeypatch.setattr(word_bridge, "_word_window_from_wwg", lambda _h: None)
+    monkeypatch.setattr(word_bridge.win32com.client, "GetActiveObject", _get)
+    monkeypatch.setattr(word_bridge, "_get_pid_process_name", lambda pid: {100: "winword.exe", 200: "wps.exe"}[pid])
+
+
+def test_an_instance_behind_the_front_window_is_never_written_to(bridge, two_hosts, monkeypatch):
+    docs, _windows = two_hosts  # WPS in front, Word behind it
+    word = docs[100].Application
+    word.ActiveWindow = SimpleNamespace(Hwnd=100)
+    _only_registered(monkeypatch, {"Word.Application": word})
+    ok, msg = bridge.insert_equation("Q")
+    assert not ok and "无法确认" in msg
+    assert docs[100].text() == "甲 $x$\r" and docs[200].text() == "乙 $y$\r"
+
+
+@pytest.mark.parametrize("wps_window", [
+    SimpleNamespace(Hwnd=200), SimpleNamespace(Hwnd=201), SimpleNamespace(Hwnd=0), SimpleNamespace(),
+])
+@pytest.mark.parametrize("word_registered", [True, False])
+def test_wps_in_front_is_still_reached_through_its_prog_id(
+    bridge, two_hosts, monkeypatch, wps_window, word_registered
+):
+    docs, _windows = two_hosts
+    word, wps = docs[100].Application, docs[200].Application
+    word.ActiveWindow, wps.ActiveWindow = SimpleNamespace(Hwnd=100), wps_window
+    wps.Path = r"C:\Program Files\Kingsoft\WPS Office\office6"
+    _only_registered(monkeypatch, {"KWPS.Application": wps, **({"Word.Application": word} if word_registered else {})})
+    ok, msg = bridge.insert_equation("Q")
+    assert ok, msg
+    assert docs[200].text() == "Q乙 $y$\r" and docs[100].text() == "甲 $x$\r"
+
+
+def test_wps_without_a_window_handle_is_not_used_for_a_word_window(bridge, two_hosts, monkeypatch):
+    docs, windows = two_hosts
+    windows.order = [100, 200]
+    wps = docs[200].Application
+    wps.ActiveWindow, wps.Path = SimpleNamespace(), r"C:\Kingsoft\WPS Office"
+    _only_registered(monkeypatch, {"KWPS.Application": wps})
+    assert bridge.insert_equation("Q")[0] is False
+    assert docs[200].text() == "乙 $y$\r"
+
+
+# --- Busy host ---------------------------------------------------------------------------------------
+
+
+def _busy_error():
+    return word_bridge.pythoncom.com_error(-2147418111, "Call was rejected by callee.", None, None)
+
+
+class _BusyApp(App):
+    """Rejects the next `rejections` attempts to restore a setting or to close the undo record."""
+
+    def __init__(self, doc):
+        self.rejections, self.attempts, self.error = 0, 0, _busy_error()
+        super().__init__(doc)
+        app, end = self, self.record.EndCustomRecord
+
+        class Options:
+            _value = True
+
+            @property
+            def SmartCutPaste(self):
+                return self._value
+
+            @SmartCutPaste.setter
+            def SmartCutPaste(self, value):
+                app.answer()
+                self._value = value
+
+        def _end():
+            app.answer()
+            end()
+
+        self.Options = Options()
+        self.record.EndCustomRecord = _end
+
+    def answer(self):
+        self.attempts += 1
+        if self.rejections > 0:
+            self.rejections -= 1
+            raise self.error
+
+    @property
+    def ScreenUpdating(self):
+        return self._updating
+
+    @ScreenUpdating.setter
+    def ScreenUpdating(self, value):
+        self.answer()
+        self._updating = value
+
+    def is_restored(self):
+        return self.ScreenUpdating is True and self.Options.SmartCutPaste is True and not self.record.open
+
+
+@pytest.fixture
+def busy(bridge, monkeypatch):
+    """`(doc, app, start)`; after `start(n)` the host turns busy once the equation is written."""
+    doc = Doc("甲\r")
+    app = doc.Application = _BusyApp(doc)
+    monkeypatch.setattr(word_bridge, "_pending_cleanup", [])
+    monkeypatch.setattr(word_bridge, "_schedule_pending_cleanup", lambda: None)
+    monkeypatch.setattr(word_bridge, "CLOSE_RETRY_S", 0.06)
+    monkeypatch.setattr(word_bridge, "CLOSE_RETRY_STEP_S", 0.01)
+
+    def _start(rejections, error=None):
+        app.error = error or app.error
+
+        def _turn_busy(*_args):
+            app.attempts, app.rejections = 0, rejections
+
+        monkeypatch.setattr(bridge, "_set_document_math_font", _turn_busy)
+
+    return doc, app, _start
+
+
+def test_short_busy_phase_leaves_no_setting_changed(bridge, busy):
+    doc, app, start = busy
+    start(3)
+    ok, msg = bridge.insert_equation("x", target_doc=doc)
+    assert ok, msg
+    assert app.is_restored() and word_bridge._pending_cleanup == []
+    assert doc.insert_calls == 1 and doc.text() == "x甲\r"
+
+
+def test_long_busy_phase_is_bounded_and_repaired_later(bridge, busy):
+    doc, app, start = busy
+    start(10**6)
+    began = word_bridge.time.monotonic()
+    assert bridge.insert_equation("x", target_doc=doc)[0]
+    assert word_bridge.time.monotonic() - began < 1.0
+    assert not app.is_restored() and len(word_bridge._pending_cleanup) == 3
+
+    # Still busy: our own temporary values must not be taken for the user's settings
+    ok, msg = bridge.insert_equation("y", target_doc=doc)
+    assert not ok and "正忙" in msg and doc.insert_calls == 1
+
+    app.rejections = 0
+    word_bridge._run_pending_cleanup()
+    assert app.is_restored() and word_bridge._pending_cleanup == []
+    start(0)
+    assert bridge.insert_equation("y", target_doc=doc)[0]
+    assert app.is_restored() and doc.insert_calls == 2
+
+
+def test_other_errors_while_closing_are_not_repeated(bridge, busy):
+    doc, app, start = busy
+    start(10**6, RuntimeError("not supported"))
+    assert bridge.insert_equation("x", target_doc=doc)[0]
+    assert app.attempts == 3 and word_bridge._pending_cleanup == []
+
+
+def test_a_busy_host_never_gets_the_same_edit_twice(bridge):
+    doc = Doc("甲\r")
+    calls = []
+
+    def _insert_xml(_rng, _xml):
+        calls.append(1)
+        raise _busy_error()
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(Rng, "InsertXML", _insert_xml)
+        assert bridge.insert_equation("x", target_doc=doc)[0] is False
+    assert len(calls) == 1 and doc.text() == "甲\r"
+
+
+@pytest.mark.parametrize("call, empty", [
+    (lambda b: b.insert_equation("x"), None),
+    (lambda b: b.insert_equation_cross_reference("_WTXREF_A"), None),
+    (lambda b: b.convert_latex_in_selection_or_doc(), None),
+    (lambda b: b.export_selection_to_latex_markdown(copy_to_clipboard=False), None),
+    (lambda b: b.unify_document_math_font("Cambria Math"), None),
+    (lambda b: b.update_all_fields(), None),
+    (lambda b: b.list_numbered_equations(), []),
+    (lambda b: b.inspect_equation_for_reedit(), "none"),
+])
+def test_unreachable_document_is_reported_instead_of_raised(bridge, monkeypatch, call, empty):
+    class _Unreachable:
+        Documents = SimpleNamespace(Count=1)
+
+        @property
+        def ActiveDocument(self):
+            raise _busy_error()
+
+    monkeypatch.setattr(bridge, "_get_active_word", lambda: _Unreachable())
+    result = call(bridge)
+    if empty is None:
+        assert result[0] is False and "正忙" in result[1]
+    else:
+        assert not result
+
+
+def test_failure_to_start_an_edit_is_reported(bridge, monkeypatch):
+    doc = Doc("\t#\t(1)\r见 $x$\r")
+    doc.put(0, "#", "a")
+    ref = bridge.list_numbered_equations(target_doc=doc)[0][1]
+    before = doc.text()
+    doc.cursor(0, len(before) - 1)
+
+    def _fail(_edit):
+        raise _busy_error()
+
+    monkeypatch.setattr(word_bridge._DocEdit, "_story_text", _fail)
+    assert bridge.insert_equation("x", target_doc=doc)[0] is False
+    assert bridge.insert_equation_cross_reference(ref, target_doc=doc)[0] is False
+    doc.cursor(0, 0, len(before) - 1)
+    assert bridge.convert_latex_in_selection_or_doc(target_doc=doc)[0] is False
+    assert doc.text() == before and doc.undo_stack == []
+
+
+# --- Equations edited in Word without a usable fingerprint -------------------------------------------
+
+
+def _appended_equation(fingerprint=None):
+    """`x` from an earlier version, to which the user added `+z` in Word."""
+    doc = Doc("甲#乙\r")
+    pos = doc.put(0, "#", "x+z")
+    doc.marks["_WTX_A"] = (0, pos, pos + 1)
+    doc.Variables.Add("_WTX_A", "x")
+    if fingerprint:
+        doc.Variables.Add("_WTX_A_FP", fingerprint)
+    doc.cursor(0, pos)
+    return doc
+
+
+@pytest.mark.parametrize("fingerprint", [None, "none"])
+def test_appended_content_is_kept_without_a_fingerprint(bridge, fingerprint):
+    doc = _appended_equation(fingerprint)
+    ctx = bridge.inspect_equation_for_reedit(target_doc=doc)
+    assert ctx.original_latex.replace(" ", "") == "x+z"
+    ok, msg = bridge.insert_equation(ctx.original_latex, edit_ctx=ctx, target_doc=doc)
+    assert ok, msg
+    assert doc.text() == "甲x+z乙\r"
+
+
+@pytest.mark.parametrize("fault", ["decompiler", "export"])
+def test_unreadable_appended_content_is_never_replaced(bridge, monkeypatch, fault):
+    doc = _appended_equation()
+    if fault == "decompiler":
+        monkeypatch.setattr(ENGINE, "omml_to_latex_fallback", lambda _xml: None)
+    else:
+        doc.no_xml_export = True
+    ctx = bridge.inspect_equation_for_reedit(target_doc=doc)
+    assert ctx is not None and ctx.has_unread_content
+    ok, msg = bridge.insert_equation("y", edit_ctx=ctx, target_doc=doc)
+    assert not ok and "未作替换" in msg
+    assert doc.text() == "甲x+z乙\r" and doc.undo_stack == []
+
+
+# --- Hidden text -------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("mode", ["display", "numbered"])
+@pytest.mark.parametrize("text, hidden_at, cursor", [
+    ("甲\r#\r乙\r", 2, 2), ("甲\r#\r乙\r", 2, 3), ("甲#\r乙\r", 1, 1), ("#甲\r乙\r", 0, 1),
+])
+def test_hidden_text_is_not_cleared_as_blank(bridge, mode, text, hidden_at, cursor):
+    doc = Doc(text)
+    hidden = doc.stories[0].chars[hidden_at]
+    hidden.hidden = True
+    doc.cursor(0, cursor)
+    ok, msg = bridge.insert_equation("x", mode=mode, target_doc=doc)
+    assert ok, msg
+    assert any(c is hidden for c in doc.stories[0].chars) and doc.OMaths.Count == 1
+
+
+def test_hosts_without_text_retrieval_mode_still_work(bridge):
+    doc = Doc("甲\r  \r乙 $y$\r")
+    doc.has_retrieval_mode = False
+    doc.cursor(0, 3)
+    ok, msg = bridge.insert_equation("x", mode="display", target_doc=doc)
+    assert ok, msg
+    assert doc.text() == "甲\rx\r乙 $y$\r"
+    doc.cursor(0, 0, len(doc.text()) - 1)
+    assert bridge.convert_latex_in_selection_or_doc(target_doc=doc)[2] == 1
+
+
+def test_numbered_line_with_hidden_text_is_not_deleted(bridge):
+    doc = Doc("\r后文\r")
+    assert bridge.insert_equation("E", mode="numbered", target_doc=doc)[0]
+    hidden = Ch("密")
+    hidden.hidden = True
+    doc.stories[0].splice(0, 0, [hidden])
+    doc.cursor(0, 2)
+    ctx = bridge.inspect_equation_for_reedit(target_doc=doc)
+    assert ctx.was_numbered
+    before = doc.text()
+    ok, msg = bridge.insert_equation("F", mode="display", edit_ctx=ctx, target_doc=doc)
+    assert not ok and "隐藏文字" in msg and doc.text() == before
+
+
+# --- Inline markers in prose -------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("正则里 \\( 表示左括号\r而 \\) 表示右括号", []),
+    ("孤立 \\( 之后\r\\(a+b\\) 完", ["a+b"]),
+    ("孤立 \\( 之后 \\(a+b\\) 完", ["a+b"]),
+    ("从 US$100 涨到 $200（单位：US$）", []),
+    ("价格 US$5元和US$，且 $x$ 为", ["x"]),
+    # Formulas with Chinese text stay formulas
+    (r"$v_{\text{平均}}=\frac{s}{t}$", [r"v_{\text{平均}}=\frac{s}{t}"]),
+    (r"$\text{若 x，则 y}$", [r"\text{若 x，则 y}"]),
+    (r"\(\text{中文，说明}\)", [r"\text{中文，说明}"]),
+    ("$速度=路程/时间$ 与 $速度$ 与 $路程/时间$", ["速度=路程/时间", "速度", "路程/时间"]),
+    (r"\(密度\) 与 $2\text{个}$", ["密度", r"2\text{个}"]),
+])
+def test_inline_spans_skip_prose_but_keep_chinese_formulas(text, expected):
+    assert [inner for _full, inner, _mode in extract_latex_math_spans(text)] == expected
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("\\$x$ 与 $x$\r", "\\$x$ 与 x\r"),
+    ("\\$x$ 与 $x$ 与 \\$x$ 与 $x$\r", "\\$x$ 与 x 与 \\$x$ 与 x\r"),
+])
+def test_batch_replaces_the_parsed_occurrence(bridge, text, expected):
+    doc = Doc(text)
+    ok, msg, _count = bridge.convert_latex_in_selection_or_doc(target_doc=doc)
+    assert ok and doc.text() == expected, msg
+
+
+def test_kept_equations_get_their_fingerprint_after_a_partial_failure(bridge):
+    doc = Doc("甲 $x$ 乙 $y$ 丙\r")
+    doc.Application.with_undo = False
+    doc.fail_insert_at = 2
+    assert bridge.convert_latex_in_selection_or_doc(target_doc=doc)[2] == 1
+    prints = [v.Value for name, v in doc.Variables.data.items() if name.endswith("_FP")]
+    assert len(prints) == 1 and prints[0].startswith("v1:")
 
 
 # --- 10. Chapter numbers -----------------------------------------------------------------------------

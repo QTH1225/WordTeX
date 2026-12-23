@@ -1,5 +1,6 @@
 """Tests for the tray coordinator with a fake keyboard hook, Word bridge, and system tray."""
 
+import json
 import sys
 import threading
 import time
@@ -11,7 +12,7 @@ from PyQt5.QtCore import QCoreApplication, QEvent, QObject, pyqtSignal
 from PyQt5.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon
 
 from wordtex import host_health, updater
-from wordtex.config import WordTeXConfig, WordTeXUsageStore
+from wordtex.config import WordTeXConfig, WordTeXUsageStore, reset_config_runtime_state
 from wordtex.ui import settings_dialog, tray_app
 
 _app = QApplication.instance() or QApplication(sys.argv)
@@ -257,6 +258,162 @@ def test_notices_do_not_replace_each_other(make_tray):
     tray._notify("B", "b")
     assert [m[0] for m in tray.messages] == ["A"]
     assert _drain(tray) == ["A", "B"]
+
+
+# --- Background update check ------------------------------------------------------------------
+
+_RELEASE = updater.ReleaseInfo(
+    version="99.0.0",
+    tag_name="v99.0.0",
+    name="WordTeX v99.0.0",
+    body="",
+    html_url=updater.GITHUB_RELEASES_URL,
+    published_at="",
+    installer_name="WordTeX-99.0.0-Setup.exe",
+    installer_url=updater.GITHUB_RELEASES_URL + "/download/v99.0.0/WordTeX-99.0.0-Setup.exe",
+)
+FOUND = updater.UpdateCheckResult(ok=True, has_update=True, current_version="0", release=_RELEASE, message="新版本")
+CURRENT = updater.UpdateCheckResult(ok=True, has_update=False, current_version="0")
+FAILED = updater.UpdateCheckResult(ok=False, has_update=False, current_version="0", error="offline")
+
+
+@pytest.fixture
+def checks(monkeypatch):
+    """Answers every update check with `result` and records the calls."""
+    fake = SimpleNamespace(calls=0, result=CURRENT)
+
+    def _check(**_kw):
+        fake.calls += 1
+        return fake.result
+
+    monkeypatch.setattr(updater, "check_latest_release", _check)
+    return fake
+
+
+def _tick(tray):
+    tray._on_update_timer()
+    _wait_until(lambda: not tray._update_check_inflight)
+
+
+@pytest.mark.parametrize("result", [FAILED, FOUND])
+def test_background_check_never_creates_a_config_in_a_folder_still_syncing(make_tray, checks, tmp_path, result):
+    WordTeXConfig._pointer_file().write_text(json.dumps({"data_dir": str(tmp_path)}), encoding="utf-8")
+    reset_config_runtime_state()
+    checks.result = result
+    tray = make_tray()
+    _tick(tray)
+    assert checks.calls == 1 and not (tmp_path / "config.json").exists()
+
+
+def test_background_check_repeats_daily_and_retries_failures_sooner(make_tray, checks, monkeypatch):
+    clock = SimpleNamespace(now=1_000_000.0)
+    monkeypatch.setattr(
+        tray_app, "time", SimpleNamespace(time=lambda: clock.now, monotonic=lambda: clock.now)
+    )
+    tray = make_tray()
+
+    def _checks_after(seconds):
+        clock.now += seconds
+        before = checks.calls
+        _tick(tray)
+        assert tray._update_timer.isActive()
+        return checks.calls - before
+
+    checks.result = FAILED
+    assert _checks_after(0) == 1
+    assert _checks_after(tray_app.UPDATE_RETRY_SECONDS - 1) == 0
+    checks.result = CURRENT
+    assert _checks_after(1) == 1
+    assert _checks_after(86_399) == 0
+    assert _checks_after(1) == 1
+
+    tray.quit()
+    assert not tray._update_timer.isActive()
+
+
+def test_start_schedules_the_first_check(make_tray, checks):
+    tray = make_tray()
+    tray.start()
+    assert tray._update_timer.isActive() and checks.calls == 0
+
+
+def test_switching_the_background_check_on_works_without_a_restart(make_tray, checks):
+    tray = make_tray()
+    tray.config.auto_check_updates = False
+    tray.start()
+    _tick(tray)
+    assert checks.calls == 0
+    tray.open_settings()
+    tray._settings_dlg.sw_auto_update.setChecked(True)
+    _wait_until(lambda: checks.calls == 1 and not tray._update_check_inflight)
+
+
+def test_result_arriving_after_switching_off_is_dropped(make_tray):
+    tray = make_tray()
+    tray.config.auto_check_updates = False
+    tray._on_silent_update_check_done(FOUND)
+    assert tray._pending_update is None and _drain(tray) == []
+
+
+def test_found_update_is_shown_again_after_a_restart_without_a_second_message(make_tray, checks):
+    checks.result = FOUND
+    first = make_tray()
+    _tick(first)
+    assert len(_drain(first)) == 1
+    first.quit()
+
+    second = make_tray()
+    second.start()
+    assert second.flyout.row_settings._badge_dot is True
+    second.open_settings()
+    assert second._settings_dlg._update_state == "available"
+    _tick(second)
+    assert checks.calls == 1 and _drain(second) == ["WordTeX 已就绪"]
+
+
+def test_installed_update_is_not_offered_again_after_the_restart(make_tray, monkeypatch):
+    make_tray()._on_silent_update_check_done(FOUND)
+    monkeypatch.setattr(tray_app, "__version__", _RELEASE.version)
+    tray = make_tray()
+    tray.start()
+    assert tray._pending_update is None and tray.flyout.row_settings._badge_dot is False
+
+
+def test_manual_result_replaces_the_background_one(make_tray, checks):
+    tray = make_tray()
+    tray._on_silent_update_check_done(FOUND)
+    assert tray.flyout.row_settings._badge_dot is True
+    tray.open_settings()
+    dlg = tray._settings_dlg
+    dlg._start_update_check()
+    _wait_until(lambda: dlg._update_state == "up_to_date")
+    assert tray._pending_update is None and tray.flyout.row_settings._badge_dot is False
+    tray.open_settings()
+    assert dlg._update_state == "up_to_date"
+
+
+def test_only_a_click_on_the_update_message_opens_the_update_page(make_tray, monkeypatch):
+    tray = make_tray()
+    tray.tray.hide()  # nothing is displayed for a hidden icon
+    # The real method has to forget the previous action
+    monkeypatch.setattr(tray.tray, "showMessage", lambda *a: tray_app._TrayIcon.showMessage(tray.tray, *a))
+    opened = []
+    tray.open_settings = lambda initial_page=None: opened.append(initial_page)
+    tray._notify("A", "a")
+    tray._on_silent_update_check_done(FOUND)
+    tray._on_tray_message_clicked()
+    assert opened == [], "the update message is still waiting behind another one"
+
+    tray._show_next_notice()
+    tray.tray.showMessage("LaTeX 公式批量转换完成", "OK", QSystemTrayIcon.Information, 10)
+    tray._on_tray_message_clicked()
+    assert opened == []
+
+    tray._notify("B", "b", on_click=lambda: opened.append("B"))
+    tray._show_next_notice()
+    tray._on_tray_message_clicked()
+    tray._on_tray_message_clicked()
+    assert opened == ["B"]
 
 
 # --- Warm-up ----------------------------------------------------------------------------------

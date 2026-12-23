@@ -112,9 +112,12 @@ def _sanitize_and_balance_delimiters(s: str) -> str:
     return s
 
 
-def heal_incomplete_latex(latex: str) -> str:
+def heal_incomplete_latex(latex: str, snippet_placeholders: bool = True) -> str:
     """Auto-heal partially typed LaTeX (like `\\frac{}{}` or `\\frac{a+1}{`) so live
-    preview renders smooth visual placeholders (`□`) instead of flashing syntax errors."""
+    preview renders smooth visual placeholders (`□`) instead of flashing syntax errors.
+
+    Pass `snippet_placeholders=False` for a formula instead of a completion snippet: there `$1` is not a
+    placeholder but the start of inline math (`\\text{if $1<x$}`)."""
     from wordtex.omml_engine import ROW_BREAK, normalize_tex_args
 
     s = _strip_outer_math_delims(latex).strip()
@@ -122,12 +125,13 @@ def heal_incomplete_latex(latex: str) -> str:
         return ""
 
     # Snippet placeholders (`$1`, `${1:cc}`, `$0`), but never an escaped `\$1`
-    s = re.sub(
-        r"(\\.)|\$\{\d+:([^{}]*)\}|\$(?:0(?![0-9])|([1-9]\d*))",
-        lambda m: m.group(1) or m.group(2) or ("□" if m.group(3) else ""),
-        s,
-        flags=re.DOTALL,
-    )
+    if snippet_placeholders:
+        s = re.sub(
+            r"(\\.)|\$\{\d+:([^{}]*)\}|\$(?:0(?![0-9])|([1-9]\d*))",
+            lambda m: m.group(1) or m.group(2) or ("□" if m.group(3) else ""),
+            s,
+            flags=re.DOTALL,
+        )
     # `\\` is hidden from the steps below, so `a\\frac` is a row break followed by letters
     s = re.sub(r"\\\\", ROW_BREAK, s)
 
@@ -678,7 +682,8 @@ class _MathMLTypesetter:
                 return _empty_box(0.0)
             if raw.strip() == "":
                 return _empty_box(len(raw) * self._px(scale) * 0.30)
-            return _measure_glyph_box(raw, self._px(scale), self.color, bold=False, kind="ord")
+            mapped, is_bold = _apply_mathvariant(raw, el.get("mathvariant") or "")
+            return _measure_glyph_box(mapped, self._px(scale), self.color, bold=is_bold, kind="ord")
         if ln == "mo":
             return self._layout_mo(el, scale)
         if ln == "mfrac":
@@ -1152,9 +1157,9 @@ class _MathMLTypesetter:
     def _layout_mtable(self, el, scale: float) -> _MathBox:
         px = self._px(scale)
         cell_scale = max(0.68, scale * 0.90)
+        # `columnlines` / `rowlines` (`{c|c}`, `\\hline`) are not drawn: a Word matrix has no rules, so the
+        # inserted formula would not show them either
         col_align_tokens = (el.get("columnalign") or "").split()
-        col_line_tokens = (el.get("columnlines") or "").split()
-        row_line_tokens = (el.get("rowlines") or "").split()
 
         rows: List[List[Tuple[_MathBox, str]]] = []
         max_cols = 1
@@ -1192,13 +1197,10 @@ class _MathMLTypesetter:
 
         col_x = [0.0] * max_cols
         cx = pad_x
-        vlines_x: List[float] = []
         for c_i in range(max_cols):
             col_x[c_i] = cx
             cx += col_w[c_i]
             if c_i < max_cols - 1:
-                if c_i < len(col_line_tokens) and col_line_tokens[c_i] == "solid":
-                    vlines_x.append(cx + col_gap * 0.5)
                 cx += col_gap
         tot_w = cx + pad_x
 
@@ -1207,12 +1209,10 @@ class _MathMLTypesetter:
         axis = self._axis(scale)
         asc = tot_h * 0.5 + axis
         desc = max(0.0, tot_h - asc)
-        stroke = max(1.0, px * 0.055)
 
         def _paint_table(p: QPainter, x: float, y: float) -> None:
             y_top = y - asc
             cy = y_top + pad_y
-            hlines_y: List[float] = []
             for r_i, r in enumerate(rows):
                 y_base = cy + row_asc[r_i]
                 for c_i, (b, al) in enumerate(r):
@@ -1226,18 +1226,7 @@ class _MathMLTypesetter:
                     b.draw(p, x + dx, y_base)
                 cy += row_heights[r_i]
                 if r_i < len(rows) - 1:
-                    if r_i < len(row_line_tokens) and row_line_tokens[r_i] == "solid":
-                        hlines_y.append(cy + row_gap * 0.5)
                     cy += row_gap
-
-            if vlines_x or hlines_y:
-                rpen = QPen(self.color, stroke)
-                rpen.setCapStyle(Qt.FlatCap)
-                p.setPen(rpen)
-                for vx in vlines_x:
-                    p.drawLine(QPointF(x + vx, y_top + 2.0), QPointF(x + vx, y_top + tot_h - 2.0))
-                for hy in hlines_y:
-                    p.drawLine(QPointF(x + 2.0, hy), QPointF(x + tot_w - 2.0, hy))
 
         return _MathBox(width=tot_w, ascent=asc, descent=desc, draw=_paint_table, kind="ord")
 
@@ -1253,7 +1242,8 @@ def render_latex_preview_image(
     from wordtex.omml_engine import _MSG_INCOMPLETE, _MSG_TOO_DEEP, LatexSyntaxError, OMMLEngine
 
     try:
-        healed = heal_incomplete_latex(OMMLEngine.expand_macros(latex, macros))
+        # Callers only pass formulas: the editor expands snippets before their text gets here
+        healed = heal_incomplete_latex(OMMLEngine.expand_macros(latex, macros), snippet_placeholders=False)
         if not healed:
             return None, None
         # Same parser, normalizer and error messages as insertion (without loading Office XSLT)
