@@ -9,7 +9,7 @@ from __future__ import annotations
 import ctypes
 import threading
 import time
-from typing import TYPE_CHECKING, Any, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, List, Optional, Tuple
 
 from PyQt5.QtCore import QObject, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import QCursor
@@ -35,16 +35,29 @@ SETTINGS_RELEASE_MS = 60_000
 if TYPE_CHECKING:
     from wordtex.ui.floating_window import WordTeXPopup
     from wordtex.ui.tray_flyout import TrayFlyoutMenu
+    from wordtex.update_state import UpdateCheckState
     from wordtex.updater import UpdateCheckResult
     from wordtex.word_bridge import EditSessionContext, WordBridge
 
 
-UPDATE_CHECK_INTERVAL_SECONDS = 86400.0
 UPDATE_CHECK_STARTUP_DELAY_MS = 45000
+# How often to look at the clock; one long timer would drift by the time the PC sleeps
+UPDATE_POLL_MS = 30 * 60_000
+UPDATE_RETRY_SECONDS = 3600.0
 
 
 class _UpdateCheckBridge(QObject):
     finished = pyqtSignal(object)
+
+
+class _TrayIcon(QSystemTrayIcon):
+    """Remembers what a click on the current message does; every new message starts without an action."""
+
+    click_action: Optional[Callable[[], None]] = None
+
+    def showMessage(self, *args) -> None:
+        self.click_action = None
+        super().showMessage(*args)
 
 
 def _is_word_window_present() -> bool:
@@ -66,16 +79,20 @@ class WordTeXTrayApp:
         self._settings_dlg: Optional[Any] = None
         self._ipc_server: Optional[QLocalServer] = None
         self._pending_update: Optional["UpdateCheckResult"] = None
-        self._toast_opens_about: bool = False
+        self._update_state: Optional["UpdateCheckState"] = None
+        self._update_retry_at: float = 0.0  # `time.monotonic()` value; only set after a failed check
         self._update_check_inflight: bool = False
         self._update_bridge = _UpdateCheckBridge(self.app)
         self._update_bridge.finished.connect(self._on_silent_update_check_done)
         self._quitting: bool = False
 
-        self._notices: List[Tuple[str, str, QSystemTrayIcon.MessageIcon, int]] = []
+        self._notices: List[
+            Tuple[str, str, QSystemTrayIcon.MessageIcon, int, Optional[Callable[[], None]]]
+        ] = []
         self._notice_timer = self._make_timer(self._show_next_notice)
         self._prewarm_timer = self._make_timer(self._prewarm_step)
         self._settings_release_timer = self._make_timer(self._release_settings_dialog)
+        self._update_timer = self._make_timer(self._on_update_timer)
 
         self.hook = WordKeyboardHook(
             trigger_mode=self.config.trigger_mode,
@@ -154,7 +171,7 @@ class WordTeXTrayApp:
         return create_wordtex_icon(paused=paused, bg_hex="#FFFFFF", fg_hex="#111111")
 
     def _setup_tray(self) -> None:
-        self.tray = QSystemTrayIcon(self._make_tray_icon(paused=False), self.app)
+        self.tray = _TrayIcon(self._make_tray_icon(paused=False), self.app)
         hotkey_short = format_hotkey_display(self.config.edit_hotkey, spaced=False)
         self.tray.setToolTip(
             f"WordTeX v{__version__} — Word LaTeX 公式助手 ({self.config.math_font} · 编辑 {hotkey_short})"
@@ -226,18 +243,41 @@ class WordTeXTrayApp:
                 2200,
             )
         QTimer.singleShot(2600, self._finish_startup)
-        QTimer.singleShot(UPDATE_CHECK_STARTUP_DELAY_MS, self._maybe_silent_update_check)
+        self._restore_pending_update()
+        self._update_timer.start(UPDATE_CHECK_STARTUP_DELAY_MS)
 
     def _on_tray_message_clicked(self) -> None:
-        if self._toast_opens_about:
-            self._toast_opens_about = False
-            self.open_settings(initial_page=4)
+        action, self.tray.click_action = self.tray.click_action, None
+        if action is not None:
+            action()
 
-    def _maybe_silent_update_check(self, force: bool = False) -> None:
+    @property
+    def update_state(self) -> "UpdateCheckState":
+        if self._update_state is None:
+            from wordtex.update_state import UpdateCheckState
+            self._update_state = UpdateCheckState.load()
+        return self._update_state
+
+    def _restore_pending_update(self) -> None:
+        """Show an update found before the restart again, without another message."""
+        from wordtex.updater import UpdateCheckResult, is_newer_version
+
+        release = self.update_state.available
+        if not self.config.auto_check_updates or release is None or not is_newer_version(release.version, __version__):
+            return
+        self._pending_update = UpdateCheckResult(
+            ok=True, has_update=True, current_version=__version__, release=release,
+            message=f"发现新版本 v{release.version}",
+        )
+
+    def _on_update_timer(self) -> None:
+        self._update_timer.start(UPDATE_POLL_MS)
+        self._maybe_silent_update_check()
+
+    def _maybe_silent_update_check(self) -> None:
         if self._quitting or not self.config.auto_check_updates or self._update_check_inflight:
             return
-        now = time.time()
-        if not force and (now - float(self.config.last_update_check_ts or 0.0)) < UPDATE_CHECK_INTERVAL_SECONDS:
+        if time.monotonic() < self._update_retry_at or not self.update_state.is_due(time.time()):
             return
         self._update_check_inflight = True
 
@@ -258,47 +298,62 @@ class WordTeXTrayApp:
 
     def _on_silent_update_check_done(self, res: Any) -> None:
         self._update_check_inflight = False
-        if self._quitting:
+        # Also dropped when the user switched the background check off meanwhile
+        if self._quitting or not self.config.auto_check_updates:
             return
-        self.config.last_update_check_ts = time.time()
-        should_save = True
-        if res is not None and res.ok and res.has_update and res.release is not None:
-            ver = str(res.release.version).strip().lstrip("vV")
-            self._pending_update = res
-            if self._flyout is not None:
-                self._flyout.set_update_available(ver)
-            if self._settings_dlg is not None:
-                self._settings_dlg.apply_pending_update(res)
-            if ver and ver != str(self.config.last_notified_version or "").strip().lstrip("vV"):
-                self.config.last_notified_version = ver
-                self._toast_opens_about = True
-                self._notify(
-                    f"发现 WordTeX 新版本 v{ver}",
-                    f"点击打开「关于与更新」一键升级（当前 v{__version__}）。",
-                    QSystemTrayIcon.Information,
-                    6000,
-                )
-            _log.info("Silent update check found v%s (current v%s)", ver, __version__)
-        elif res is not None and res.ok and not res.has_update:
-            self._pending_update = None
-            if self._flyout is not None:
-                self._flyout.set_update_available("")
-        if should_save:
-            try:
-                self.config.save()
-            except OSError as exc:
-                _log.debug("Failed saving update check timestamp: %s", exc)
+        if res is None or not res.ok:
+            self._update_retry_at = time.monotonic() + UPDATE_RETRY_SECONDS
+            return
+        already_notified = self.update_state.last_notified_version
+        self._record_update_result(res)
+        if self._settings_dlg is not None:
+            self._settings_dlg.apply_pending_update(res)
+        if self._pending_update is None:
+            return
+        ver = res.release.version
+        if ver != already_notified:
+            self._notify(
+                f"发现 WordTeX 新版本 v{ver}",
+                f"点击打开「关于与更新」一键升级（当前 v{__version__}）。",
+                QSystemTrayIcon.Information,
+                6000,
+                on_click=lambda: self.open_settings(initial_page=4),
+            )
+        _log.info("Silent update check found v%s (current v%s)", ver, __version__)
 
-    def _notify(self, title: str, message: str, icon=QSystemTrayIcon.Information, duration_ms: int = 4500) -> None:
+    def _record_update_result(self, res: "UpdateCheckResult") -> None:
+        """Remember the outcome of a background or manual check. A failed one changes nothing."""
+        if not res.ok:
+            return
+        self._pending_update = res if res.has_update and res.release is not None else None
+        release = self._pending_update.release if self._pending_update is not None else None
+        if self._flyout is not None:
+            self._flyout.set_update_available(release.version if release is not None else "")
+        state = self.update_state
+        state.last_success_ts = time.time()
+        state.available = release
+        if release is not None:
+            state.last_notified_version = release.version
+        state.save()
+
+    def _notify(
+        self,
+        title: str,
+        message: str,
+        icon=QSystemTrayIcon.Information,
+        duration_ms: int = 4500,
+        on_click: Optional[Callable[[], None]] = None,
+    ) -> None:
         """Show a tray message once earlier ones had their time (a new message replaces the old one)."""
-        self._notices.append((title, message, icon, duration_ms))
+        self._notices.append((title, message, icon, duration_ms, on_click))
         if not self._notice_timer.isActive():
             self._show_next_notice()
 
     def _show_next_notice(self) -> None:
         if self._notices and not self._quitting:
-            title, message, icon, duration_ms = self._notices.pop(0)
+            title, message, icon, duration_ms, on_click = self._notices.pop(0)
             self.tray.showMessage(title, message, icon, duration_ms)
+            self.tray.click_action = on_click
             self._notice_timer.start(duration_ms)
 
     def _report_startup_results(self) -> bool:
@@ -529,6 +584,7 @@ class WordTeXTrayApp:
             on_quit_for_upgrade_cb=self.quit,
             usage_store=self.usage_store,
             on_notify_cb=self._notify,
+            on_update_checked_cb=self._record_update_result,
         )
         self._settings_dlg.finished.connect(self._on_settings_closed)
         if self._pending_update is not None:
@@ -575,6 +631,9 @@ class WordTeXTrayApp:
         self.tray.setToolTip(
             f"WordTeX v{__version__} — Word LaTeX 公式助手 ({cfg.math_font} · 编辑 {hotkey_short})"
         )
+        if self._update_timer.isActive():
+            # The background check may just have been switched on
+            self._maybe_silent_update_check()
 
     def _on_tray_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
         if reason == QSystemTrayIcon.DoubleClick:
@@ -584,7 +643,7 @@ class WordTeXTrayApp:
 
     def quit(self) -> None:
         self._quitting = True
-        for timer in (self._notice_timer, self._prewarm_timer, self._settings_release_timer):
+        for timer in (self._notice_timer, self._prewarm_timer, self._settings_release_timer, self._update_timer):
             timer.stop()
         if self._ipc_server is not None:
             try:

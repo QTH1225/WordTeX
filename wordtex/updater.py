@@ -52,6 +52,14 @@ _ALLOWED_DOWNLOAD_HOSTS = frozenset({
     "release-assets.githubusercontent.com",
     "raw.githubusercontent.com",
 })
+_ALLOWED_API_HOSTS = frozenset({"api.github.com"})
+# Upper bounds for what a response may occupy in memory or on disk
+_MAX_SMALL_RESPONSE_BYTES = 2 * 1024 * 1024
+_MAX_INSTALLER_BYTES = 512 * 1024 * 1024
+# An asset may have been re-published, a little larger, since the release was looked up
+_INSTALLER_SIZE_SLACK = 32 * 1024 * 1024
+# Installers downloaded by this process (path -> verified SHA-256); nothing else is ever launched
+_VERIFIED_SHA256: Dict[str, str] = {}
 
 
 def _is_trusted_https_url(
@@ -128,7 +136,9 @@ def format_bytes_human(num_bytes: int) -> str:
 
 def is_source_checkout(app_root: Optional[Path] = None) -> bool:
     root = (app_root or WordTeXConfig.app_root()).resolve()
-    return (root / ".git").exists()
+    # Same rule as `IsSourceRepository` in InstallFiles.cs, which refuses to install there:
+    # Setup.cs is never shipped, so it identifies a source tree downloaded as ZIP (without .git)
+    return (root / ".git").exists() or (root / "installer" / "Setup.cs").is_file()
 
 
 def is_standalone_runtime(app_root: Optional[Path] = None) -> bool:
@@ -226,7 +236,7 @@ def parse_sha256_sums(sums_text: str, target_filename: str) -> Optional[str]:
 
 
 class _UnsafeRedirectError(Exception):
-    """The final URL after redirects is not a trusted HTTPS address; never retried."""
+    """A redirect leads to an address that is not trusted HTTPS; never retried."""
 
 
 class _DownloadCancelled(Exception):
@@ -237,13 +247,30 @@ class _DownloadRejected(Exception):
     """The download cannot be used; the message is shown to the user."""
 
 
+class _TrustedRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Checks every redirect before it is followed, not only the final URL."""
+
+    def __init__(self, allowed_hosts: Optional[Collection[str]]) -> None:
+        self._allowed_hosts = allowed_hosts
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not _is_trusted_https_url(newurl, allowed_hosts=self._allowed_hosts):
+            fp.close()
+            raise _UnsafeRedirectError("下载重定向到了不受信任的地址")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _open_url(req: urllib.request.Request, timeout: float, allowed_hosts: Optional[Collection[str]]):
+    return urllib.request.build_opener(_TrustedRedirectHandler(allowed_hosts)).open(req, timeout=timeout)
+
+
 def _http_get_bytes(
     url: str,
     timeout: float = 10.0,
     accept: str = "*/*",
     allowed_hosts: Optional[Collection[str]] = None,
 ) -> bytes:
-    """GET a small resource. When `allowed_hosts` is given, the final redirected URL must match it."""
+    """GET a small resource. When `allowed_hosts` is given, every redirect must stay on these hosts."""
     req = urllib.request.Request(
         url,
         headers={
@@ -252,10 +279,16 @@ def _http_get_bytes(
         },
         method="GET",
     )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with _open_url(req, timeout, allowed_hosts) as resp:
         if allowed_hosts is not None and not _is_trusted_https_url(resp.geturl(), allowed_hosts=allowed_hosts):
             raise _UnsafeRedirectError("下载重定向到了不受信任的地址")
-        return resp.read()
+        data = resp.read(_MAX_SMALL_RESPONSE_BYTES + 1)
+        if len(data) > _MAX_SMALL_RESPONSE_BYTES:
+            raise _DownloadRejected("服务器返回的内容过大，已停止接收")
+        # Unlike `read()`, a sized read reports a dropped connection only through the missing length
+        if getattr(resp, "length", None):
+            raise OSError("连接提前中断，内容不完整")
+        return data
 
 
 def check_latest_release(
@@ -273,6 +306,7 @@ def check_latest_release(
             api_url,
             timeout=timeout,
             accept="application/vnd.github+json",
+            allowed_hosts=_ALLOWED_API_HOSTS,
         )
         data = json.loads(raw_bytes.decode("utf-8"))
     except urllib.error.HTTPError as exc:
@@ -446,6 +480,7 @@ def download_update_installer(
             _replace_with_retry(part_path, final_path)
         except OSError as exc:
             raise _DownloadRejected(f"保存安装包失败：{exc}") from exc
+        _VERIFIED_SHA256[str(final_path)] = expected_sha
         return True, f"已下载并通过 SHA-256 校验：{safe_name}", final_path
     except _DownloadCancelled:
         failure = "已取消下载更新。"
@@ -488,7 +523,7 @@ def _fetch_expected_sha256(
             break
         except Exception as exc:
             _log.warning("Attempt %d/%d failed fetching SHA256SUMS.txt: %s", attempt, attempts, exc)
-            if attempt >= attempts or isinstance(exc, _UnsafeRedirectError):
+            if attempt >= attempts or isinstance(exc, (_UnsafeRedirectError, _DownloadRejected)):
                 raise _DownloadRejected(f"无法获取 SHA-256 校验文件，已中止升级以保障安全：{exc}") from exc
             time.sleep(_RETRY_DELAY_S)
     expected = parse_sha256_sums(sums_bytes.decode("utf-8", errors="ignore"), installer_name)
@@ -514,6 +549,9 @@ def _download_with_retry(
         headers={"User-Agent": f"WordTeX/{__version__}"},
         method="GET",
     )
+    limit = _MAX_INSTALLER_BYTES
+    if release.installer_size > 0:
+        limit = min(limit, release.installer_size + _INSTALLER_SIZE_SLACK)
     for attempt in range(1, attempts + 1):
         _raise_if_cancelled(cancel_check)
         if status_cb:
@@ -526,7 +564,7 @@ def _download_with_retry(
             hasher = hashlib.sha256()
             downloaded = 0
             total = int(release.installer_size or 0)
-            with urllib.request.urlopen(req, timeout=timeout) as resp, open(part_path, "wb") as out_f:
+            with _open_url(req, timeout, allowed_hosts) as resp, open(part_path, "wb") as out_f:
                 if not _is_trusted_https_url(resp.geturl(), allowed_hosts=allowed_hosts):
                     raise _UnsafeRedirectError("下载重定向到了不受信任的地址")
                 cl_header = resp.headers.get("Content-Length")
@@ -537,6 +575,8 @@ def _download_with_retry(
                     chunk = resp.read(_CHUNK_SIZE)
                     if not chunk:
                         break
+                    if max(total, downloaded + len(chunk)) > limit:
+                        raise _DownloadRejected("安装包大小与发布信息不符，已停止下载")
                     out_f.write(chunk)
                     hasher.update(chunk)
                     downloaded += len(chunk)
@@ -550,7 +590,7 @@ def _download_with_retry(
             raise
         except Exception as exc:
             _log.warning("Attempt %d/%d failed downloading %s: %s", attempt, attempts, name, exc)
-            if attempt >= attempts or isinstance(exc, _UnsafeRedirectError):
+            if attempt >= attempts or isinstance(exc, (_UnsafeRedirectError, _DownloadRejected)):
                 raise _DownloadRejected(f"下载安装包失败：{exc}") from exc
             time.sleep(_RETRY_DELAY_S)
     raise _DownloadRejected("下载安装包失败。")
@@ -632,6 +672,22 @@ def consume_last_upgrade_result() -> Optional[Dict[str, object]]:
     return {k: data[k] for k in ("ok", "version", "message", "log_path")}
 
 
+def is_installer_intact(installer_path: Path) -> bool:
+    """Hash the file again and compare it with the checksum verified when it was downloaded."""
+    expected = _VERIFIED_SHA256.get(str(installer_path))
+    if expected is None:
+        return False
+    hasher = hashlib.sha256()
+    try:
+        with open(installer_path, "rb") as f:
+            while chunk := f.read(_CHUNK_SIZE):
+                hasher.update(chunk)
+        return hasher.hexdigest() == expected
+    except OSError as exc:
+        _log.warning("Could not verify the installer again: %s", exc)
+        return False
+
+
 def launch_silent_upgrade(
     installer_path: Path,
     install_dir: Optional[Path] = None,
@@ -642,6 +698,9 @@ def launch_silent_upgrade(
     exe = Path(installer_path)
     if not exe.exists() or not exe.is_file():
         return False, "未找到已下载的安装程序文件。"
+    # It may have waited in the temp folder for days since the download was verified
+    if not is_installer_intact(exe):
+        return False, "安装包在下载后发生了变化或无法读取，未通过 SHA-256 复核，已取消升级。请重新下载。"
 
     target_dir = Path(install_dir) if install_dir is not None else resolve_upgrade_target_dir()[0]
     cmd = [

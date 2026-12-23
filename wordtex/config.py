@@ -633,10 +633,9 @@ class WordTeXConfig:
     # Show live rendered equation preview inside popup
     show_live_preview: bool = True
 
-    # Passive background update check (once per 24h, at most one non-modal tray notice per version)
+    # Passive background update check (once per 24h, at most one non-modal tray notice per version).
+    # Its state is kept in `update_state.py`; the state fields v0.3.2 wrote here are ignored.
     auto_check_updates: bool = True
-    last_update_check_ts: float = 0.0
-    last_notified_version: str = ""
 
     # When to expand custom macro shorthands inside the input box:
     # "keep" (keep shorthand, expand on preview & insert) |
@@ -950,7 +949,9 @@ _ENUM_FIELDS: Dict[str, Tuple[str, ...]] = {
     "numbering_style": ("paren", "chapter_hyphen", "chapter_dot", "chapter", "bracket"),
     "macro_expand_mode": ("keep", "on_tab", "auto"),
 }
-_BOOL_FIELDS = ("display_math_style", "axmath_display_style", "auto_pair_braces", "show_live_preview")
+_BOOL_FIELDS = (
+    "display_math_style", "axmath_display_style", "auto_pair_braces", "show_live_preview", "auto_check_updates"
+)
 _MAX_FONT_SIZE_PT = 1638.0  # Word's own upper limit
 
 
