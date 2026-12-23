@@ -8,12 +8,17 @@ import difflib
 import os
 import re
 import unicodedata
+from bisect import bisect_left
 from functools import lru_cache
 from pathlib import Path
-from typing import Dict, Optional, Set, Tuple
+from typing import Callable, Dict, Optional, Set, Tuple
 
 import latex2mathml.converter as l2m
 import lxml.etree as ET
+
+from wordtex.logger import get_logger
+
+_log = get_logger("omml_engine")
 
 W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 M_NS = "http://schemas.openxmlformats.org/officeDocument/2006/math"
@@ -41,6 +46,9 @@ _INTEGRAL_CHARS = {"∫", "∬", "∭", "⨌", "∮", "∯", "∰"}
 _NARY_CHARS = _INTEGRAL_CHARS | {
     "∑", "∏", "∐", "⋂", "⋃", "⊔", "⨆", "⋁", "⋀", "⨀", "⨂", "⨁", "⨄",
 }
+
+# Big operators whose limits latex2mathml leaves at the side in display style (it only moves those of ∑ and ∏)
+_SIDE_LIMIT_NARY_CHARS = frozenset("∐⋂⋃⨆⋁⋀⨀⨂⨁⨄")
 
 # Private stand-in for the `\\` row break while normalizing, so `a\\text` can never be misread as `\text`
 ROW_BREAK = "\ue000"
@@ -137,17 +145,19 @@ _LATEX_CMD_FALLBACKS: Dict[str, str] = {
     r"\Diamond": "\u25ca",
     r"\Join": r"\bowtie",
     r"\leadsto": r"\rightsquigarrow",
-    r"\bigodot": "\u2a00",
-    r"\bigoplus": "\u2a01",
-    r"\bigotimes": "\u2a02",
-    r"\biguplus": "\u2a04",
-    r"\bigsqcup": "\u2a06",
+    # \mathop: latex2mathml rejects \limits after a bare character
+    r"\bigodot": "\\mathop{\u2a00}",
+    r"\bigoplus": "\\mathop{\u2a01}",
+    r"\bigotimes": "\\mathop{\u2a02}",
+    r"\biguplus": "\\mathop{\u2a04}",
+    r"\bigsqcup": "\\mathop{\u2a06}",
     r"\arg": r"\operatorname{arg}",
     r"\injlim": r"\operatorname{inj\,lim}",
     r"\projlim": r"\operatorname{proj\,lim}",
     r"\o": "\u00f8",
     r"\O": "\u00d8",
     r"\bm": r"\boldsymbol",
+    r"\mathrel": r"\mathbin",  # same output, but latex2mathml emits \mathrel exactly like \mathop
     r"\tfrac": r"\frac",
     r"\dbinom": r"\binom",
     r"\tbinom": r"\binom",
@@ -314,8 +324,15 @@ _ENVIRONMENTS: Dict[str, Tuple[str, str]] = {
         name: (rf"\begin{{{name}}}", rf"\end{{{name}}}")
         for name in (
             "matrix", "pmatrix", "bmatrix", "Bmatrix", "vmatrix", "Vmatrix",
-            "matrix*", "pmatrix*", "bmatrix*", "Bmatrix*", "vmatrix*", "Vmatrix*",
-            "smallmatrix", "array", "cases",
+            "matrix*", "smallmatrix", "array", "cases",
+        )
+    },
+    # latex2mathml aligns the starred matrices but drops their brackets
+    **{
+        name: (rf"\left{beg}\begin{{matrix*}}", rf"\end{{matrix*}}\right{end}")
+        for name, beg, end in (
+            ("pmatrix*", "(", ")"), ("bmatrix*", "[", "]"), ("Bmatrix*", r"\{", r"\}"),
+            ("vmatrix*", "|", "|"), ("Vmatrix*", r"\|", r"\|"),
         )
     },
     # Never map to numbered `align`: it would inject fake (1)/(2) numbers inside the matrix
@@ -338,7 +355,15 @@ _ENVIRONMENTS: Dict[str, Tuple[str, str]] = {
     **{name: ("", "") for name in ("equation", "equation*", "displaymath", "math")},
 }
 _ENV_COLUMN_COUNT_ARG = frozenset({"alignat", "alignat*", "alignedat"})
-_ENV_VERTICAL_POS_ARG = frozenset({"aligned", "alignedat", "gathered", "multlined", "split", "array"})
+_ENV_VERTICAL_POS_ARG = frozenset({"aligned", "alignedat", "gathered", "multlined", "split"})
+# `array` column types that take arguments; the contents of `@{}`, `!{}`, `>{}`, `<{}` may only be spacing or style
+_COLUMN_SPEC_ARGS = {"p": 1, "m": 1, "b": 1, "w": 2, "W": 2, "@": 1, "!": 1, ">": 1, "<": 1, "*": 2}
+_COLUMN_SPACING_RE = re.compile(
+    r"\\(?:[,:;!> ]|(?:(?:display|text|script|scriptscript)style|centering|ragged(?:right|left)|arraybackslash"
+    r"|q?quad|enspace|thinspace|hfill?|fill)(?![A-Za-z])"
+    r"|(?:hspace\*?|hskip|kern|extracolsep)(?![A-Za-z])\s*(?:\{[^{}]*\}|-?[0-9.]+\s*[a-z]{2}))|[\s~□]"
+)
+_COLUMN_LIMIT = 256
 
 # Text-mode commands whose argument is literal text (not math)
 _TEXT_CMDS = {
@@ -555,14 +580,37 @@ def _substitute_commands(s: str, table: Dict[str, str]) -> str:
     return re.sub(r"\\(?:[A-Za-z]+|.)", lambda m: table.get(m.group(0), m.group(0)), s, flags=re.DOTALL)
 
 
+_MACRO_DEFINITION_RE = re.compile(
+    r"\\(?:(?:re|provide)?newcommand|providecommand|DeclareRobustCommand|(?:re)?newenvironment"
+    r"|DeclareMathOperator|DeclarePairedDelimiter|[egx]?def|let)(?![A-Za-z])"
+)
 _MACRO_NESTING_LIMIT = 8
-_MACRO_LENGTH_LIMIT = 20000
+# Far above any real formula (a 50x50 matrix with 10 characters per cell has 25000); Office's stylesheet
+# already needs about 10 seconds for this much
+_FORMULA_LENGTH_LIMIT = 50000
 
 
 def _insert_macro_body(body: str, m: re.Match) -> str:
     """Keep `\\@ex` -> `\\epsilon x` apart instead of gluing it into `\\epsilonx`."""
-    glued = re.search(r"\\[A-Za-z]+$", body) and re.match(r"[A-Za-z]", m.string[m.end() :])
+    glued = re.search(r"\\[A-Za-z]+$", body) and re.match(r"[A-Za-z]", m.string[m.end() : m.end() + 1])
     return f"{body} " if glued else body
+
+
+def _replace_macros(pattern: re.Pattern, s: str, body_of: Callable[[re.Match], Optional[str]]) -> str:
+    """Replace the macros in `s` until the result passes the length limit. The rest is then left as written:
+    the text is already too long, so `normalize_latex` rejects it with a clear message."""
+    size = len(s)
+
+    def _sub(m: re.Match) -> str:
+        nonlocal size
+        body = body_of(m) if size <= _FORMULA_LENGTH_LIMIT else None
+        if body is None:
+            return m.group(0)
+        body = _insert_macro_body(body, m)
+        size += len(body) - len(m.group(0))
+        return body
+
+    return pattern.sub(_sub, s)
 
 
 @lru_cache(maxsize=8)
@@ -587,17 +635,19 @@ def _compile_macros(items: Tuple[Tuple[str, str], ...]) -> Tuple[re.Pattern, Dic
 
     # A nested macro that leads back to a macro being expanded (`\vec` -> `\mathbf{\vec}`, swapped
     # `\phi`/`\varphi`) means the original LaTeX command: keep it as written, so expansion always ends.
-    def _expand(name: str, active: frozenset) -> str:
-        def _sub(m: re.Match) -> str:
+    # A macro expanded inside `name` never leads back to the macros around `name`, so only the depth matters
+    # and each (macro, depth) is expanded once instead of once per use (which grew exponentially).
+    @lru_cache(maxsize=None)
+    def _expand(name: str, depth: int) -> str:
+        def _body(m: re.Match) -> Optional[str]:
             inner = m.group(0)
-            if inner not in macros or inner in active or reach[inner] & active or len(active) > _MACRO_NESTING_LIMIT:
-                return inner
-            return _insert_macro_body(_expand(inner, active | {inner}), m)
+            if inner not in macros or inner == name or name in reach[inner] or depth > _MACRO_NESTING_LIMIT:
+                return None
+            return _expand(inner, depth + 1)
 
-        full = pattern.sub(_sub, macros[name])
-        return full if len(full) <= _MACRO_LENGTH_LIMIT else macros[name]
+        return _replace_macros(pattern, macros[name], _body)
 
-    return pattern, {name: _expand(name, frozenset({name})) for name in macros}
+    return pattern, {name: _expand(name, 1) for name in macros}
 
 
 _CACHED_MML2OMML_XSL_BOX: list[Optional[Path]] = [None]
@@ -643,8 +693,12 @@ class OMMLEngine:
         if not use_fallback_only:
             resolved = xsl_path or find_mml2omml_xsl()
             if resolved is not None and resolved.exists():
-                self.xsl_path = resolved
-                self._xslt = ET.XSLT(ET.parse(str(self.xsl_path)))
+                try:
+                    self._xslt = ET.XSLT(ET.parse(str(resolved)))
+                    self.xsl_path = resolved
+                except (ET.LxmlError, OSError) as exc:
+                    # A damaged or unreadable Office file must not keep the app from starting
+                    _log.warning("MML2OMML.XSL 无法加载，改用内置转换器：%s", exc)
 
     @property
     def engine_mode(self) -> str:
@@ -668,12 +722,7 @@ class OMMLEngine:
         if not macros:
             return latex
         pattern, bodies = _compile_macros(tuple(macros.items()))
-
-        def _sub(m: re.Match) -> str:
-            body = bodies.get(m.group(0))
-            return m.group(0) if body is None else _insert_macro_body(body, m)
-
-        return pattern.sub(_sub, latex)
+        return _replace_macros(pattern, latex, lambda m: bodies.get(m.group(0)))
 
     @staticmethod
     def _heal_left_right_delimiters(s: str) -> str:
@@ -732,7 +781,7 @@ class OMMLEngine:
         if not raw or raw == "□":
             return raw
         raw = raw.replace("+-", r"\pm ")
-        m_sci = re.fullmatch(r"([+-]?\d+(?:[.,]\d+)?)\s*[eE]\s*([+-]?\d+)", raw)
+        m_sci = re.fullmatch(r"([+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+))\s*[eE]\s*([+-]?\d+)", raw)
         if m_sci:
             mantissa = m_sci.group(1)
             exp_val = m_sci.group(2).lstrip("+") or "0"
@@ -863,8 +912,11 @@ class OMMLEngine:
         if not s or s == "□":
             return s
 
-        # Hydrate dot inside a single token: `CuSO4.5H2O` -> `CuSO4 \cdot 5H2O`
-        hydrate_parts = re.split(r"(?<=[A-Za-z\)\}])\.(?=\d*[A-Z\[])", s)
+        # Hydrate dot inside a single token: `CuSO4.5H2O` -> `CuSO4 \cdot 5H2O`. A digit before the dot must be
+        # the subscript of an atom or group, so the coefficient in `0.5O2` stays a decimal number
+        hydrate_parts = re.split(
+            r"(?:(?<=[A-Za-z\)\]\}])|(?<=[A-Za-z\)\]]\d)|(?<=[A-Za-z\)\]]\d\d))[.*](?=\d*(?:[./]\d+)?[A-Z\[\(])", s
+        )
         if len(hydrate_parts) > 1:
             return r" \cdot ".join(OMMLEngine._format_ce_species(p) for p in hydrate_parts)
 
@@ -936,8 +988,12 @@ class OMMLEngine:
                     out.append(f"{ch}{{{grp[0]}}}")
                     i = grp[1]
                 elif i + 1 < n:
-                    out.append(f"{ch}{{{s[i + 1]}}}")
-                    i += 2
+                    # Unlike plain TeX, mhchem takes the whole number: `^14C`, `^227_90Th`
+                    j = i + 2
+                    while s[i + 1].isdigit() and j < n and s[j].isdigit():
+                        j += 1
+                    out.append(f"{ch}{{{s[i + 1 : j]}}}")
+                    i = j
                 else:
                     i += 1
                 prev_can_take_sub = False
@@ -997,7 +1053,9 @@ class OMMLEngine:
         if not raw or raw == "□":
             return raw
 
-        # Split into top-level whitespace-delimited tokens (preserving `{...}` and `[...]`)
+        # Split into top-level whitespace-delimited tokens (preserving `{...}` and `[...]`); an arrow with its
+        # `[above][below]` labels is a token of its own even without spaces around it (`A->B`)
+        arrow_re = re.compile(r"(?:<-->|<=>|<->|-->|->|<--|<-)(?:\[[^\[\]]*\]){0,2}")
         tokens: list[str] = []
         buf: list[str] = []
         brace_depth = 0
@@ -1009,6 +1067,15 @@ class OMMLEngine:
             if ch == "\\" and i + 1 < n:
                 buf.append(raw[i : i + 2])
                 i += 2
+                continue
+            m_arrow = arrow_re.match(raw, i) if brace_depth == 0 and bracket_depth == 0 else None
+            # `OH-->X`: the first minus is the charge of the species it touches, as in mhchem
+            if m_arrow and not (buf and m_arrow.group(0).startswith("-->")):
+                if buf:
+                    tokens.append("".join(buf))
+                    buf.clear()
+                tokens.append(m_arrow.group(0))
+                i = m_arrow.end()
                 continue
             if ch == "{":
                 brace_depth += 1
@@ -1254,34 +1321,104 @@ class OMMLEngine:
         return re.sub(r"\\.|%[^\r\n\v]*[\r\n\v]*", _sub, s, flags=re.DOTALL)
 
     @staticmethod
+    def _parse_column_spec(spec: str, depth: int = 0) -> str:
+        """Reduce an `array` column format to the `l`, `c`, `r` and `|` latex2mathml knows; it would write
+        anything else into the first cell. Spacing and column widths have no counterpart in a Word matrix."""
+        out: list[str] = []
+        size = i = 0
+        while i < len(spec):
+            ch = spec[i]
+            i += 1
+            if ch.isspace() or ch == "□":  # the preview fills an empty `{}` with a placeholder
+                continue
+            args: list[str] = []
+            for _ in range(_COLUMN_SPEC_ARGS.get(ch, 0)):
+                rest = re.compile(r"\s*([^\s{}])").match(spec, i)  # `*3c` is as valid as `*{3}{c}`
+                grp = (rest.group(1), rest.end()) if rest else extract_group(spec, i)
+                if grp is None:
+                    raise LatexSyntaxError(f"数组列格式无效，{ch} 后面缺少花括号参数")
+                args.append(grp[0])
+                i = grp[1]
+            if ch in "lcr|":
+                cols = ch
+            elif ch in "pmb":
+                cols = "l"
+            elif ch in "wW" and args[0].strip() in ("l", "c", "r"):
+                cols = args[0].strip()
+            elif ch in "@!><" and not _COLUMN_SPACING_RE.sub("", args[0]):
+                cols = ""
+            elif ch in "@!><":
+                raise LatexSyntaxError(f"数组列格式 {ch}{{...}} 中的内容无法插入 Word，请直接写在单元格里")
+            elif ch == "*" and depth < _MACRO_NESTING_LIMIT and re.fullmatch(r"\s*[0-9]{1,4}\s*", args[0]):
+                cols = OMMLEngine._parse_column_spec(args[1], depth + 1)
+                size += len(cols) * int(args[0])
+                cols = cols * int(args[0]) if size <= _COLUMN_LIMIT else cols
+            else:
+                raise LatexSyntaxError(f"数组列格式无效，不支持 {ch}，请使用 l、c、r 和 |")
+            if size > _COLUMN_LIMIT:
+                raise LatexSyntaxError(f"数组列数过多，最多 {_COLUMN_LIMIT} 列")
+            out.append(cols)
+        return "".join(out)
+
+    @staticmethod
     def _map_environments(s: str) -> str:
-        def _sub(m: re.Match) -> str:
-            kind, name = m.group(1), m.group(2)
+        env_re = re.compile(
+            r"\\(begin|end)\s*\{([^{}]*)\}(\s*(?:\[[^\[\]]*\])?\s*(?:\{\s*(?:[0-9]+\s*)?\})?)"
+        )
+        # Offsets of every `\end{name}` and of every row or column mark, so that no lookup rescans the formula
+        ends: Dict[str, list[int]] = {}
+        for m in env_re.finditer(s):
+            if m.group(1) == "end":
+                ends.setdefault(m.group(2).strip(), []).append(m.start())
+        marks = [m.start() for m in re.finditer(rf"{ROW_BREAK}|(?<!\\)&", s)]
+
+        def _next(offsets: list[int], pos: int) -> int:
+            i = bisect_left(offsets, pos)
+            return offsets[i] if i < len(offsets) else len(s)
+
+        def _map(m: re.Match) -> str:
+            kind, name = m.group(1), m.group(2).strip()
             pair = _ENVIRONMENTS.get(name)
             if pair is None:
                 if not name or name == "□":
                     raise LatexSyntaxError(_L2M_ERROR_MESSAGES["MissingEndError"])
-                body = s[m.end() :].split(rf"\end{{{name}}}", 1)[0]
-                if kind == "end" or not re.search(rf"{ROW_BREAK}|(?<!\\)&", body):
+                mark = _next(marks, m.end())
+                if kind == "end" or mark == len(s) or _next(ends.get(name, []), m.end()) < mark:
                     # Single-line content survives as is; only rows and columns need a known environment
                     return m.group(0)
                 close = difflib.get_close_matches(name, _ENVIRONMENTS, n=1)
                 raise LatexSyntaxError(f"未知环境 {name}" + (f"，是否指 {close[0]}？" if close else ""))
-            args = m.group(3) or ""
+            args = m.group(3)
             if kind == "end":
                 return pair[1] + args
             if name in _ENV_VERTICAL_POS_ARG:
                 args = re.sub(r"^\s*\[[^\[\]]*\]", "", args)
             if name in _ENV_COLUMN_COUNT_ARG:
                 args = re.sub(r"^\s*\{\s*\d*\s*\}", "", args)
-            if pair[0] == rf"\begin{{{name}}}" and (name == "array" or name.endswith("*")):
+            if pair[0] == rf"\begin{{{name}}}" and name.endswith("*"):
                 return pair[0] + args
             # `{}` is an empty column spec: keeps latex2mathml from reading a leading `[a]` cell as one
             return pair[0] + ("{}" if pair[0].endswith(("matrix}", "align*}", "cases}")) else "") + args
 
-        return re.sub(
-            r"\\(begin|end)\s*\{\s*([^{}]*?)\s*\}((?<=\})\s*(?:\[[^\[\]]*\])?\s*(?:\{\s*\d*\s*\})?)?", _sub, s
-        )
+        out: list[str] = []
+        pos = 0
+        for m in env_re.finditer(s):
+            out.append(s[pos : m.start()])
+            pos = m.end()
+            if m.group(1) == "begin" and m.group(2).strip() == "array":
+                # The column format may hold nested braces, which `env_re` cannot match
+                pos = re.compile(r"\s*(?:\[[^\[\]]*\])?").match(s, m.start(3)).end()
+                spec = extract_group(s, pos)
+                out.append(r"\begin{array}")
+                if spec is not None:
+                    pos = spec[1]
+                    if s[pos - 1] != "}":
+                        raise LatexSyntaxError("数组列格式缺少右花括号")
+                    out.append(f"{{{OMMLEngine._parse_column_spec(spec[0])}}}")
+            else:
+                out.append(_map(m))
+        out.append(s[pos:])
+        return "".join(out)
 
     @staticmethod
     def _extract_upright(s: str, tokens: list[str]) -> str:
@@ -1300,9 +1437,11 @@ class OMMLEngine:
                 literal = re.sub(r"\\[,:;!]\s*|\\\s+|~", "\u2009", literal)
             if literal.strip() and not re.search(rf"[\\_^{{}}&{ROW_BREAK}]", literal):
                 tokens.append(literal if m.group(1) != "mathrm" else re.sub(r"[\s~]", "\u00a0", literal))
-                out.append(rf"\text{{{_UPRIGHT_PREFIX}{len(tokens) - 1}E}}")
+                upright = rf"\text{{{_UPRIGHT_PREFIX}{len(tokens) - 1}E}}"
             else:
-                out.append(rf"\mathrm{{{OMMLEngine._extract_upright(grp[0], tokens)}}}")
+                upright = rf"\mathrm{{{OMMLEngine._extract_upright(grp[0], tokens)}}}"
+            # \mathop carries the starred form's "limits below in display style" to _postprocess_mathml
+            out.append(rf"\mathop{{{upright}}}" if m.group(1).endswith("*") else upright)
         out.append(s[i:])
         return "".join(out)
 
@@ -1317,6 +1456,8 @@ class OMMLEngine:
         cleaned_in = re.sub(rf"[\u200b\u200a\u2060-\u2064\ufeff{ROW_BREAK}]", "", latex)
         s = OMMLEngine.strip_delimiters(cleaned_in)
         s = OMMLEngine.expand_macros(s, macros)
+        if len(s) > _FORMULA_LENGTH_LIMIT:
+            raise LatexSyntaxError(f"公式过长（展开宏后超过 {_FORMULA_LENGTH_LIMIT} 个字符），请拆分后再插入")
 
         # Literal text first, so nothing below can misread it as math
         upright_tokens: list[str] = []
@@ -1328,6 +1469,10 @@ class OMMLEngine:
         s = re.sub(
             rf"{ROW_BREAK}\*?\s*\[\s*[+-]?(?:\d+\.?\d*|\.\d+)\s*(?:pt|em|ex|mm|cm|in|pc|bp|mu|dd|cc|sp)\s*\]", ROW_BREAK, s
         )
+        # latex2mathml would expand definitions itself, without any limit (`\def\a#1{\a{#1#1}}` eats all memory)
+        definition = _MACRO_DEFINITION_RE.search(s)
+        if definition:
+            raise LatexSyntaxError(f"公式内不能定义宏（{definition.group(0)}），请在设置的宏页面中添加")
         s = re.sub(r"\\label(?![A-Za-z])\s*(?:\{[^{}]*\})?|\\(?:nonumber|notag)(?![A-Za-z])", "", s)
 
         s = OMMLEngine._expand_stem_domain_macros(s)
@@ -1351,9 +1496,14 @@ class OMMLEngine:
             s = re.sub(r"\\dfrac\s*\{", "\\\\frac{\u2064", s)
         s = re.sub(r"\\dfrac(?![A-Za-z])", r"\\frac", s)
 
+        # latex2mathml forgets \nolimits; a \mathbin atom has its scripts at the side as well
+        s = re.sub(r"(\\[A-Za-z]+)\s*\\nolimits(?![A-Za-z])", r"\\mathbin{\1}", s)
+
         # Normalize shorthands and AMS / LaTeX symbols not natively mapped by latex2mathml
         s = _substitute_commands(s, _LATEX_CMD_FALLBACKS)
         s = OMMLEngine._extract_upright(s, upright_tokens)
+        # latex2mathml drops the whole last row when its last cell is empty
+        s = re.sub(r"(?<!\\)&\s*(?=\\end\s*\{)", "&{}", s)
         return s.replace(ROW_BREAK, r"\\ ").strip(), upright_tokens
 
     @staticmethod
@@ -1461,6 +1611,56 @@ class OMMLEngine:
             row.append(fenced)
 
     @staticmethod
+    def _shield_false_fences(mml_root: ET._Element) -> None:
+        """Pad rows such as `|a||b|`, `|a|^2|b|^2`, `(a)+(b)` or `((a` with empty rows. MML2OMML.XSL takes their
+        first and last characters for one pair of brackets and then drops or misplaces what lies between."""
+        openers, closers = "([{<⌊⌈⟦]|‖", ")]}>⌋⌉⟧[|‖"
+        scripts = {"msub", "msup", "msubsup", "munder", "mover", "munderover"}
+
+        def _mo(el: ET._Element) -> str:
+            if ET.QName(el).localname == "mrow" and len(el) == 1:
+                el = el[0]
+            return (el.text or "").strip() if ET.QName(el).localname == "mo" else ""
+
+        def _fence(el: ET._Element) -> str:
+            return _mo(el[0]) if ET.QName(el).localname in scripts and len(el) else _mo(el)
+
+        for row in list(mml_root.iter(f"{{{MML_NS}}}mrow")):
+            if len(row) < 2:
+                continue
+            first, last = _mo(row[0]), _fence(row[-1])
+            opens = len(first) == 1 and first in openers
+            closes = len(last) == 1 and last in closers
+            if not opens and not closes:
+                continue
+            opening = first if opens else openers[closers.index(last)]
+            closing = closers[openers.index(opening)]
+            inner = [_fence(k) for k in row[1:-1]]
+            if opens and last == closing:
+                depth = 1
+                for ch in inner:
+                    if depth and ch in (opening, closing):
+                        depth = 0 if opening == closing else depth + (1 if ch == opening else -1)
+                genuine = depth == 1
+            else:  # one-sided: the stylesheet would also swallow an operator on the other end as a bracket
+                genuine = not (last if opens else first) and opening not in inner and closing not in inner
+            if not genuine:
+                row.insert(0, ET.Element(f"{{{MML_NS}}}mrow"))
+                ET.SubElement(row, f"{{{MML_NS}}}mrow")
+
+    @staticmethod
+    def _stand_in_unknown_narys(mml_root: ET._Element) -> Dict[int, str]:
+        """MML2OMML.XSL has no ⨁, ⨄ and ⨆ in its list of n-ary operators and writes them as plain letters with
+        scripts. Swap them for listed operators the formula does not use; returns the table that swaps back."""
+        text = "".join(mml_root.itertext())
+        # Rare integral signs from the stylesheet's list
+        spare = [ch for ch in "\u2a17\u2a18\u2a19\u2a1a\u2a1b\u2a1c" if ch not in text]
+        table = {ord(ch): alt for ch, alt in zip("⨁⨄⨆", spare) if ch in text}
+        for el in mml_root.iter(f"{{{MML_NS}}}mo") if table else ():
+            el.text = (el.text or "").translate(table)
+        return {ord(alt): chr(code) for code, alt in table.items()}
+
+    @staticmethod
     def _chunk_long_rows(mml_root: ET._Element) -> None:
         """Split long rows into nested `<mrow>` chunks before MML2OMML.XSL, whose templates rescan all siblings
         for every token (1000 terms took ~9 s). Chunks are padded with empty rows so the stylesheet never
@@ -1529,6 +1729,42 @@ class OMMLEngine:
         6. Promote movable-limit operators (\\lim, \\max, \\min, \\sup, \\inf, \\argmax) to <munder>/<munderover>
            in display style, and ensure multi-letter operator names stay upright roman.
         """
+        # `\mathrel{=}`, `\mathbin{+}`, `\mathop{\arg\max}`: latex2mathml nests the content inside a token element,
+        # whose children every converter ignores. Innermost first, so nested wrappers collapse too
+        for el in reversed(list(mml_root.iter(f"{{{MML_NS}}}mo", f"{{{MML_NS}}}mi"))):
+            if len(el) == 0:
+                continue
+            # Only \mathop comes without spacing attributes; its limits move below in display style
+            is_mathop = ET.QName(el).localname == "mo" and not el.attrib
+            el.tag = f"{{{MML_NS}}}mrow"
+            el.attrib.clear()
+            core = el
+            while ET.QName(core).localname == "mrow" and len(core) == 1:
+                core = core[0]
+            core.set("movablelimits", "true" if is_mathop else "false")
+            if core is not el:
+                core.tail = None
+                el.getparent().replace(el, core)
+
+        # Scripts on `\binom`, bracketed matrices and `\pmod`: latex2mathml spreads the brackets over the script
+        # element as extra children, so the script lands on the bracket and the rest is lost
+        arity = {"msub": 2, "msup": 2, "msubsup": 3, "munder": 2, "mover": 2, "munderover": 3, "mroot": 2}
+        for el in list(mml_root.iter()):
+            want = arity.get(ET.QName(el).localname, 0)
+            if not want or len(el) <= want:
+                continue
+            i = 0
+            while len(el) > want and i + 2 < len(el):
+                if [ET.QName(k).localname for k in el[i : i + 3]] in (["mo", "mtable", "mo"], ["mo", "mfrac", "mo"]):
+                    group = ET.Element(f"{{{MML_NS}}}mrow")
+                    group.extend(el[i : i + 3])
+                    el.insert(i, group)
+                i += 1
+            if len(el) > want:
+                group = ET.Element(f"{{{MML_NS}}}mrow")
+                group.extend(el[: len(el) - want + 1])
+                el.insert(0, group)
+
         # 0. Remove non-fence empty <mo/> artifacts (NEVER remove <mo fence="true" form="postfix"/> from \right.!)
         #    and convert <mspace width="..."/> into preserved Unicode math spaces
         for parent in list(mml_root.iter()):
@@ -1709,7 +1945,7 @@ class OMMLEngine:
                 if t == "~" and not (parent_local == "mover" and idx == 1):
                     ch.tag = f"{{{MML_NS}}}mo"
                     ch.text = "\u223c"  # Unicode TILDE OPERATOR (∼)
-                elif t in ("\u2a7d", "\u2a7e", "\u2a0c"):
+                elif t in ("\u2a7d", "\u2a7e", "\u2a0c") or t in _SIDE_LIMIT_NARY_CHARS:
                     ch.tag = f"{{{MML_NS}}}mo"
 
         # 3b. Promote bare limit-less n-ary operators (\int f(x)\,dx, \sum x_i) into <msubsup><mo>...</mo><none/><none/></msubsup>
@@ -1731,6 +1967,11 @@ class OMMLEngine:
                     ET.SubElement(msubsup, f"{{{MML_NS}}}none")
                     ET.SubElement(msubsup, f"{{{MML_NS}}}none")
                     parent.insert(cur_pos, msubsup)
+                    if p_local in script_like_parents:
+                        # Alone in a row, or the stylesheet takes the superscript of `x_\sum^2` for its operand
+                        row = ET.Element(f"{{{MML_NS}}}mrow")
+                        parent.replace(msubsup, row)
+                        row.append(msubsup)
 
         # 4. Normalize <mover> / <munder> bars and accents for MML2OMML.XSL
         for el in mml_root.iter():
@@ -1760,11 +2001,17 @@ class OMMLEngine:
         if display_style:
             for el in mml_root.iter():
                 lname = ET.QName(el).localname
-                if lname in ("msub", "msubsup") and len(el) >= 2:
+                if lname in ("msub", "msup", "msubsup") and len(el) >= 2:
                     base_txt = "".join(el[0].itertext()).strip()
                     norm_base = re.sub(r"[\s\u2006\u2009]+", " ", base_txt)
-                    if norm_base in _MOVABLE_LIMIT_OPS or el[0].get("movablelimits") == "true":
-                        el.tag = f"{{{MML_NS}}}{'munder' if lname == 'msub' else 'munderover'}"
+                    movable = el[0].get("movablelimits")
+                    if movable != "false" and (
+                        (norm_base in _MOVABLE_LIMIT_OPS and lname != "msup")
+                        or norm_base in _SIDE_LIMIT_NARY_CHARS
+                        or movable == "true"
+                    ):
+                        stacked = {"msub": "munder", "msup": "mover", "msubsup": "munderover"}[lname]
+                        el.tag = f"{{{MML_NS}}}{stacked}"
 
         # 6. Ensure multi-letter alphabetic operators (<mo>sin</mo>, <mo>lim</mo>) stay upright
         for el in mml_root.iter(f"{{{MML_NS}}}mo"):
@@ -1960,12 +2207,18 @@ class OMMLEngine:
                 and any(ch in _LMM_AMS_FALLBACK_CHARS for ch in txt)
             ):
                 run_font = "Cambria Math"
+            # Word formats <m:nor> text by <w:b>/<w:i>, not by <m:sty>
+            text_sty = mr.find(f"{{{M_NS}}}rPr[{{{M_NS}}}nor]/{{{M_NS}}}sty")
+            text_style = text_sty.get(f"{{{M_NS}}}val", "") if text_sty is not None else ""
             OMMLEngine._apply_wrpr_style(
                 wrpr,
                 math_font=run_font,
                 half_pt_val=_half_pt_for(mr, wrpr),
                 include_east_asia=not has_cjk,
+                italic="i" in text_style,
             )
+            if "b" in text_style and wrpr.find(f"{{{W_NS}}}b") is None:
+                wrpr.insert(int(wrpr.find(f"{{{W_NS}}}rFonts") is not None), ET.Element(f"{{{W_NS}}}b"))
 
         # 2. Style <m:ctrlPr> as the LAST child of every OMML structural <m:*Pr>
         for struct_name, pr_name in _OMML_STRUCT_PR_TAGS:
@@ -2078,6 +2331,16 @@ class OMMLEngine:
                         lim_el.append(cls._make_invisible_operand_run())
 
     @staticmethod
+    def _keep_aligned_single_columns(mml_root: ET._Element) -> None:
+        """MML2OMML.XSL writes a one-column table as `<m:eqArr>`, which cannot store the alignment of
+        `\\begin{pmatrix*}[r]` or `\\begin{array}{l}`. It keeps `<m:m>`, as for tables with more columns, when
+        the table has column lines, even if all of them are "none"."""
+        for table in mml_root.iter(f"{{{MML_NS}}}mtable"):
+            aligns = {td.get("columnalign", "center") for td in table.iterfind(f"*/{{{MML_NS}}}mtd")}
+            if aligns != {"center"} and not table.get("columnlines"):
+                table.set("columnlines", "none none")
+
+    @staticmethod
     def _upgrade_omml_groupchr_and_arrays(mml_root: ET._Element, omml_root: ET._Element) -> None:
         """1. Convert `\\overbrace` / `\\underbrace` (`<m:limUpp>`/`<m:limLow>` with `⏞`/`⏟`) into native
               stretchy OMML `<m:groupChr>` elements.
@@ -2118,9 +2381,12 @@ class OMMLEngine:
 
         # 2. Propagate <mtable> column alignments (<mtd columnalign="...">) to <m:m>/<m:mPr>/<m:mcs>
         mtables = list(mml_root.iter(f"{{{MML_NS}}}mtable"))
-        omml_matrices = list(omml_root.iter(f"{{{M_NS}}}m"))
+        # MML2OMML.XSL writes a one-column table as <m:eqArr>: count it too, or every other table loses alignment
+        omml_matrices = list(omml_root.iter(f"{{{M_NS}}}m", f"{{{M_NS}}}eqArr"))
         if len(mtables) == len(omml_matrices):
             for mtable, m_el in zip(mtables, omml_matrices):
+                if ET.QName(m_el).localname == "eqArr":
+                    continue
                 col_aligns: list[str] = []
                 for mtr in mtable.findall(f"{{{MML_NS}}}mtr"):
                     mtds = mtr.findall(f"{{{MML_NS}}}mtd")
@@ -2429,9 +2695,27 @@ class OMMLEngine:
         self._fences_to_mfenced(mml_root)
 
         if self._xslt is not None:
+            self._shield_false_fences(mml_root)
             self._chunk_long_rows(mml_root)
+            self._keep_aligned_single_columns(mml_root)
+            stand_ins = self._stand_in_unknown_narys(mml_root)
+            # The stylesheet drops the style of \textit; U+2063 never survives normalization, so it can mark it
+            for mtext in mml_root.iter(f"{{{MML_NS}}}mtext"):
+                if mtext.get("mathvariant") == "italic" and mtext.text:
+                    mtext.text = "\u2063" + mtext.text
             omml_doc = self._xslt(mml_root)
             omml_root = omml_doc.getroot()
+            for mt in omml_root.iter(f"{{{M_NS}}}t"):
+                if mt.text and "\u2063" in mt.text:
+                    mt.text = mt.text.replace("\u2063", "")
+                    mrpr = mt.getparent().find(f"{{{M_NS}}}rPr")
+                    if mrpr is not None and mrpr.find(f"{{{M_NS}}}sty") is None:
+                        ET.SubElement(mrpr, f"{{{M_NS}}}sty").set(f"{{{M_NS}}}val", "i")
+            for el in omml_root.iter(f"{{{M_NS}}}chr", f"{{{M_NS}}}t") if stand_ins else ():
+                if el.text:
+                    el.text = el.text.translate(stand_ins)
+                if el.get(f"{{{M_NS}}}val"):
+                    el.set(f"{{{M_NS}}}val", el.get(f"{{{M_NS}}}val").translate(stand_ins))
         else:
             from wordtex.mml2omml_fallback import mathml_to_omml_fallback
 
@@ -2439,24 +2723,8 @@ class OMMLEngine:
         if omml_root is None:
             raise RuntimeError("MathML → OMML 转换器未生成有效的 OMML 节点")
 
-        # Post-fix: MML2OMML sometimes ignores mathvariant="normal" on <mi> of length > 1
-        upright_words = {
-            (mi.text or "").strip()
-            for mi in mml_root.iter(f"{{{MML_NS}}}mi")
-            if mi.get("mathvariant") == "normal" and (mi.text or "").strip()
-        }
-        if upright_words:
-            for mr in omml_root.iter(f"{{{M_NS}}}r"):
-                mt = mr.find(f"{{{M_NS}}}t")
-                if mt is not None and (mt.text or "").strip() in upright_words:
-                    mrpr = mr.find(f"{{{M_NS}}}rPr")
-                    if mrpr is None:
-                        mrpr = ET.Element(f"{{{M_NS}}}rPr")
-                        mr.insert(0, mrpr)
-                    if mrpr.find(f"{{{M_NS}}}sty") is None and mrpr.find(f"{{{M_NS}}}nor") is None:
-                        sty = ET.SubElement(mrpr, f"{{{M_NS}}}sty")
-                        sty.set(f"{{{M_NS}}}val", "p")
-
+        # Every run keeps the style of its own <mi mathvariant="normal">. Never match runs by their text here:
+        # `K^2+\mathrm{K_d}` would turn both K upright.
         self._upgrade_omml_groupchr_and_arrays(mml_root, omml_root)
         self._fix_omml_accents(omml_root, math_font)
 
@@ -2472,21 +2740,14 @@ class OMMLEngine:
             grow_narys = (tall_int_narys or set()) | (tall_sum_narys or set())
         elif tag_dfrac:
             scaled_nodes = set()
-            for f_el in omml_root.iter(f"{{{M_NS}}}f"):
-                num_el = f_el.find(f"{{{M_NS}}}num")
-                den_el = f_el.find(f"{{{M_NS}}}den")
-                if num_el is None:
+            for mt in omml_root.iter(f"{{{M_NS}}}t"):
+                if not mt.text or "\u2064" not in mt.text:
                     continue
-                found_tag = False
-                for mr in list(num_el.iter(f"{{{M_NS}}}r")):
-                    mt = mr.find(f"{{{M_NS}}}t")
-                    if mt is not None and mt.text and "\u2064" in mt.text:
-                        found_tag = True
-                        mt.text = mt.text.replace("\u2064", "")
-                if found_tag:
-                    scaled_nodes.add(num_el)
-                    if den_el is not None:
-                        scaled_nodes.add(den_el)
+                mt.text = mt.text.replace("\u2064", "")
+                # The mark belongs to the innermost fraction only, not to a \frac around the \dfrac
+                f_el = next(mt.iterancestors(f"{{{M_NS}}}f"), None)
+                if f_el is not None:
+                    scaled_nodes.update(f_el.iterchildren(f"{{{M_NS}}}num", f"{{{M_NS}}}den"))
 
         self._normalize_omml_nary_like_word_native(omml_root, grow_narys=grow_narys)
         self._fill_empty_omml_operands(omml_root)
@@ -2616,6 +2877,9 @@ class OMMLEngine:
         omath = root.find(f".//{{{M_NS}}}oMath")
         if omath is None:
             return None
+        # Tracked deletions are still in the XML; same rule as `word_bridge.omml_fingerprint`
+        for gone in list(omath.iter(f"{{{W_NS}}}del", f"{{{W_NS}}}moveFrom")):
+            gone.getparent().remove(gone)
         result = cls._decompile_omml_node(omath)
         for invis in ("\u200b", "\u200a", "\u2060", "\u2061", "\u2062", "\u2063", "\ufeff"):
             result = result.replace(invis, "")
@@ -2628,10 +2892,17 @@ class OMMLEngine:
 
         if tag == "phant":
             # Hidden phantoms only reserve space; Word's "smash" phantoms still show their content
+            off = ("0", "off", "false")
             show = node.find(f"{{{M_NS}}}phantPr/{{{M_NS}}}show")
-            if show is not None and show.get(f"{{{M_NS}}}val") in ("0", "off", "false"):
-                return ""
-            return cls._decompile_children(node)
+            body = cls._decompile_children(node)
+            if show is None or show.get(f"{{{M_NS}}}val") not in off or not body.strip():
+                return body
+            zero = {
+                ET.QName(el).localname for el in node.find(f"{{{M_NS}}}phantPr")
+                if el.get(f"{{{M_NS}}}val", "on") not in off
+            }
+            kind = "v" if "zeroWid" in zero else "h" if {"zeroAsc", "zeroDesc"} <= zero else ""
+            return rf"\{kind}phantom{{{body.strip()}}}"
 
         if tag.endswith("Pr"):
             return ""
@@ -2658,7 +2929,9 @@ class OMMLEngine:
             if ftype == "noBar":
                 if not n_s.strip() and not d_s.strip():
                     return ""
-                return rf"\binom{{{n_s}}}{{{d_s}}}"
+                return rf"{{{n_s} \atop {d_s}}}"  # the parentheses of \binom belong to an enclosing <m:d>
+            if ftype == "lin":
+                return f"{cls._wrap_atom(n_s)}/{cls._wrap_atom(d_s)}"
             return rf"\frac{{{n_s}}}{{{d_s}}}"
 
         if tag == "rad":
@@ -2707,13 +2980,21 @@ class OMMLEngine:
             inner_e = [ch for ch in node if ET.QName(ch).localname == "e"]
             if len(inner_e) == 1 and len(inner_e[0]) == 1 and ET.QName(inner_e[0][0]).localname in ("m", "eqArr"):
                 return cls._decompile_table(inner_e[0][0], beg, end)
+            # Word stores \binom as a bar-less fraction inside parentheses
+            if (beg, end) == ("(", ")") and len(inner_e) == 1 and len(inner_e[0]) == 1:
+                frac = inner_e[0][0]
+                ftype_el = frac.find(f"{{{M_NS}}}fPr/{{{M_NS}}}type")
+                if ftype_el is not None and ftype_el.get(f"{{{M_NS}}}val") == "noBar":
+                    n_s, d_s = (
+                        cls._decompile_omml_node(el) if (el := frac.find(f"{{{M_NS}}}{name}")) is not None else ""
+                        for name in ("num", "den")
+                    )
+                    if n_s.strip() or d_s.strip():
+                        return rf"\binom{{{n_s}}}{{{d_s}}}"
             sep_el = dpr.find(f"{{{M_NS}}}sepChr") if dpr is not None else None
             sep = sep_el.get(f"{{{M_NS}}}val", "") if sep_el is not None else "|"
             joint = rf" \middle{cls._delim_to_latex(sep)} " if sep in ("|", "‖") else cls._unicode_math_to_latex(sep)
             body = joint.join(cls._decompile_omml_node(ch).strip() for ch in inner_e)
-            # Word stores \binom as a bar-less fraction inside parentheses
-            if (beg, end) == ("(", ")") and re.fullmatch(r"\\binom\{.*\}", body) and len(inner_e[0]) == 1:
-                return body
             return rf"\left{cls._delim_to_latex(beg)} {body} \right{cls._delim_to_latex(end)}"
 
         if tag == "m":
@@ -2848,7 +3129,7 @@ class OMMLEngine:
             )
 
         lead, core, trail = re.fullmatch("([\u2009\u2005\u2003]*)(.*?)([\u2009\u2005\u2003]*)", txt, re.DOTALL).groups()
-        if is_text or sty == "p":
+        if is_text or (sty == "p" and scr in (None, "roman")):  # `\mathbb{1}` is upright and double-struck
             name = re.sub("[\u2006\u2009]", " ", core)
             if name in _LATEX_FUNC_NAMES:
                 body = "\\" + name.replace(" ", "") + " "
