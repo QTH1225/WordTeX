@@ -15,6 +15,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 
+from wordtex.i18n import DEFAULT_LANGUAGE, normalize_language
 from wordtex.logger import get_logger
 
 _log = get_logger("config")
@@ -622,6 +623,9 @@ class WordTeXConfig:
     # Settings UI appearance: strictly "light" (明色) | "dark" (暗色)
     theme: str = "light"
 
+    # UI display language for Settings Center & formula popup: "zh_CN" (default) | "en_US"
+    language: str = DEFAULT_LANGUAGE
+
     # Dedicated classic color skin for the in-Word formula editing popup:
     # "mono_light" | "warm_ivory" | "oxford_navy" | "forest_sage" |
     # "bordeaux_ink" | "nordic_slate" | "mono_dark" | "midnight_slate"
@@ -924,6 +928,8 @@ class WordTeXConfig:
                 merged["display_math_style"] = bool(data["axmath_display_style"])
                 needs_save = True
 
+            merged["language"] = normalize_language(merged.get("language", DEFAULT_LANGUAGE))
+
             cfg = cls(**merged)
         except Exception:
             _log.exception("Unexpected error while loading %s", target)
@@ -983,7 +989,7 @@ def _sanitize_config_fields(data: Dict[str, object]) -> Tuple[Dict[str, object],
             else:
                 _drop(name)
 
-    for name in ("edit_hotkey", "math_font", "theme", "popup_skin"):
+    for name in ("edit_hotkey", "math_font", "theme", "popup_skin", "language"):
         if name in clean:
             value = clean[name]
             if not isinstance(value, str):

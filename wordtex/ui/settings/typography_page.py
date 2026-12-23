@@ -22,6 +22,7 @@ from wordtex.config import (
     detect_installed_math_fonts,
     install_bundled_math_font,
 )
+from wordtex.i18n import font_size_label
 from wordtex.ui.icons import FluentToggleSwitch
 from wordtex.ui.settings.widgets import FluentComboBox, _make_card, _make_divider, _make_setting_row
 from wordtex.ui.win11_dwm import UI_FONT_CSS, make_ui_font
@@ -36,20 +37,20 @@ class TypographyPageMixin:
 
         self.cmb_font = FluentComboBox()
         self.cmb_font.setEditable(True)
-        self.cmb_font.setFixedWidth(268)
+        self.cmb_font.setFixedWidth(276)
         installed_list = detect_installed_math_fonts()
         seen = set()
         for f in installed_list + KNOWN_MATH_FONTS:
             if f not in seen:
                 seen.add(f)
-                suffix = " (已安装)" if f in installed_list else ""
+                suffix = self._tr("typo.font_installed_suffix") if f in installed_list else ""
                 self.cmb_font.addItem(f"{f}{suffix}", f)
         self.cmb_font.currentTextChanged.connect(self._on_math_font_text_changed)
         self.cmb_font.activated.connect(self._on_font_dropdown_item_picked)
 
         self._font_row = _make_setting_row(
-            "默认 LaTeX 数学字体",
-            "Latin Modern Math 还原经典 TeX 字形；STIX Two Math 适合搭配 Times 正文",
+            self._tr("typo.font_title"),
+            self._tr("typo.font_subtitle"),
             self.cmb_font,
         )
         c1_v.addWidget(self._font_row)
@@ -62,10 +63,10 @@ class TypographyPageMixin:
         fp_h.setContentsMargins(16, 4, 16, 4)
         fp_h.setSpacing(12)
 
-        fp_tag = QLabel("字形实时预览")
-        fp_tag.setProperty("role", "rowSub")
-        fp_tag.setFont(make_ui_font(11, QFont.Normal))
-        fp_h.addWidget(fp_tag)
+        self._fp_tag = QLabel(self._tr("typo.font_preview_tag"))
+        self._fp_tag.setProperty("role", "rowSub")
+        self._fp_tag.setFont(make_ui_font(11, QFont.Normal))
+        fp_h.addWidget(self._fp_tag)
 
         self.font_glyph_sample = QLabel("∫ f(x) dx = √π / 2   ·   ∑ αᵢ = ∂ℒ/∂θ   ·   ∀x ∈ ℝⁿ")
         self.font_glyph_sample.setObjectName("FontGlyphSample")
@@ -74,12 +75,12 @@ class TypographyPageMixin:
         self.font_glyph_sample.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         fp_h.addWidget(self.font_glyph_sample, 1)
 
-        self.font_install_badge = QLabel("✓ 系统已安装")
+        self.font_install_badge = QLabel(self._tr("typo.font_installed_badge"))
         self.font_install_badge.setProperty("role", "rowSub")
         self.font_install_badge.setFont(make_ui_font(11, QFont.Normal))
         fp_h.addWidget(self.font_install_badge)
 
-        self.btn_install_font = QPushButton("一键免权限安装")
+        self.btn_install_font = QPushButton(self._tr("typo.font_install_btn"))
         self.btn_install_font.setProperty("primaryBtn", "true")
         self.btn_install_font.setFont(make_ui_font(11, QFont.Normal))
         self.btn_install_font.setCursor(Qt.PointingHandCursor)
@@ -92,41 +93,38 @@ class TypographyPageMixin:
         c1_v.addWidget(_make_divider())
 
         self.cmb_font_size = FluentComboBox()
-        self.cmb_font_size.setFixedWidth(268)
+        self.cmb_font_size.setFixedWidth(276)
         for pt_val, label in FONT_SIZE_PRESETS:
-            self.cmb_font_size.addItem(label, pt_val)
-        c1_v.addWidget(
-            _make_setting_row(
-                "公式默认字号",
-                "默认 12 pt（小四号）；选“跟随当前段落字号”则自动继承正文大小",
-                self.cmb_font_size,
-            )
+            self.cmb_font_size.addItem(font_size_label(pt_val, label, self._lang), pt_val)
+        self._row_font_size = _make_setting_row(
+            self._tr("typo.font_size_title"),
+            self._tr("typo.font_size_subtitle"),
+            self.cmb_font_size,
         )
+        c1_v.addWidget(self._row_font_size)
         c1_v.addWidget(_make_divider())
 
         self.sw_display_style = FluentToggleSwitch(checked=False)
-        c1_v.addWidget(
-            _make_setting_row(
-                "行内公式强制使用展式尺寸 (Display Style)",
-                r"默认关闭（推荐）：遵循 LaTeX 论文规范，行内用紧凑小字型不撑乱行距，行间自动用舒展大字型；个别行内分式可用 \dfrac 单独放大",
-                self.sw_display_style,
-            )
+        self._row_display_style = _make_setting_row(
+            self._tr("typo.display_style_title"),
+            self._tr("typo.display_style_subtitle"),
+            self.sw_display_style,
         )
+        c1_v.addWidget(self._row_display_style)
         c1_v.addWidget(_make_divider())
 
         self.cmb_numbering = FluentComboBox()
-        self.cmb_numbering.setFixedWidth(268)
-        self.cmb_numbering.addItem("连续圆括号：(1), (2), (3)", "paren")
-        self.cmb_numbering.addItem("章号连字符：(1-1), (1-2), (2-1)", "chapter_hyphen")
-        self.cmb_numbering.addItem("章号圆点：(1.1), (1.2), (2.1)", "chapter_dot")
-        self.cmb_numbering.addItem("连续方括号：[1], [2], [3]", "bracket")
-        c1_v.addWidget(
-            _make_setting_row(
-                "论文右编号公式样式",
-                r"自适应单栏、双栏与表格列宽；输入框键入 \ref 可快速插入公式交叉引用",
-                self.cmb_numbering,
-            )
+        self.cmb_numbering.setFixedWidth(276)
+        self.cmb_numbering.addItem(self._tr("typo.numbering.paren"), "paren")
+        self.cmb_numbering.addItem(self._tr("typo.numbering.chapter_hyphen"), "chapter_hyphen")
+        self.cmb_numbering.addItem(self._tr("typo.numbering.chapter_dot"), "chapter_dot")
+        self.cmb_numbering.addItem(self._tr("typo.numbering.bracket"), "bracket")
+        self._row_numbering = _make_setting_row(
+            self._tr("typo.numbering_title"),
+            self._tr("typo.numbering_subtitle"),
+            self.cmb_numbering,
         )
+        c1_v.addWidget(self._row_numbering)
 
         # Card 2: Document Batch Tools (Unify Math Font + Convert $...$ LaTeX Text)
         card2 = _make_card()
@@ -142,18 +140,18 @@ class TypographyPageMixin:
         top_h.setSpacing(16)
         txt_v = QVBoxLayout()
         txt_v.setSpacing(3)
-        t_lbl = QLabel("统一当前文档公式字体")
-        t_lbl.setProperty("role", "rowTitle")
-        t_lbl.setFont(make_ui_font(13, QFont.Normal))
-        s_lbl = QLabel("将当前活动 Word 文档中的所有公式统一替换为上方所选字体，支持单次 Ctrl + Z 撤销。")
-        s_lbl.setProperty("role", "rowSub")
-        s_lbl.setFont(make_ui_font(12, QFont.Normal))
-        s_lbl.setWordWrap(True)
-        txt_v.addWidget(t_lbl)
-        txt_v.addWidget(s_lbl)
+        self._unify_title = QLabel(self._tr("typo.unify_title"))
+        self._unify_title.setProperty("role", "rowTitle")
+        self._unify_title.setFont(make_ui_font(13, QFont.Normal))
+        self._unify_sub = QLabel(self._tr("typo.unify_subtitle"))
+        self._unify_sub.setProperty("role", "rowSub")
+        self._unify_sub.setFont(make_ui_font(12, QFont.Normal))
+        self._unify_sub.setWordWrap(True)
+        txt_v.addWidget(self._unify_title)
+        txt_v.addWidget(self._unify_sub)
         top_h.addLayout(txt_v, 1)
 
-        self.btn_unify_doc = QPushButton("应用到当前文档")
+        self.btn_unify_doc = QPushButton(self._tr("typo.unify_btn"))
         self.btn_unify_doc.setProperty("primaryBtn", "true")
         self.btn_unify_doc.setFont(make_ui_font(12, QFont.Normal))
         self.btn_unify_doc.setCursor(Qt.PointingHandCursor)
@@ -179,20 +177,18 @@ class TypographyPageMixin:
         conv_h.setSpacing(16)
         ctxt_v = QVBoxLayout()
         ctxt_v.setSpacing(3)
-        ct_lbl = QLabel("批量转换选中文本中的 LaTeX 公式")
-        ct_lbl.setProperty("role", "rowTitle")
-        ct_lbl.setFont(make_ui_font(13, QFont.Normal))
-        cs_lbl = QLabel(
-            r"自动识别 Word 选区（未选则扫描全文）中粘贴自 AI / Markdown 的 $...$、$$...$$、\(...\)、\[...\] 并转为原生公式。"
-        )
-        cs_lbl.setProperty("role", "rowSub")
-        cs_lbl.setFont(make_ui_font(12, QFont.Normal))
-        cs_lbl.setWordWrap(True)
-        ctxt_v.addWidget(ct_lbl)
-        ctxt_v.addWidget(cs_lbl)
+        self._conv_title = QLabel(self._tr("typo.convert_title"))
+        self._conv_title.setProperty("role", "rowTitle")
+        self._conv_title.setFont(make_ui_font(13, QFont.Normal))
+        self._conv_sub = QLabel(self._tr("typo.convert_subtitle"))
+        self._conv_sub.setProperty("role", "rowSub")
+        self._conv_sub.setFont(make_ui_font(12, QFont.Normal))
+        self._conv_sub.setWordWrap(True)
+        ctxt_v.addWidget(self._conv_title)
+        ctxt_v.addWidget(self._conv_sub)
         conv_h.addLayout(ctxt_v, 1)
 
-        self.btn_convert_sel = QPushButton("转换选中 / 全文")
+        self.btn_convert_sel = QPushButton(self._tr("typo.convert_btn"))
         self.btn_convert_sel.setProperty("secondaryBtn", "true")
         self.btn_convert_sel.setFont(make_ui_font(12, QFont.Normal))
         self.btn_convert_sel.setCursor(Qt.PointingHandCursor)
@@ -218,20 +214,18 @@ class TypographyPageMixin:
         exp_h.setSpacing(16)
         extxt_v = QVBoxLayout()
         extxt_v.setSpacing(3)
-        ext_lbl = QLabel("反向导出选中内容为 LaTeX / Markdown")
-        ext_lbl.setProperty("role", "rowTitle")
-        ext_lbl.setFont(make_ui_font(13, QFont.Normal))
-        exs_lbl = QLabel(
-            "将 Word 选区中的图文与原生公式（含编号公式 \\tag）无损提取为 $...$ / $$...$$ 文本并复制到剪贴板。"
-        )
-        exs_lbl.setProperty("role", "rowSub")
-        exs_lbl.setFont(make_ui_font(12, QFont.Normal))
-        exs_lbl.setWordWrap(True)
-        extxt_v.addWidget(ext_lbl)
-        extxt_v.addWidget(exs_lbl)
+        self._exp_title = QLabel(self._tr("typo.export_title"))
+        self._exp_title.setProperty("role", "rowTitle")
+        self._exp_title.setFont(make_ui_font(13, QFont.Normal))
+        self._exp_sub = QLabel(self._tr("typo.export_subtitle"))
+        self._exp_sub.setProperty("role", "rowSub")
+        self._exp_sub.setFont(make_ui_font(12, QFont.Normal))
+        self._exp_sub.setWordWrap(True)
+        extxt_v.addWidget(self._exp_title)
+        extxt_v.addWidget(self._exp_sub)
         exp_h.addLayout(extxt_v, 1)
 
-        self.btn_export_sel = QPushButton("复制为 LaTeX")
+        self.btn_export_sel = QPushButton(self._tr("typo.export_btn"))
         self.btn_export_sel.setProperty("secondaryBtn", "true")
         self.btn_export_sel.setFont(make_ui_font(12, QFont.Normal))
         self.btn_export_sel.setCursor(Qt.PointingHandCursor)
@@ -247,11 +241,63 @@ class TypographyPageMixin:
         ex_v.addWidget(self.export_result_lbl)
         c2_v.addWidget(exp_wrap)
 
-        return self._wrap_scroll_page(
-            "字体与排版",
-            "配置 OpenType 数学字体、字号比例、论文自动编号及双向批量转换。",
+        self._page_typography = self._wrap_scroll_page(
+            self._tr("typo.title"),
+            self._tr("typo.subtitle"),
             [card1, card2],
         )
+        return self._page_typography
+
+    def _retranslate_typography_page(self) -> None:
+        self._page_typography.title_label.setText(self._tr("typo.title"))
+        self._page_typography.subtitle_label.setText(self._tr("typo.subtitle"))
+        self._font_row.title_label.setText(self._tr("typo.font_title"))
+        self._font_row.subtitle_label.setText(self._tr("typo.font_subtitle"))
+        suffix_txt = self._tr("typo.font_installed_suffix")
+        for i in range(self.cmb_font.count()):
+            fname = str(self.cmb_font.itemData(i) or "")
+            if fname:
+                suffix = suffix_txt if fname in self._installed_math_fonts else ""
+                self.cmb_font.setItemText(i, f"{fname}{suffix}")
+        self._fp_tag.setText(self._tr("typo.font_preview_tag"))
+        self.btn_install_font.setText(self._tr("typo.font_install_btn"))
+        self._update_font_preview_strip(self._selected_font_name())
+
+        self._row_font_size.title_label.setText(self._tr("typo.font_size_title"))
+        self._row_font_size.subtitle_label.setText(self._tr("typo.font_size_subtitle"))
+        size_map = {float(pt): lbl for pt, lbl in FONT_SIZE_PRESETS}
+        for i in range(self.cmb_font_size.count()):
+            pt_val = self.cmb_font_size.itemData(i)
+            if pt_val is not None:
+                f_pt = float(pt_val)
+                raw_lbl = size_map.get(f_pt, f"{f_pt:g} pt")
+                self.cmb_font_size.setItemText(i, font_size_label(f_pt, raw_lbl, self._lang))
+
+        self._row_display_style.title_label.setText(self._tr("typo.display_style_title"))
+        self._row_display_style.subtitle_label.setText(self._tr("typo.display_style_subtitle"))
+
+        self._row_numbering.title_label.setText(self._tr("typo.numbering_title"))
+        self._row_numbering.subtitle_label.setText(self._tr("typo.numbering_subtitle"))
+        for i, key in enumerate(
+            (
+                "typo.numbering.paren",
+                "typo.numbering.chapter_hyphen",
+                "typo.numbering.chapter_dot",
+                "typo.numbering.bracket",
+            )
+        ):
+            if i < self.cmb_numbering.count():
+                self.cmb_numbering.setItemText(i, self._tr(key))
+
+        self._unify_title.setText(self._tr("typo.unify_title"))
+        self._unify_sub.setText(self._tr("typo.unify_subtitle"))
+        self.btn_unify_doc.setText(self._tr("typo.unify_btn"))
+        self._conv_title.setText(self._tr("typo.convert_title"))
+        self._conv_sub.setText(self._tr("typo.convert_subtitle"))
+        self.btn_convert_sel.setText(self._tr("typo.convert_btn"))
+        self._exp_title.setText(self._tr("typo.export_title"))
+        self._exp_sub.setText(self._tr("typo.export_subtitle"))
+        self.btn_export_sel.setText(self._tr("typo.export_btn"))
 
     def _on_font_dropdown_item_picked(self, _idx: int) -> None:
         le = self.cmb_font.lineEdit()
@@ -276,18 +322,18 @@ class TypographyPageMixin:
         has_bundle = bool(fname and bundled_font_path(fname) is not None)
         if is_inst:
             self.btn_install_font.hide()
-            self.font_install_badge.setText("✓ 系统已安装")
-            self.font_install_badge.setToolTip(f"{fname} 已安装，Word 可直接使用该字体排版")
+            self.font_install_badge.setText(self._tr("typo.font_installed_badge"))
+            self.font_install_badge.setToolTip(self._tr("typo.font_installed_tip", font=fname))
             self.font_install_badge.show()
         elif has_bundle:
             self.font_install_badge.hide()
-            self.btn_install_font.setText("一键免权限安装")
-            self.btn_install_font.setToolTip(f"免管理员权限一键安装内置开源字体 {fname}，无需重启 Word")
+            self.btn_install_font.setText(self._tr("typo.font_install_btn"))
+            self.btn_install_font.setToolTip(self._tr("typo.font_install_tip", font=fname))
             self.btn_install_font.show()
         else:
             self.btn_install_font.hide()
-            self.font_install_badge.setText("未安装 · 自动回退")
-            self.font_install_badge.setToolTip(f"当前系统尚未检测到 {fname}，Word 将自动回退默认数学字体")
+            self.font_install_badge.setText(self._tr("typo.font_missing_badge"))
+            self.font_install_badge.setToolTip(self._tr("typo.font_missing_tip", font=fname))
             self.font_install_badge.show()
 
     def _on_click_install_bundled_font(self) -> None:
@@ -297,12 +343,12 @@ class TypographyPageMixin:
             self._installed_math_fonts = set(detect_installed_math_fonts(force_refresh=True))
             idx = self.cmb_font.findData(fname)
             if idx >= 0:
-                self.cmb_font.setItemText(idx, f"{fname} (已安装)")
+                self.cmb_font.setItemText(idx, f"{fname}{self._tr('typo.font_installed_suffix')}")
             self._update_font_preview_strip(fname)
             self._refresh_diagnostics_card()
             self._set_status(f"✓ {msg}")
         else:
-            QMessageBox.warning(self, "安装字体提示", msg)
+            QMessageBox.warning(self, self._tr("typo.font_install_err_title"), msg)
 
     def _on_math_font_text_changed(self, _txt: str = "") -> None:
         self._update_font_preview_strip(self._selected_font_name())
@@ -319,8 +365,10 @@ class TypographyPageMixin:
 
     def _selected_font_name(self) -> str:
         idx = self.cmb_font.currentIndex()
-        text = self.cmb_font.currentText().replace(" (已安装)", "").strip()
-        if idx >= 0 and self.cmb_font.itemText(idx).replace(" (已安装)", "").strip() == text:
+        def _strip_suffix(val: str) -> str:
+            return val.replace(" (已安装)", "").replace(" (Installed)", "").strip()
+        text = _strip_suffix(self.cmb_font.currentText())
+        if idx >= 0 and _strip_suffix(self.cmb_font.itemText(idx)) == text:
             return str(self.cmb_font.itemData(idx) or text)
         return text or "Latin Modern Math"
 

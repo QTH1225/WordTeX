@@ -17,6 +17,7 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
+from wordtex.i18n import DEFAULT_LANGUAGE, concise_completion_detail
 from wordtex.latex_catalog import CompletionItem
 from wordtex.ui.win11_dwm import (
     LIGHT_PALETTE,
@@ -36,14 +37,9 @@ def _pretty_snippet_hint(snippet: str) -> str:
     return re.sub(r"\$\d+", "□", s)
 
 
-def _concise_detail(detail: str) -> str:
-    """Keep Chinese label concise in the compact 436px unified card."""
-    text = (detail or "").strip()
-    # If bilingual like `定积分/不定积分 Integral`, keep the concise Chinese lead when space is tight
-    m = re.match(r"^([^\x00-\x7F0-9A-Za-z]*[\u4e00-\u9fff][^\sA-Za-z]{0,14})\s+[A-Z][A-Za-z\s/-]+$", text)
-    if m:
-        return m.group(1).strip()
-    return text
+def _concise_detail(detail: str, lang: str = DEFAULT_LANGUAGE, action_kind: str = "") -> str:
+    """Keep the right-hand completion label concise in the compact 460px unified card."""
+    return concise_completion_detail(detail, lang=lang, action_kind=action_kind)
 
 
 class CompletionItemDelegate(QStyledItemDelegate):
@@ -52,6 +48,7 @@ class CompletionItemDelegate(QStyledItemDelegate):
     def __init__(self, parent: QWidget | None = None, palette: ThemePalette | None = None) -> None:
         super().__init__(parent)
         self.pal: ThemePalette = palette or LIGHT_PALETTE
+        self._lang: str = DEFAULT_LANGUAGE
         self.code_font = make_code_font(12, bold=False)
         self.code_font_bold = make_code_font(13, bold=False)
         self.ui_font = make_ui_font(11, QFont.Normal)
@@ -64,6 +61,9 @@ class CompletionItemDelegate(QStyledItemDelegate):
 
     def set_palette(self, pal: ThemePalette) -> None:
         self.pal = pal
+
+    def set_lang(self, lang: str) -> None:
+        self._lang = lang
 
     def sizeHint(self, option: QStyleOptionViewItem, index: QModelIndex) -> QSize:
         return QSize(410, COMPACT_ROW_H)
@@ -128,8 +128,8 @@ class CompletionItemDelegate(QStyledItemDelegate):
 
         painter.setFont(self.ui_font)
         fm_ui = QFontMetrics(self.ui_font)
-        max_desc_w = 188 if item.action_kind == "xref" else 128
-        short_desc = item.detail if item.action_kind == "xref" else _concise_detail(item.detail)
+        max_desc_w = 188 if item.action_kind == "xref" else 138
+        short_desc = _concise_detail(item.detail, lang=self._lang, action_kind=item.action_kind)
         elided_desc = fm_ui.elidedText(short_desc, Qt.ElideRight, max_desc_w)
         desc_w = fm_ui.horizontalAdvance(elided_desc)
         desc_rect = QRect(right_edge - desc_w, rect.top(), desc_w + 2, rect.height())
@@ -218,6 +218,10 @@ class EmbeddedCompletionList(QWidget):
             }}
             """
         )
+        self.list_view.viewport().update()
+
+    def set_lang(self, lang: str) -> None:
+        self.delegate.set_lang(lang)
         self.list_view.viewport().update()
 
     def set_items(self, items: List[CompletionItem]) -> None:

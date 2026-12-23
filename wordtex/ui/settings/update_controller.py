@@ -13,6 +13,7 @@ from PyQt5.QtGui import QDesktopServices
 from PyQt5.QtWidgets import QMessageBox
 
 from wordtex import __version__
+from wordtex.i18n import btn_text, localize_updater_message
 from wordtex.logger import get_logger
 from wordtex.updater import (
     GITHUB_RELEASES_URL,
@@ -49,12 +50,52 @@ class UpdateControllerMixin:
         QDesktopServices.openUrl(QUrl(url))
 
     def _set_update_button_mode(self, text: str, primary: bool = True, enabled: bool = True) -> None:
-        self.btn_update_action.setText(text)
+        self.btn_update_action.setText(btn_text(text))
         self.btn_update_action.setProperty("primaryBtn", "true" if primary else "false")
         self.btn_update_action.setProperty("secondaryBtn", "false" if primary else "true")
         self.btn_update_action.setEnabled(enabled)
         self.btn_update_action.style().unpolish(self.btn_update_action)
         self.btn_update_action.style().polish(self.btn_update_action)
+
+    def _retranslate_update_ui(self) -> None:
+        state = self._update_state
+        if state == "idle":
+            err_raw = getattr(self, "_last_update_error_raw", "")
+            if err_raw:
+                self._set_update_button_mode(self._tr("about.btn_recheck"), primary=True, enabled=True)
+                self.lbl_update_status.setText("! " + localize_updater_message(err_raw, self._lang))
+            else:
+                self._set_update_button_mode(self._tr("about.btn_check"), primary=True, enabled=True)
+                self.lbl_update_status.setText(self._tr("about.status_idle"))
+        elif state == "checking":
+            self._set_update_button_mode(self._tr("about.btn_checking"), primary=False, enabled=False)
+            self.lbl_update_status.setText(self._tr("about.status_checking"))
+        elif state == "up_to_date":
+            self._set_update_button_mode(self._tr("about.btn_check"), primary=False, enabled=True)
+            res = getattr(self, "_last_update_res", None)
+            msg = localize_updater_message(res.message, self._lang) if res and res.message else self._tr("about.status_up_to_date", version=__version__).lstrip("✓ ")
+            self.lbl_update_status.setText("✓ " + msg)
+        elif state in ("available", "manual"):
+            res = getattr(self, "_last_update_res", None)
+            rel = self._latest_release
+            pub_info = self._tr("about.status_pub_date", date=rel.published_at) if (rel and rel.published_at) else ""
+            base_msg = localize_updater_message(res.message, self._lang) if (res and res.message) else ""
+            if state == "available":
+                self._set_update_button_mode(self._tr("about.btn_download"), primary=True, enabled=True)
+                self.lbl_update_status.setText(f"● {base_msg}{pub_info}")
+            else:
+                self._set_update_button_mode(self._tr("about.btn_recheck"), primary=False, enabled=True)
+                self.lbl_update_status.setText(f"● {base_msg}{pub_info}{self._tr('about.status_manual_suffix')}")
+        elif state == "downloading":
+            self._set_update_button_mode(self._tr("about.btn_cancel_download"), primary=False, enabled=not self._cancel_download_flag)
+            if self._cancel_download_flag:
+                self.lbl_update_status.setText(self._tr("about.status_cancelling"))
+        elif state == "ready":
+            self._set_update_button_mode(self._tr("about.btn_install"), primary=True, enabled=True)
+            dl_raw = getattr(self, "_last_dl_msg_raw", "")
+            self.lbl_update_status.setText(
+                self._tr("about.status_dl_ready", msg=localize_updater_message(dl_raw, self._lang))
+            )
 
     def _on_update_action_clicked(self) -> None:
         if self._update_state in ("idle", "up_to_date", "manual"):
@@ -64,16 +105,17 @@ class UpdateControllerMixin:
         elif self._update_state == "downloading":
             self._cancel_download_flag = True
             self.btn_update_action.setEnabled(False)
-            self.lbl_update_status.setText("正在取消下载...")
+            self.lbl_update_status.setText(self._tr("about.status_cancelling"))
         elif self._update_state == "ready" and self._downloaded_installer is not None:
             self._confirm_and_launch_upgrade(self._downloaded_installer)
 
     def _start_update_check(self) -> None:
         self._update_state = "checking"
-        self._set_update_button_mode("检测中...", primary=False, enabled=False)
+        self._last_update_error_raw = ""
+        self._set_update_button_mode(self._tr("about.btn_checking"), primary=False, enabled=False)
         self.update_progress.hide()
         self.lbl_update_status.setStyleSheet(f"color: {self._pal.text_muted};")
-        self.lbl_update_status.setText("正在连接 GitHub Releases 检查最新版本...")
+        self.lbl_update_status.setText(self._tr("about.status_checking"))
 
         check = self._on_check_update_cb or (lambda: check_latest_release(current_version=__version__))
         signals = self._update_signals
@@ -99,39 +141,44 @@ class UpdateControllerMixin:
             _log.info("Dropped an update result: the settings window no longer exists")
 
     def _on_update_check_done(self, res: UpdateCheckResult) -> None:
+        self._last_update_res = res
         if not res.ok:
             self._update_state = "idle"
-            self._set_update_button_mode("重新检查", primary=True, enabled=True)
+            self._last_update_error_raw = res.error or "检查更新失败，请稍后再试。"
+            self._set_update_button_mode(self._tr("about.btn_recheck"), primary=True, enabled=True)
             self.lbl_update_status.setStyleSheet(f"color: {self._pal.danger_text};")
-            self.lbl_update_status.setText("! " + (res.error or "检查更新失败，请稍后再试。"))
+            self.lbl_update_status.setText("! " + localize_updater_message(self._last_update_error_raw, self._lang))
             return
 
+        self._last_update_error_raw = ""
         self._latest_release = res.release
         self.lbl_update_status.setStyleSheet(f"color: {self._pal.text_primary};")
         if res.has_update and res.release is not None:
             self._set_about_nav_badge(True)
             rel = res.release
-            pub_info = f" · 发布于 {rel.published_at}" if rel.published_at else ""
+            pub_info = self._tr("about.status_pub_date", date=rel.published_at) if rel.published_at else ""
+            disp_msg = localize_updater_message(res.message, self._lang)
             if rel.installer_url:
                 self._update_state = "available"
-                self._set_update_button_mode("立即下载升级", primary=True, enabled=True)
-                self.lbl_update_status.setText(f"● {res.message}{pub_info}")
+                self._set_update_button_mode(self._tr("about.btn_download"), primary=True, enabled=True)
+                self.lbl_update_status.setText(f"● {disp_msg}{pub_info}")
             else:
                 self._update_state = "manual"
-                self._set_update_button_mode("重新检查", primary=False, enabled=True)
-                self.lbl_update_status.setText(f"● {res.message}{pub_info}（请前往 Releases 手动下载）")
+                self._set_update_button_mode(self._tr("about.btn_recheck"), primary=False, enabled=True)
+                self.lbl_update_status.setText(f"● {disp_msg}{pub_info}{self._tr('about.status_manual_suffix')}")
             if rel.body:
                 self.update_notes_box.setPlainText(rel.body)
                 self.update_notes_box.show()
             else:
                 self.update_notes_box.hide()
-            self.status_hint.setText(f"发现新版本 WordTeX v{rel.version}，可在“关于与更新”中一键升级。")
+            self.status_hint.setText(self._tr("about.status_footer_found", version=rel.version))
         else:
             self._update_state = "up_to_date"
             self._set_about_nav_badge(False)
-            self._set_update_button_mode("检查更新", primary=False, enabled=True)
+            self._set_update_button_mode(self._tr("about.btn_check"), primary=False, enabled=True)
             self.update_notes_box.hide()
-            self.lbl_update_status.setText("✓ " + (res.message or f"当前已是最新版本 (v{__version__})"))
+            msg = localize_updater_message(res.message, self._lang) if res.message else self._tr("about.status_up_to_date", version=__version__).lstrip("✓ ")
+            self.lbl_update_status.setText("✓ " + msg)
 
     def _start_update_download(self) -> None:
         rel = self._latest_release
@@ -140,12 +187,12 @@ class UpdateControllerMixin:
             return
         self._cancel_download_flag = False
         self._update_state = "downloading"
-        self._set_update_button_mode("取消下载", primary=False, enabled=True)
+        self._set_update_button_mode(self._tr("about.btn_cancel_download"), primary=False, enabled=True)
         self.update_progress.setRange(0, 100)
         self.update_progress.setValue(0)
         self.update_progress.show()
         self.lbl_update_status.setStyleSheet(f"color: {self._pal.text_muted};")
-        self.lbl_update_status.setText(f"正在准备下载 {rel.installer_name or f'v{rel.version}'} ...")
+        self.lbl_update_status.setText(self._tr("about.status_preparing", name=rel.installer_name or f"v{rel.version}"))
 
         download = self._on_download_update_cb or (
             lambda release, progress_cb, status_cb, cancel_check: download_update_installer(
@@ -175,21 +222,29 @@ class UpdateControllerMixin:
             self.update_progress.setRange(0, 100)
             self.update_progress.setValue(pct)
             self.lbl_update_status.setText(
-                f"正在下载更新 {pct}%（{format_bytes_human(downloaded)} / {format_bytes_human(total)}）..."
+                self._tr(
+                    "about.status_dl_pct",
+                    pct=pct,
+                    dl=format_bytes_human(downloaded),
+                    total=format_bytes_human(total),
+                )
             )
         else:
             self.update_progress.setRange(0, 0)
-            self.lbl_update_status.setText(f"正在下载更新（已接收 {format_bytes_human(downloaded)}）...")
+            self.lbl_update_status.setText(
+                self._tr("about.status_dl_unknown", dl=format_bytes_human(downloaded))
+            )
 
     def _on_update_status_text(self, status_txt: str) -> None:
-        self.lbl_update_status.setText(status_txt)
+        self.lbl_update_status.setText(localize_updater_message(status_txt, self._lang))
 
     def _on_update_download_done(self, ok: bool, msg: str, path_obj: object) -> None:
         self.update_progress.setRange(0, 100)
+        disp_msg = localize_updater_message(msg, self._lang)
         if not ok or path_obj is None:
             self._update_state = "available" if self._latest_release is not None else "idle"
             self._set_update_button_mode(
-                "立即下载升级" if self._update_state == "available" else "检查更新",
+                self._tr("about.btn_download") if self._update_state == "available" else self._tr("about.btn_check"),
                 primary=True,
                 enabled=True,
             )
@@ -197,45 +252,43 @@ class UpdateControllerMixin:
             self.lbl_update_status.setStyleSheet(
                 f"color: {self._pal.text_muted if self._cancel_download_flag else self._pal.danger_text};"
             )
-            self.lbl_update_status.setText(msg if self._cancel_download_flag else ("! " + msg))
+            self.lbl_update_status.setText(disp_msg if self._cancel_download_flag else ("! " + disp_msg))
             if self._dismissed and not self._cancel_download_flag and self._on_notify_cb is not None:
-                self._on_notify_cb("WordTeX 更新下载失败", msg)
+                self._on_notify_cb(self._tr("about.notify_dl_failed"), disp_msg)
             return
 
         installer_path = Path(str(path_obj))
         self._downloaded_installer = installer_path
+        self._last_dl_msg_raw = msg
         self._update_state = "ready"
         self.update_progress.setValue(100)
-        self._set_update_button_mode("立即安装升级", primary=True, enabled=True)
+        self._set_update_button_mode(self._tr("about.btn_install"), primary=True, enabled=True)
         self.lbl_update_status.setStyleSheet(f"color: {self._pal.text_primary};")
-        self.lbl_update_status.setText(f"✓ {msg}，点击“立即安装升级”即可自动完成更新并重启。")
+        self.lbl_update_status.setText(self._tr("about.status_dl_ready", msg=disp_msg))
         if self._dismissed or self.isMinimized():
             # The user went back to Word: never pop a modal dialog over their typing
             if self._on_notify_cb is not None:
-                self._on_notify_cb("WordTeX 更新已下载", "打开设置中心的“关于与更新”页，点击“立即安装升级”即可完成更新。")
+                self._on_notify_cb(
+                    self._tr("about.notify_dl_ready_title"),
+                    self._tr("about.notify_dl_ready_body"),
+                )
             return
         self._confirm_and_launch_upgrade(installer_path)
 
     def _confirm_and_launch_upgrade(self, installer_path: Path) -> None:
         target_dir, is_src = resolve_upgrade_target_dir()
-        rel_ver = f"v{self._latest_release.version}" if self._latest_release else "最新版本"
-        verify_note = "已下载并通过 SHA-256 完整性校验。"
+        rel_ver = (
+            f"v{self._latest_release.version}"
+            if self._latest_release
+            else self._tr("about.upgrade_latest_label")
+        )
         if is_src:
-            prompt_msg = (
-                f"安装包（{rel_ver}）{verify_note}\n\n"
-                f"检测到当前运行于源码仓库目录，为避免覆盖开发代码，升级将安装至：\n{target_dir}\n\n"
-                "是否立即安装并重启 WordTeX？"
-            )
+            prompt_msg = self._tr("about.upgrade_confirm_src", ver=rel_ver, target=target_dir)
         else:
-            prompt_msg = (
-                f"WordTeX {rel_ver} {verify_note}\n\n"
-                f"目标目录：{target_dir}\n"
-                "升级过程将保留全部个人配置、皮肤、自定义宏与迁移目录。\n\n"
-                "是否立即退出当前版本并完成原地升级？"
-            )
+            prompt_msg = self._tr("about.upgrade_confirm_inplace", ver=rel_ver, target=target_dir)
         ans = QMessageBox.question(
             self,
-            "确认升级 WordTeX",
+            self._tr("about.upgrade_confirm_title"),
             prompt_msg,
             QMessageBox.Yes | QMessageBox.No,
             QMessageBox.No,
@@ -253,12 +306,13 @@ class UpdateControllerMixin:
                 keep_autostart=keep_auto,
                 relaunch=True,
             )
+        disp_msg = localize_updater_message(msg, self._lang)
         if not ok:
-            QMessageBox.warning(self, "启动升级失败", msg)
+            QMessageBox.warning(self, self._tr("about.upgrade_launch_fail_title"), disp_msg)
             return
 
-        self.lbl_update_status.setText(msg)
-        self.status_hint.setText("正在启动原地升级程序，WordTeX 将自动重启...")
+        self.lbl_update_status.setText(disp_msg)
+        self.status_hint.setText(self._tr("about.upgrade_launching_hint"))
         self.accept()
         if self._on_quit_for_upgrade_cb is not None:
             QTimer.singleShot(180, self._on_quit_for_upgrade_cb)

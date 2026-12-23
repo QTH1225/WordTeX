@@ -38,6 +38,13 @@ from wordtex.config import (
     is_autostart_enabled,
     set_autostart_enabled,
 )
+from wordtex.i18n import (
+    DEFAULT_LANGUAGE,
+    btn_text,
+    normalize_language,
+    skin_name,
+    tr,
+)
 from wordtex.logger import get_logger
 from wordtex.ui.icons import create_wordtex_icon, ensure_wordtex_ico_path
 from wordtex.ui.settings.about_page import AboutPageMixin
@@ -107,11 +114,12 @@ class SettingsDialog(
         on_notify_cb: Optional[Callable[[str, str], None]] = None,
     ) -> None:
         super().__init__(parent)
-        self.setWindowTitle("WordTeX 设置中心")
+        self._lang: str = normalize_language(getattr(config, "language", DEFAULT_LANGUAGE))
+        self.setWindowTitle(self._tr("settings.window_title"))
         self.setWindowIcon(create_wordtex_icon(paused=False))
         self.setWindowFlags(self.windowFlags() & ~Qt.WindowContextHelpButtonHint)
-        self.resize(828, 716)
-        self.setMinimumSize(768, 560)
+        self.resize(848, 728)
+        self.setMinimumSize(784, 560)
 
         ensure_bundled_fonts_loaded_in_qt()
         self.config = config
@@ -132,6 +140,7 @@ class SettingsDialog(
         self._loading_ui: bool = True
         self._installed_math_fonts = set(detect_installed_math_fonts())
         self._nav_buttons: List[QPushButton] = []
+        self._has_update_badge: bool = False
         self._swatch_buttons: Dict[str, SkinSwatchChip] = {}
         self._macro_cat_buttons: Dict[str, QPushButton] = {}
         self._active_macro_category: str = "全部"
@@ -161,6 +170,9 @@ class SettingsDialog(
         self._refresh_diagnostics_card()
         apply_native_window_icon(self, str(ensure_wordtex_ico_path()))
 
+    def _tr(self, key: str, **kwargs: object) -> str:
+        return tr(key, self._lang, **kwargs)
+
     def _sync_native_backing_palette(self, pal: ThemePalette) -> None:
         """Set Qt's native `QPalette` (`Window` / `Base`) BEFORE `winId()` or QSS paints so
         Qt's backing-store buffer initializes directly to `#141414` (dark) instead of white."""
@@ -186,14 +198,19 @@ class SettingsDialog(
         self.config = config
         self._installed_math_fonts = set(detect_installed_math_fonts())
         want_dark = config.theme == "dark"
+        want_lang = normalize_language(getattr(config, "language", DEFAULT_LANGUAGE))
+        lang_changed = want_lang != self._lang
+        self._lang = want_lang
         self._loading_ui = True
         self._load_values()
         self._loading_ui = False
+        if lang_changed:
+            self.retranslate_ui()
         if want_dark != self._dark:
             self._apply_settings_theme(want_dark)
         self._refresh_config_dir_display()
         self._refresh_diagnostics_card()
-        self._set_status(DEFAULT_STATUS_HINT)
+        self._set_status(self._tr("settings.status_default"))
 
     def present_without_flash(self) -> None:
         """Present `SettingsDialog` with zero Win32/DWM initial white-frame flash:
@@ -253,7 +270,7 @@ class SettingsDialog(
         # --- Minimalist Left Navigation Rail ---
         self.sidebar = QFrame(self)
         self.sidebar.setObjectName("Sidebar")
-        self.sidebar.setFixedWidth(174)
+        self.sidebar.setFixedWidth(188)
         side_v = QVBoxLayout(self.sidebar)
         side_v.setContentsMargins(14, 22, 14, 16)
         side_v.setSpacing(4)
@@ -272,8 +289,15 @@ class SettingsDialog(
         self.nav_group = QButtonGroup(self)
         self.nav_group.setExclusive(True)
 
-        for idx, label in enumerate(["常规与输入", "字体与排版", "自定义宏", "快捷键与诊断", "关于与更新"]):
-            btn = QPushButton(label)
+        nav_keys = (
+            "settings.nav.general",
+            "settings.nav.typography",
+            "settings.nav.macros",
+            "settings.nav.shortcuts",
+            "settings.nav.about",
+        )
+        for idx, nkey in enumerate(nav_keys):
+            btn = QPushButton(btn_text(self._tr(nkey)))
             btn.setProperty("navBtn", "true")
             btn.setCheckable(True)
             btn.setCursor(Qt.PointingHandCursor)
@@ -306,11 +330,11 @@ class SettingsDialog(
         foot_h.setContentsMargins(24, 11, 24, 11)
         foot_h.setSpacing(10)
 
-        self.status_hint = QLabel(DEFAULT_STATUS_HINT)
+        self.status_hint = QLabel(self._tr("settings.status_default"))
         self.status_hint.setFont(make_ui_font(12, QFont.Normal))
         foot_h.addWidget(self.status_hint, 1)
 
-        self.btn_cancel = QPushButton("恢复默认")
+        self.btn_cancel = QPushButton(self._tr("settings.btn.reset_all"))
         self.btn_cancel.setProperty("secondaryBtn", "true")
         self.btn_cancel.setFont(make_ui_font(12, QFont.Normal))
         self.btn_cancel.setCursor(Qt.PointingHandCursor)
@@ -318,7 +342,7 @@ class SettingsDialog(
         self.btn_cancel.clicked.connect(self._on_reset_all_defaults)
         foot_h.addWidget(self.btn_cancel)
 
-        self.btn_save = QPushButton("完成")
+        self.btn_save = QPushButton(self._tr("settings.btn.done"))
         self.btn_save.setProperty("primaryBtn", "true")
         self.btn_save.setFont(make_ui_font(12, QFont.Normal))
         self.btn_save.setCursor(Qt.PointingHandCursor)
@@ -358,6 +382,8 @@ class SettingsDialog(
         hdr_col.addWidget(t_lbl)
         hdr_col.addWidget(s_lbl)
         v.addLayout(hdr_col)
+        scroll.title_label = t_lbl  # type: ignore[attr-defined]
+        scroll.subtitle_label = s_lbl  # type: ignore[attr-defined]
 
         for c in cards:
             v.addWidget(c)
@@ -374,8 +400,39 @@ class SettingsDialog(
             self.pages.setCurrentIndex(index)
 
     def _set_about_nav_badge(self, has_update: bool) -> None:
+        self._has_update_badge = bool(has_update)
         if len(self._nav_buttons) > 4:
-            self._nav_buttons[4].setText("关于与更新  •" if has_update else "关于与更新")
+            key = "settings.nav.about_badge" if has_update else "settings.nav.about"
+            self._nav_buttons[4].setText(btn_text(self._tr(key)))
+
+    def retranslate_ui(self) -> None:
+        """Retranslate every Settings Center widget in place without destroying controls or signals."""
+        self.setWindowTitle(self._tr("settings.window_title"))
+        nav_keys = (
+            "settings.nav.general",
+            "settings.nav.typography",
+            "settings.nav.macros",
+            "settings.nav.shortcuts",
+        )
+        for idx, nkey in enumerate(nav_keys):
+            if idx < len(self._nav_buttons):
+                self._nav_buttons[idx].setText(btn_text(self._tr(nkey)))
+        self._set_about_nav_badge(self._has_update_badge)
+        self.btn_cancel.setText(self._tr("settings.btn.reset_all"))
+        self.btn_save.setText(self._tr("settings.btn.done"))
+        self._set_status(self._tr("settings.status_default"))
+
+        was_loading = self._loading_ui
+        self._loading_ui = True
+        try:
+            self._retranslate_general_page()
+            self._retranslate_typography_page()
+            self._retranslate_macros_page()
+            self._retranslate_diagnostics_page()
+            self._retranslate_about_page()
+            self._retranslate_update_ui()
+        finally:
+            self._loading_ui = was_loading
 
     def apply_pending_update(self, res: UpdateCheckResult) -> None:
         if self._update_state in ("downloading", "ready"):
@@ -389,6 +446,7 @@ class SettingsDialog(
             self.cmb_edit_hotkey,
             self.cmb_macro_expand,
             self.cmb_theme,
+            self.cmb_language,
             self.cmb_font_size,
             self.cmb_numbering,
         ):
@@ -405,14 +463,14 @@ class SettingsDialog(
         if self._loading_ui:
             return
         if not self._auto_persist:
-            self._set_status("开机自启设置未写入系统（当前窗口不保存设置）。")
+            self._set_status(self._tr("settings.autostart.no_persist"))
         elif set_autostart_enabled(bool(checked)):
-            self._set_status("✓ 开机自启设置已实时生效。")
+            self._set_status(self._tr("settings.autostart.ok"))
         else:
             self._loading_ui = True
             self.sw_autostart.setChecked(is_autostart_enabled())
             self._loading_ui = False
-            self._set_status("! 开机自启设置失败：无法写入系统启动项。", error=True)
+            self._set_status(self._tr("settings.autostart.fail"), error=True)
 
     def _instant_apply_settings(self, silent_macro_error: bool = True) -> bool:
         """Apply and save every control. An invalid macro row only keeps the macro table unsaved.
@@ -427,6 +485,7 @@ class SettingsDialog(
         self.config.edit_hotkey = str(self.cmb_edit_hotkey.currentData() or "Ctrl+\\")
         self.config.macro_expand_mode = str(self.cmb_macro_expand.currentData() or "keep")
         self.config.theme = "dark" if str(self.cmb_theme.currentData()) == "dark" else "light"
+        self.config.language = normalize_language(self.cmb_language.currentData())
         self.config.popup_skin = self._selected_popup_skin
         self.config.math_font = self._selected_font_name()
         sz_data = self.cmb_font_size.currentData()
@@ -448,17 +507,21 @@ class SettingsDialog(
                 self.config.save()
             except OSError as exc:
                 _log.warning("Could not save settings: %s", exc)
-                save_error = f"设置已在本次运行中生效，但未能保存：{exc}"
+                save_error = self._tr("settings.status_save_failed", exc=exc)
         self._on_save_cb(self.config)
 
         if macro_error and not silent_macro_error:
-            QMessageBox.warning(self, "宏格式提示", f"{macro_error}\n\n宏表的更改尚未保存，其他设置不受影响。")
+            QMessageBox.warning(
+                self,
+                self._tr("macros.dlg_fmt_title"),
+                self._tr("macros.dlg_fmt_body_save", err=macro_error),
+            )
         if save_error:
             self._set_status(f"! {save_error}", error=True)
         elif macro_error:
-            self._set_status(f"! {macro_error}宏表的更改尚未保存，其他设置已生效。", error=True)
+            self._set_status(self._tr("settings.status_macro_partial", err=macro_error), error=True)
         else:
-            self._set_status("✓ 设置更改已自动实时生效。")
+            self._set_status(self._tr("settings.status_applied"))
         return not macro_error and not save_error
 
     def _apply_settings_theme(self, dark: bool) -> None:
@@ -475,7 +538,9 @@ class SettingsDialog(
                 vp.setPalette(vp_pal)
 
         skin_pal = get_skin_palette(self._selected_popup_skin)
-        self.skin_name_lbl.setText(f"已选：{skin_pal.name}")
+        self.skin_name_lbl.setText(
+            self._tr("general.skin_selected", name=skin_name(skin_pal.skin_id, skin_pal.name, self._lang))
+        )
 
         for sw in (self.sw_preview, self.sw_autopair, self.sw_autostart, self.sw_display_style, self.sw_auto_update):
             sw.set_theme(pal.accent, dark, knob_on_hex=pal.accent_fg)
@@ -485,6 +550,7 @@ class SettingsDialog(
             self.cmb_edit_hotkey,
             self.cmb_macro_expand,
             self.cmb_theme,
+            self.cmb_language,
             self.cmb_font,
             self.cmb_font_size,
             self.cmb_numbering,
@@ -533,6 +599,11 @@ class SettingsDialog(
         if idx_theme >= 0:
             self.cmb_theme.setCurrentIndex(idx_theme)
 
+        lang_code = normalize_language(getattr(self.config, "language", DEFAULT_LANGUAGE))
+        idx_lang = self.cmb_language.findData(lang_code)
+        if idx_lang >= 0:
+            self.cmb_language.setCurrentIndex(idx_lang)
+
         idx_font = self.cmb_font.findData(self.config.math_font)
         if idx_font >= 0:
             self.cmb_font.setCurrentIndex(idx_font)
@@ -570,8 +641,8 @@ class SettingsDialog(
     def _on_reset_all_defaults(self) -> None:
         ans = QMessageBox.question(
             self,
-            "恢复默认设置",
-            "确定将界面皮肤、触发按键、排版参数与自定义宏全部恢复为推荐默认值吗？",
+            self._tr("settings.dlg.reset_title"),
+            self._tr("settings.dlg.reset_body"),
             QMessageBox.Yes | QMessageBox.No,
             QMessageBox.No,
         )
@@ -582,6 +653,7 @@ class SettingsDialog(
         self.config.edit_hotkey = defaults.edit_hotkey
         self.config.macro_expand_mode = defaults.macro_expand_mode
         self.config.theme = defaults.theme
+        self.config.language = defaults.language
         self.config.popup_skin = defaults.popup_skin
         self.config.math_font = defaults.math_font
         self.config.font_size_pt = defaults.font_size_pt
@@ -592,22 +664,32 @@ class SettingsDialog(
         self.config.auto_check_updates = defaults.auto_check_updates
         self.config.custom_macros = dict(DEFAULT_MACROS)
         self.config.macro_categories = dict(DEFAULT_MACRO_CATEGORIES)
+        self._lang = normalize_language(self.config.language)
         self._loading_ui = True
         self._load_values()
         self._loading_ui = False
+        self.retranslate_ui()
         self._apply_settings_theme(self.config.theme == "dark")
         applied = self._instant_apply_settings()
         self._refresh_diagnostics_card()
         if applied:
-            self._set_status("✓ 已恢复全部默认设置并实时生效。")
+            self._set_status(self._tr("settings.status_reset_done"))
 
     def _save_and_accept(self) -> None:
         if not self._instant_apply_settings(silent_macro_error=False):
             if self._macro_row_problems():
                 return
             # Staying open would not help (e.g. the config folder is offline): say so, then close
-            QMessageBox.warning(self, "设置未能保存", self.status_hint.text().lstrip("! "))
+            QMessageBox.warning(
+                self,
+                self._tr("settings.dlg.save_failed_title"),
+                self.status_hint.text().lstrip("! "),
+            )
         # Re-register so the startup entry follows a moved or upgraded installation
         if self._auto_persist and self.sw_autostart.isChecked() and not set_autostart_enabled(True):
-            QMessageBox.warning(self, "开机自启设置失败", "无法写入系统启动项，WordTeX 可能不会随系统启动。")
+            QMessageBox.warning(
+                self,
+                self._tr("settings.dlg.autostart_failed_title"),
+                self._tr("settings.dlg.autostart_failed_body"),
+            )
         self.accept()

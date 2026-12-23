@@ -35,6 +35,7 @@ from PyQt5.QtWidgets import (
 )
 
 from wordtex.config import WordTeXConfig, WordTeXUsageStore
+from wordtex.i18n import DEFAULT_LANGUAGE, localize_preview_error, normalize_language, tr
 from wordtex.latex_catalog import BUILTIN_ITEMS, CompletionItem, build_catalog, search_completions
 from wordtex.logger import get_logger
 from wordtex.preview_renderer import LivePreviewController
@@ -79,6 +80,7 @@ class WordTeXPopup(QWidget):
             Qt.Window | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint,
         )
         self.config = config
+        self._lang: str = normalize_language(getattr(config, "language", DEFAULT_LANGUAGE))
         self.usage_store: WordTeXUsageStore = usage_store if usage_store is not None else WordTeXUsageStore()
         self._persist_usage: bool = usage_store is not None
         self._xref_provider_cb = xref_provider_cb
@@ -101,7 +103,8 @@ class WordTeXPopup(QWidget):
         self._user_dragged: bool = False
         self._summon_guard_until: float = 0.0
         self._last_render_dpr: float = 1.5
-        self._default_hint_text: str = r"Tab · \\ · Esc"
+        self._default_hint_key: str = "popup.hint_default"
+        self._default_hint_text: str = self._tr(self._default_hint_key)
         self._session_unsaved_draft: str = ""
         self._max_bottom_override: Optional[int] = None
         self._session_max_w: int = self.CARD_WIDTH
@@ -117,6 +120,25 @@ class WordTeXPopup(QWidget):
         self._build_ui()
         self.editor.installEventFilter(self)
         self.apply_config(config)
+
+    def _tr(self, key: str, **kwargs: object) -> str:
+        return tr(key, self._lang, **kwargs)
+
+    def _retranslate_ui(self) -> None:
+        self.editor.setPlaceholderText(self._tr("popup.placeholder"))
+        self.btn_pin.setToolTip(self._tr("popup.pin_tooltip"))
+        self.btn_inline.setText(self._tr("popup.btn_inline"))
+        self.btn_inline.setToolTip(self._tr("popup.btn_inline_tip"))
+        self.btn_display.setText(self._tr("popup.btn_display"))
+        self.btn_display.setToolTip(self._tr("popup.btn_display_tip"))
+        self.btn_numbered.setText(self._tr("popup.btn_numbered"))
+        self.btn_numbered.setToolTip(self._tr("popup.btn_numbered_tip"))
+        self._default_hint_text = self._tr(self._default_hint_key)
+        self.hint_lbl.setText(self._default_hint_text)
+        if self._edit_ctx is not None:
+            badge_key = "popup.badge_reedit_numbered" if getattr(self._edit_ctx, "was_numbered", False) else "popup.badge_reedit"
+            self.mode_badge.setText(self._tr(badge_key))
+        self.completion_list.set_lang(self._lang)
 
     def set_bottom_clearance_limit(self, logical_bottom_y: Optional[int]) -> None:
         """Optionally cap the popup's bottom edge in logical screen coordinates (e.g. above an HUD bar)."""
@@ -144,7 +166,7 @@ class WordTeXPopup(QWidget):
 
         self.editor = SnippetLineEdit(self.input_zone, auto_pair_braces=self.config.auto_pair_braces)
         self.editor.setFont(make_code_font(14, bold=False))
-        self.editor.setPlaceholderText(r"输入 LaTeX，如 \frac{a}{b} ...")
+        self.editor.setPlaceholderText(self._tr("popup.placeholder"))
         self.editor.setFrame(False)
         input_h.addWidget(self.editor, 1)
 
@@ -161,7 +183,7 @@ class WordTeXPopup(QWidget):
         self.btn_pin.setCursor(Qt.PointingHandCursor)
         self.btn_pin.setFocusPolicy(Qt.NoFocus)
         self.btn_pin.setFixedSize(22, 22)
-        self.btn_pin.setToolTip("收藏 / 取消收藏当前公式 (Ctrl + D)，输入 \\fav 快速调用")
+        self.btn_pin.setToolTip(self._tr("popup.pin_tooltip"))
         self.btn_pin.clicked.connect(self.toggle_pin_current_formula)
         self.btn_pin.hide()
         input_h.addWidget(self.btn_pin)
@@ -203,36 +225,36 @@ class WordTeXPopup(QWidget):
         foot_h.setContentsMargins(8, 2, 9, 2)
         foot_h.setSpacing(2)
 
-        self.btn_inline = QPushButton("Enter 行内")
+        self.btn_inline = QPushButton(self._tr("popup.btn_inline"))
         self.btn_inline.setObjectName("MicroBtnPrimary")
         self.btn_inline.setFont(make_ui_font(10, QFont.Normal))
         self.btn_inline.setCursor(Qt.PointingHandCursor)
         self.btn_inline.setFocusPolicy(Qt.NoFocus)
-        self.btn_inline.setToolTip("按 Enter 键（或点击）：在光标处插入紧凑行内公式")
+        self.btn_inline.setToolTip(self._tr("popup.btn_inline_tip"))
         self.btn_inline.clicked.connect(lambda: self._on_editor_submit("inline"))
         foot_h.addWidget(self.btn_inline)
 
-        self.btn_display = QPushButton("Ctrl+Enter 行间")
+        self.btn_display = QPushButton(self._tr("popup.btn_display"))
         self.btn_display.setObjectName("MicroBtn")
         self.btn_display.setFont(make_ui_font(10))
         self.btn_display.setCursor(Qt.PointingHandCursor)
         self.btn_display.setFocusPolicy(Qt.NoFocus)
-        self.btn_display.setToolTip("按 Ctrl + Enter 键（或点击）：插入独占一行的居中行间公式")
+        self.btn_display.setToolTip(self._tr("popup.btn_display_tip"))
         self.btn_display.clicked.connect(lambda: self._on_editor_submit("display"))
         foot_h.addWidget(self.btn_display)
 
-        self.btn_numbered = QPushButton("Ctrl+Shift+Enter 编号")
+        self.btn_numbered = QPushButton(self._tr("popup.btn_numbered"))
         self.btn_numbered.setObjectName("MicroBtn")
         self.btn_numbered.setFont(make_ui_font(10))
         self.btn_numbered.setCursor(Qt.PointingHandCursor)
         self.btn_numbered.setFocusPolicy(Qt.NoFocus)
-        self.btn_numbered.setToolTip("按 Ctrl + Shift + Enter 键（或点击）：插入居中且右侧自动递增编号的行间公式")
+        self.btn_numbered.setToolTip(self._tr("popup.btn_numbered_tip"))
         self.btn_numbered.clicked.connect(lambda: self._on_editor_submit("numbered"))
         foot_h.addWidget(self.btn_numbered)
 
         foot_h.addStretch(1)
 
-        self.hint_lbl = QLabel(r"Tab · \\ · Esc")
+        self.hint_lbl = QLabel(self._default_hint_text)
         self.hint_lbl.setObjectName("FooterHint")
         self.hint_lbl.setFont(make_ui_font(10))
         foot_h.addWidget(self.hint_lbl)
@@ -307,6 +329,7 @@ class WordTeXPopup(QWidget):
 
     def apply_config(self, config: WordTeXConfig) -> None:
         self.config = config
+        self._lang = normalize_language(getattr(config, "language", DEFAULT_LANGUAGE))
         self.catalog = build_catalog(
             config.custom_macros,
             config.macro_categories,
@@ -319,6 +342,7 @@ class WordTeXPopup(QWidget):
         self._pal = pal
         self.completion_list.apply_palette(pal)
         self.editor.set_brace_highlight_color(pal.accent)
+        self._retranslate_ui()
 
         self.setStyleSheet(
             f"""
@@ -588,8 +612,8 @@ class WordTeXPopup(QWidget):
         self._edit_ctx = edit_ctx
         self._session_xref_items = None
         if edit_ctx is not None:
-            badge_txt = "编辑·编号" if getattr(edit_ctx, "was_numbered", False) else "编辑"
-            self.mode_badge.setText(badge_txt)
+            badge_key = "popup.badge_reedit_numbered" if getattr(edit_ctx, "was_numbered", False) else "popup.badge_reedit"
+            self.mode_badge.setText(self._tr(badge_key))
             self.mode_badge.setFont(make_ui_font(10, QFont.Normal))
             self.mode_badge.setProperty("reedit", "true")
             initial_text = edit_ctx.original_latex
@@ -603,11 +627,12 @@ class WordTeXPopup(QWidget):
 
         recoverable = self.available_unsaved_draft() if edit_ctx is None and initial_text in ("", "\\") else ""
         if recoverable:
-            self._default_hint_text = "Ctrl+Z 恢复草稿 · Esc"
+            self._default_hint_key = "popup.hint_draft"
         elif opened_via_backslash:
-            self._default_hint_text = r"Tab 补全 · \\ 原字 · Esc"
+            self._default_hint_key = "popup.hint_backslash"
         else:
-            self._default_hint_text = "Tab 补全 · Esc"
+            self._default_hint_key = "popup.hint_default"
+        self._default_hint_text = self._tr(self._default_hint_key)
         self.hint_lbl.setText(self._default_hint_text)
 
         if self.usage_store is not None:
@@ -770,7 +795,8 @@ class WordTeXPopup(QWidget):
             return False
         self._set_completion_visible([])
         self.editor.reset_for_session(initial_text=draft, opened_via_backslash=False, select_all=False)
-        self._default_hint_text = "已恢复上次草稿 ✓ · Enter 上屏"
+        self._default_hint_key = "popup.hint_draft_restored"
+        self._default_hint_text = self._tr(self._default_hint_key)
         self.hint_lbl.setText(self._default_hint_text)
         self._sync_pin_button_state()
         self._sync_card_height_and_position()
@@ -800,9 +826,9 @@ class WordTeXPopup(QWidget):
         now_pinned = self.usage_store.toggle_pin(raw, persist=False)
         saved = self.usage_store.save() if self._persist_usage else True
         self._sync_pin_button_state()
-        msg = r"已收藏 ★ · \fav" if now_pinned else "已取消收藏"
+        msg = self._tr("popup.hint_pinned" if now_pinned else "popup.hint_unpinned")
         if saved is False:
-            msg = "收藏更改未能保存到磁盘"
+            msg = self._tr("popup.hint_pin_save_failed")
         self.hint_lbl.setText(msg)
         self._hint_reset_token += 1
         tok = self._hint_reset_token
@@ -828,7 +854,7 @@ class WordTeXPopup(QWidget):
         clip = QGuiApplication.clipboard()
         if clip is not None:
             clip.setText(wrapped)
-        self.hint_lbl.setText("已复制 LaTeX ✓")
+        self.hint_lbl.setText(self._tr("popup.hint_copied"))
         self._hint_reset_token += 1
         tok = self._hint_reset_token
         QTimer.singleShot(
@@ -1031,9 +1057,9 @@ class WordTeXPopup(QWidget):
                 CompletionItem(
                     trigger=f"\\ref {num_label}",
                     snippet=f"\\text{{{num_label}}}",
-                    symbol="引用",
-                    detail=short_tex or f"交叉引用 {num_label}",
-                    category="交叉引用",
+                    symbol=self._tr("popup.xref_symbol"),
+                    detail=short_tex or self._tr("popup.xref_detail_fallback", label=num_label),
+                    category=self._tr("popup.xref_category"),
                     priority=120 - idx,
                     action_kind="xref",
                     action_payload=xref_id,
@@ -1057,8 +1083,8 @@ class WordTeXPopup(QWidget):
                         trigger=f"\\fav{idx + 1}",
                         snippet=fav_tex,
                         symbol="★",
-                        detail=f"收藏公式：{short}",
-                        category="收藏夹",
+                        detail=self._tr("popup.fav_detail", short=short),
+                        category=self._tr("popup.fav_category"),
                         priority=130 - idx,
                         action_kind="fav",
                     )
@@ -1073,8 +1099,8 @@ class WordTeXPopup(QWidget):
                     trigger="\\draft",
                     snippet=draft,
                     symbol="↺",
-                    detail=f"恢复未完草稿：{short_d}",
-                    category="草稿恢复",
+                    detail=self._tr("popup.draft_detail", short=short_d),
+                    category=self._tr("popup.draft_category"),
                     priority=135,
                     action_kind="draft",
                 )
@@ -1196,7 +1222,7 @@ class WordTeXPopup(QWidget):
                 self.preview_lbl.setPixmap(QPixmap())
                 self.preview_lbl.setMinimumHeight(20)
                 self.preview_zone.setMinimumHeight(34)
-                msg_txt = err if (err.startswith("未知") or err.startswith("上下标") or err.startswith("花括号")) else f"提示：{err[:46]}"
+                msg_txt = localize_preview_error(err, self._lang)
                 self.preview_lbl.setText(msg_txt)
                 self._set_preview_visible(True)
         else:

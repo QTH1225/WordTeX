@@ -37,6 +37,7 @@ from wordtex.config import (
     import_macros_bundle_from_path,
     infer_macro_category,
 )
+from wordtex.i18n import DEFAULT_LANGUAGE, btn_text, macro_category_label
 from wordtex.ui.settings.widgets import FluentComboBox
 from wordtex.ui.win11_dwm import make_code_font, make_ui_font
 
@@ -131,25 +132,32 @@ class MacroCategoryDelegate(QStyledItemDelegate):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._dark = False
+        self._lang = DEFAULT_LANGUAGE
 
     def set_dark(self, dark: bool) -> None:
         self._dark = dark
 
+    def set_lang(self, lang: str) -> None:
+        self._lang = lang
+
     def createEditor(self, parent: QWidget, _option: QStyleOptionViewItem, _index: QModelIndex) -> QWidget:
         cmb = FluentComboBox(parent)
-        cmb.addItems(MACRO_CATEGORIES)
+        for cat in MACRO_CATEGORIES:
+            cmb.addItem(macro_category_label(cat, self._lang), cat)
         cmb.set_theme_mode(self._dark, "#CCCCCC" if self._dark else "#4B5563")
         return cmb
 
     def setEditorData(self, editor: QWidget, index: QModelIndex) -> None:
         if isinstance(editor, QComboBox):
-            cur = str(index.data(Qt.EditRole) or "自定义")
-            i = editor.findText(cur)
+            cur = str(index.data(Qt.UserRole) or index.data(Qt.EditRole) or "自定义")
+            i = editor.findData(cur)
             editor.setCurrentIndex(i if i >= 0 else editor.count() - 1)
 
     def setModelData(self, editor: QWidget, model, index: QModelIndex) -> None:
         if isinstance(editor, QComboBox):
-            model.setData(index, editor.currentText(), Qt.EditRole)
+            canon = str(editor.currentData() or "自定义")
+            model.setData(index, canon, Qt.UserRole)
+            model.setData(index, macro_category_label(canon, self._lang), Qt.EditRole)
 
 
 class MacrosPageMixin:
@@ -160,17 +168,15 @@ class MacrosPageMixin:
         v.setContentsMargins(24, 18, 24, 18)
         v.setSpacing(11)
 
-        t_lbl = QLabel("自定义宏")
-        t_lbl.setProperty("role", "pageTitle")
-        t_lbl.setFont(make_ui_font(18, QFont.DemiBold))
-        s_lbl = QLabel(
-            r"按类别管理缩写宏（已预置 104 个零冲突希腊字母、上下标、单位矢量与数学符号速写），自动加入 \ 补全列表并实时生效。"
-        )
-        s_lbl.setProperty("role", "pageSub")
-        s_lbl.setFont(make_ui_font(12, QFont.Normal))
-        s_lbl.setWordWrap(True)
-        v.addWidget(t_lbl)
-        v.addWidget(s_lbl)
+        self._macros_title = QLabel(self._tr("macros.title"))
+        self._macros_title.setProperty("role", "pageTitle")
+        self._macros_title.setFont(make_ui_font(18, QFont.DemiBold))
+        self._macros_sub = QLabel(self._tr("macros.subtitle"))
+        self._macros_sub.setProperty("role", "pageSub")
+        self._macros_sub.setFont(make_ui_font(12, QFont.Normal))
+        self._macros_sub.setWordWrap(True)
+        v.addWidget(self._macros_title)
+        v.addWidget(self._macros_sub)
 
         # Compact 2-row category filter pill bar (全部 + 8 macro groups)
         cat_grid = QGridLayout()
@@ -181,7 +187,7 @@ class MacrosPageMixin:
         self._macro_cat_group.setExclusive(True)
         all_cats = ["全部", *MACRO_CATEGORIES]
         for idx, cat_name in enumerate(all_cats):
-            btn_cat = QPushButton(cat_name)
+            btn_cat = QPushButton(btn_text(macro_category_label(cat_name, self._lang, short=True)))
             btn_cat.setProperty("catChip", "true")
             btn_cat.setCheckable(True)
             btn_cat.setCursor(Qt.PointingHandCursor)
@@ -200,68 +206,76 @@ class MacrosPageMixin:
         self.macro_search = QLineEdit()
         self.macro_search.setObjectName("MacroSearch")
         self.macro_search.setFont(make_ui_font(12, QFont.Normal))
-        self.macro_search.setPlaceholderText(r"搜索宏或展开式，如 \aa / \sr")
+        self.macro_search.setPlaceholderText(self._tr("macros.search_placeholder"))
         self.macro_search.setFixedHeight(32)
         self.macro_search.textChanged.connect(self._filter_macros_table)
         toolbar.addWidget(self.macro_search, 1)
 
-        btn_add = QPushButton("+ 新增")
-        btn_add.setProperty("primaryBtn", "true")
-        btn_add.setFont(make_ui_font(12, QFont.Normal))
-        btn_add.setCursor(Qt.PointingHandCursor)
-        btn_add.setFixedHeight(32)
-        btn_add.clicked.connect(self._add_macro_row)
-        toolbar.addWidget(btn_add)
+        self._btn_macro_add = QPushButton(self._tr("macros.btn_add"))
+        self._btn_macro_add.setProperty("primaryBtn", "true")
+        self._btn_macro_add.setFont(make_ui_font(12, QFont.Normal))
+        self._btn_macro_add.setCursor(Qt.PointingHandCursor)
+        self._btn_macro_add.setFixedHeight(32)
+        self._btn_macro_add.clicked.connect(self._add_macro_row)
+        toolbar.addWidget(self._btn_macro_add)
 
-        btn_del = QPushButton("删除")
-        btn_del.setProperty("secondaryBtn", "true")
-        btn_del.setFont(make_ui_font(12, QFont.Normal))
-        btn_del.setCursor(Qt.PointingHandCursor)
-        btn_del.setFixedHeight(32)
-        btn_del.clicked.connect(self._remove_macro_row)
-        toolbar.addWidget(btn_del)
+        self._btn_macro_del = QPushButton(self._tr("macros.btn_del"))
+        self._btn_macro_del.setProperty("secondaryBtn", "true")
+        self._btn_macro_del.setFont(make_ui_font(12, QFont.Normal))
+        self._btn_macro_del.setCursor(Qt.PointingHandCursor)
+        self._btn_macro_del.setFixedHeight(32)
+        self._btn_macro_del.clicked.connect(self._remove_macro_row)
+        toolbar.addWidget(self._btn_macro_del)
 
-        btn_import = QPushButton("导入")
-        btn_import.setProperty("secondaryBtn", "true")
-        btn_import.setFont(make_ui_font(12, QFont.Normal))
-        btn_import.setCursor(Qt.PointingHandCursor)
-        btn_import.setFixedHeight(32)
-        btn_import.setToolTip("从 JSON 文件导入并合并自定义宏（兼容含分类包与纯映射）")
-        btn_import.clicked.connect(self._import_macros_json)
-        toolbar.addWidget(btn_import)
+        self._btn_macro_import = QPushButton(self._tr("macros.btn_import"))
+        self._btn_macro_import.setProperty("secondaryBtn", "true")
+        self._btn_macro_import.setFont(make_ui_font(12, QFont.Normal))
+        self._btn_macro_import.setCursor(Qt.PointingHandCursor)
+        self._btn_macro_import.setFixedHeight(32)
+        self._btn_macro_import.setToolTip(self._tr("macros.btn_import_tip"))
+        self._btn_macro_import.clicked.connect(self._import_macros_json)
+        toolbar.addWidget(self._btn_macro_import)
 
-        btn_export = QPushButton("导出")
-        btn_export.setProperty("secondaryBtn", "true")
-        btn_export.setFont(make_ui_font(12, QFont.Normal))
-        btn_export.setCursor(Qt.PointingHandCursor)
-        btn_export.setFixedHeight(32)
-        btn_export.setToolTip("将当前列表中的自定义宏与分类导出为 JSON 文件")
-        btn_export.clicked.connect(self._export_macros_json)
-        toolbar.addWidget(btn_export)
+        self._btn_macro_export = QPushButton(self._tr("macros.btn_export"))
+        self._btn_macro_export.setProperty("secondaryBtn", "true")
+        self._btn_macro_export.setFont(make_ui_font(12, QFont.Normal))
+        self._btn_macro_export.setCursor(Qt.PointingHandCursor)
+        self._btn_macro_export.setFixedHeight(32)
+        self._btn_macro_export.setToolTip(self._tr("macros.btn_export_tip"))
+        self._btn_macro_export.clicked.connect(self._export_macros_json)
+        toolbar.addWidget(self._btn_macro_export)
 
-        btn_reset = QPushButton("恢复默认")
-        btn_reset.setProperty("secondaryBtn", "true")
-        btn_reset.setFont(make_ui_font(12, QFont.Normal))
-        btn_reset.setCursor(Qt.PointingHandCursor)
-        btn_reset.setFixedHeight(32)
-        btn_reset.clicked.connect(self._reset_default_macros)
-        toolbar.addWidget(btn_reset)
+        self._btn_macro_reset = QPushButton(self._tr("macros.btn_reset"))
+        self._btn_macro_reset.setProperty("secondaryBtn", "true")
+        self._btn_macro_reset.setFont(make_ui_font(12, QFont.Normal))
+        self._btn_macro_reset.setCursor(Qt.PointingHandCursor)
+        self._btn_macro_reset.setFixedHeight(32)
+        self._btn_macro_reset.clicked.connect(self._reset_default_macros)
+        toolbar.addWidget(self._btn_macro_reset)
         v.addLayout(toolbar)
 
         self.tbl_macros = QTableWidget(0, 4)
         self.tbl_macros.setFont(make_code_font(13, bold=False))
         self.tbl_macros.horizontalHeader().setFont(make_ui_font(12, QFont.Normal))
-        self.tbl_macros.setHorizontalHeaderLabels([r"缩写命令", r"展开 LaTeX", "预览", "分类 (双击修改)"])
+        self.tbl_macros.setHorizontalHeaderLabels(
+            [
+                self._tr("macros.col_cmd"),
+                self._tr("macros.col_exp"),
+                self._tr("macros.col_preview"),
+                self._tr("macros.col_cat"),
+            ]
+        )
         self.tbl_macros.horizontalHeader().setSectionResizeMode(0, QHeaderView.Interactive)
         self.tbl_macros.horizontalHeader().resizeSection(0, 108)
         self.tbl_macros.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
         self.tbl_macros.horizontalHeader().setSectionResizeMode(2, QHeaderView.Fixed)
         self.tbl_macros.horizontalHeader().resizeSection(2, 108)
         self.tbl_macros.horizontalHeader().setSectionResizeMode(3, QHeaderView.Fixed)
-        self.tbl_macros.horizontalHeader().resizeSection(3, 108)
+        self.tbl_macros.horizontalHeader().resizeSection(3, 128 if self._lang == "en_US" else 108)
         self._macro_prev_delegate = MacroPreviewDelegate(self.tbl_macros)
         self.tbl_macros.setItemDelegateForColumn(2, self._macro_prev_delegate)
         self._macro_cat_delegate = MacroCategoryDelegate(self.tbl_macros)
+        self._macro_cat_delegate.set_lang(self._lang)
         self.tbl_macros.setItemDelegateForColumn(3, self._macro_cat_delegate)
         self.tbl_macros.verticalHeader().setVisible(False)
         self.tbl_macros.verticalHeader().setDefaultSectionSize(38)
@@ -272,6 +286,49 @@ class MacrosPageMixin:
         v.addWidget(self.tbl_macros, 1)
         return page
 
+    def _retranslate_macros_page(self) -> None:
+        self._macros_title.setText(self._tr("macros.title"))
+        self._macros_sub.setText(self._tr("macros.subtitle"))
+        self.macro_search.setPlaceholderText(self._tr("macros.search_placeholder"))
+        self._btn_macro_add.setText(self._tr("macros.btn_add"))
+        self._btn_macro_del.setText(self._tr("macros.btn_del"))
+        self._btn_macro_import.setText(self._tr("macros.btn_import"))
+        self._btn_macro_import.setToolTip(self._tr("macros.btn_import_tip"))
+        self._btn_macro_export.setText(self._tr("macros.btn_export"))
+        self._btn_macro_export.setToolTip(self._tr("macros.btn_export_tip"))
+        self._btn_macro_reset.setText(self._tr("macros.btn_reset"))
+        self.tbl_macros.setHorizontalHeaderLabels(
+            [
+                self._tr("macros.col_cmd"),
+                self._tr("macros.col_exp"),
+                self._tr("macros.col_preview"),
+                self._tr("macros.col_cat"),
+            ]
+        )
+        self.tbl_macros.horizontalHeader().resizeSection(3, 128 if self._lang == "en_US" else 108)
+        if hasattr(self, "_macro_cat_delegate"):
+            self._macro_cat_delegate.set_lang(self._lang)
+        for r in range(self.tbl_macros.rowCount()):
+            c_item = self.tbl_macros.item(r, 3)
+            if c_item is not None:
+                canon = self._canonical_cat_for_item(c_item)
+                c_item.setData(Qt.UserRole, canon)
+                c_item.setText(macro_category_label(canon, self._lang))
+        self._update_macro_category_counts()
+        self._filter_macros_table(self.macro_search.text())
+
+    @staticmethod
+    def _canonical_cat_for_item(c_item: Optional[QTableWidgetItem]) -> str:
+        if c_item is None:
+            return "自定义"
+        raw_role = str(c_item.data(Qt.UserRole) or "").strip()
+        if raw_role in MACRO_CATEGORIES:
+            return raw_role
+        raw_txt = c_item.text().strip()
+        if raw_txt in MACRO_CATEGORIES:
+            return raw_txt
+        return "自定义"
+
     def _macro_row_problems(self) -> List[tuple[int, str]]:
         """Rows that cannot be saved. A completely empty row counts as unused."""
         problems: List[tuple[int, str]] = []
@@ -280,7 +337,7 @@ class MacrosPageMixin:
             k = (k_item.text() if k_item else "").strip()
             v = (v_item.text() if v_item else "").strip()
             if k and v and not k.startswith("\\"):
-                problems.append((r, f"自定义宏名 `{k}` 必须以反斜杠 `\\` 开头。"))
+                problems.append((r, self._tr("macros.err_prefix", cmd=k)))
         return problems
 
     def _mark_macro_problems(self, problems: List[tuple[int, str]]) -> None:
@@ -335,14 +392,16 @@ class MacrosPageMixin:
             if not k or not v:
                 continue
             if not k.startswith("\\"):
-                return None, {}, f"自定义宏名 `{k}` 必须以反斜杠 `\\` 开头。"
+                return None, {}, self._tr("macros.err_prefix", cmd=k)
             macros[k] = v
-            raw_cat = (c_item.text() if c_item else "").strip()
+            raw_cat = self._canonical_cat_for_item(c_item) if c_item is not None else ""
             cats[k] = raw_cat if raw_cat in MACRO_CATEGORIES else infer_macro_category(k, v)
         return macros, cats, None
 
     def _make_category_table_item(self, category: str) -> QTableWidgetItem:
-        it = QTableWidgetItem(category if category in MACRO_CATEGORIES else "自定义")
+        canon = category if category in MACRO_CATEGORIES else "自定义"
+        it = QTableWidgetItem(macro_category_label(canon, self._lang))
+        it.setData(Qt.UserRole, canon)
         it.setTextAlignment(Qt.AlignCenter)
         it.setFont(make_ui_font(11, QFont.Normal))
         return it
@@ -375,18 +434,17 @@ class MacrosPageMixin:
             if not k_item or not v_item or not k_item.text().strip() or not v_item.text().strip():
                 continue
             total += 1
-            cat = (c_item.text() if c_item else "").strip()
+            cat = self._canonical_cat_for_item(c_item)
             if cat not in counts:
                 cat = "自定义"
             counts[cat] += 1
         if "全部" in self._macro_cat_buttons:
-            self._macro_cat_buttons["全部"].setText(f"全部 ({total})")
-        short_labels = {"微积分与导数": "微积分"}
+            self._macro_cat_buttons["全部"].setText(btn_text(f"{macro_category_label('全部', self._lang)} ({total})"))
         for cat in MACRO_CATEGORIES:
             btn = self._macro_cat_buttons.get(cat)
             if btn is not None:
-                lbl_base = short_labels.get(cat, cat)
-                btn.setText(f"{lbl_base} ({counts[cat]})" if counts[cat] else lbl_base)
+                lbl_base = macro_category_label(cat, self._lang, short=True)
+                btn.setText(btn_text(f"{lbl_base} ({counts[cat]})" if counts[cat] else lbl_base))
 
     def _filter_macros_table(self, query: str) -> None:
         q = query.strip().lower()
@@ -394,9 +452,11 @@ class MacrosPageMixin:
         for r in range(self.tbl_macros.rowCount()):
             k = (self.tbl_macros.item(r, 0).text() if self.tbl_macros.item(r, 0) else "").lower()
             v = (self.tbl_macros.item(r, 1).text() if self.tbl_macros.item(r, 1) else "").lower()
-            c_raw = (self.tbl_macros.item(r, 3).text() if self.tbl_macros.item(r, 3) else "").strip()
-            cat_mismatch = (active_cat != "全部") and (c_raw != active_cat)
-            txt_mismatch = bool(q) and (q not in k and q not in v and q not in c_raw.lower())
+            c_item = self.tbl_macros.item(r, 3)
+            c_canon = self._canonical_cat_for_item(c_item)
+            c_disp = (c_item.text() if c_item else "").strip().lower()
+            cat_mismatch = (active_cat != "全部") and (c_canon != active_cat)
+            txt_mismatch = bool(q) and (q not in k and q not in v and q not in c_canon.lower() and q not in c_disp)
             self.tbl_macros.setRowHidden(r, cat_mismatch or txt_mismatch)
 
     def _add_macro_row(self) -> None:
@@ -437,13 +497,17 @@ class MacrosPageMixin:
         current, cur_cats, err = self._collect_table_macros_with_categories()
         if err:
             # Merging into an unreadable table would drop every existing macro
-            QMessageBox.warning(self, "宏格式提示", f"{err}\n\n请先修正或删除该行，再导入。")
+            QMessageBox.warning(
+                self,
+                self._tr("macros.dlg_fmt_title"),
+                self._tr("macros.dlg_fmt_body_import", err=err),
+            )
             return
         path_str, _ = QFileDialog.getOpenFileName(
             self,
-            "导入 WordTeX 宏配置文件",
+            self._tr("macros.dlg_import_title"),
             str(Path.home()),
-            "JSON 宏文件 (*.json)",
+            self._tr("macros.dlg_file_filter"),
         )
         if not path_str:
             return
@@ -458,27 +522,35 @@ class MacrosPageMixin:
             self._populate_macros_table(merged, merged_cats)
             self._loading_ui = False
             if self._instant_apply_settings():
-                self._set_status(f"✓ 已导入并合并 {added} 条自定义宏（已实时生效）。")
+                self._set_status(self._tr("macros.import_ok", count=added))
         except Exception as exc:
-            QMessageBox.warning(self, "导入宏失败", f"无法解析所选 JSON 文件：{exc}")
+            QMessageBox.warning(
+                self,
+                self._tr("macros.import_fail_title"),
+                self._tr("macros.import_fail_body", exc=exc),
+            )
 
     def _export_macros_json(self) -> None:
         macros, cats, err = self._collect_table_macros_with_categories()
         if err:
-            QMessageBox.warning(self, "宏格式提示", err)
+            QMessageBox.warning(self, self._tr("macros.dlg_fmt_title"), err)
             return
         default_file = str(Path.home() / "WordTeX_macros.json")
         path_str, _ = QFileDialog.getSaveFileName(
             self,
-            "导出 WordTeX 宏配置文件",
+            self._tr("macros.dlg_export_title"),
             default_file,
-            "JSON 宏文件 (*.json)",
+            self._tr("macros.dlg_file_filter"),
         )
         if not path_str:
             return
         try:
             payload = {"app": "WordTeX", "custom_macros": macros or {}, "macro_categories": cats}
             Path(path_str).write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-            self._set_status(f"已导出 {len(macros or {})} 条宏及分类至 {Path(path_str).name}")
+            self._set_status(self._tr("macros.export_ok", count=len(macros or {}), name=Path(path_str).name))
         except Exception as exc:
-            QMessageBox.warning(self, "导出宏失败", f"写入文件失败：{exc}")
+            QMessageBox.warning(
+                self,
+                self._tr("macros.export_fail_title"),
+                self._tr("macros.export_fail_body", exc=exc),
+            )

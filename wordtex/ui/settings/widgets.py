@@ -137,6 +137,7 @@ class SkinSwatchChip(QAbstractButton):
     def __init__(self, skin: ThemePalette, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.skin = skin
+        self._display_short_name: str = skin.short_name
         self._hovered = False
         self._settings_dark = False
         self._label_font = make_ui_font(12, QFont.Normal)
@@ -144,6 +145,11 @@ class SkinSwatchChip(QAbstractButton):
         self.setCursor(Qt.PointingHandCursor)
         self.setFixedHeight(33)
         self.setToolTip(skin.name)
+
+    def set_labels(self, short_name: str, full_name: str) -> None:
+        self._display_short_name = short_name
+        self.setToolTip(full_name)
+        self.update()
 
     def set_settings_dark(self, dark: bool) -> None:
         self._settings_dark = dark
@@ -206,7 +212,8 @@ class SkinSwatchChip(QAbstractButton):
         p.setFont(self._label_font)
         p.setPen(txt_col)
         txt_rect = QRectF(30.0, 0.0, self.width() - 48.0, self.height())
-        p.drawText(txt_rect, Qt.AlignVCenter | Qt.AlignLeft, s.short_name)
+        elided = p.fontMetrics().elidedText(self._display_short_name, Qt.ElideRight, int(txt_rect.width()))
+        p.drawText(txt_rect, Qt.AlignVCenter | Qt.AlignLeft, elided)
 
         if checked:
             ck_pen = QPen(check_col, 1.65)
@@ -309,13 +316,16 @@ def _make_setting_row(
     lbl_t.setFont(make_ui_font(13, QFont.Normal))
     lbl_t.setWordWrap(True)
     text_col.addWidget(lbl_t)
+    row.title_label = lbl_t  # type: ignore[attr-defined]
 
+    lbl_s = None
     if subtitle:
         lbl_s = QLabel(subtitle)
         lbl_s.setProperty("role", "rowSub")
         lbl_s.setFont(make_ui_font(12, QFont.Normal))
         lbl_s.setWordWrap(True)
         text_col.addWidget(lbl_s)
+    row.subtitle_label = lbl_s  # type: ignore[attr-defined]
 
     h.addLayout(text_col, 1)
     h.addWidget(control, 0, Qt.AlignVCenter)

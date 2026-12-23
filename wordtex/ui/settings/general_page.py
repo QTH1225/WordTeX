@@ -5,7 +5,14 @@ from __future__ import annotations
 from PyQt5.QtGui import QFont
 from PyQt5.QtWidgets import QButtonGroup, QGridLayout, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
-from wordtex.config import EDIT_HOTKEY_PRESETS, MACRO_EXPAND_MODES
+from wordtex.config import EDIT_HOTKEY_PRESETS, MACRO_EXPAND_MODES, format_hotkey_display
+from wordtex.i18n import (
+    SUPPORTED_LANGUAGES,
+    edit_hotkey_label,
+    macro_expand_label,
+    normalize_language,
+    skin_name,
+)
 from wordtex.ui.icons import FluentToggleSwitch
 from wordtex.ui.settings.widgets import (
     FluentComboBox,
@@ -27,13 +34,13 @@ class GeneralPageMixin:
 
         skin_hdr = QHBoxLayout()
         skin_hdr.setSpacing(8)
-        sk_title = QLabel("Word 公式输入框皮肤")
-        sk_title.setProperty("role", "rowTitle")
-        sk_title.setFont(make_ui_font(13, QFont.Normal))
+        self._gen_skin_title = QLabel(self._tr("general.skin_title"))
+        self._gen_skin_title.setProperty("role", "rowTitle")
+        self._gen_skin_title.setFont(make_ui_font(13, QFont.Normal))
         self.skin_name_lbl = QLabel("")
         self.skin_name_lbl.setProperty("role", "rowSub")
         self.skin_name_lbl.setFont(make_ui_font(12, QFont.Normal))
-        skin_hdr.addWidget(sk_title)
+        skin_hdr.addWidget(self._gen_skin_title)
         skin_hdr.addStretch(1)
         skin_hdr.addWidget(self.skin_name_lbl)
         cs_v.addLayout(skin_hdr)
@@ -47,6 +54,10 @@ class GeneralPageMixin:
 
         for idx, preset in enumerate(SKIN_PRESETS):
             chip = SkinSwatchChip(preset, card_skins)
+            chip.set_labels(
+                skin_name(preset.skin_id, preset.short_name, self._lang, short=True),
+                skin_name(preset.skin_id, preset.name, self._lang, short=False),
+            )
             self.skin_group.addButton(chip, idx)
             self._swatch_buttons[preset.skin_id] = chip
             chip.clicked.connect(lambda _checked=False, sid=preset.skin_id: self._on_popup_skin_selected(sid))
@@ -54,65 +65,74 @@ class GeneralPageMixin:
 
         cs_v.addLayout(grid)
 
-        # Card 1: Trigger, Edit Shortcut & Settings Light/Dark Appearance
+        # Card 1: Trigger, Edit Shortcut, Macro Expansion, Appearance & Language
         card1 = _make_card()
         c1_v = QVBoxLayout(card1)
         c1_v.setContentsMargins(0, 0, 0, 0)
         c1_v.setSpacing(0)
 
         self.cmb_trigger = FluentComboBox()
-        self.cmb_trigger.setFixedWidth(268)
-        self.cmb_trigger.addItem(r"直接按 \ 键唤起 (推荐)", "backslash")
-        self.cmb_trigger.addItem("按 $ 键唤起 (Markdown 风格)", "dollar")
-        self.cmb_trigger.addItem("仅通过快捷键唤起", "hotkey")
-        c1_v.addWidget(
-            _make_setting_row(
-                "公式唤起方式",
-                r"仅在 Word 正文生效；连按两次 \\ 输出原字符或中文顿号",
-                self.cmb_trigger,
-            )
+        self.cmb_trigger.setFixedWidth(276)
+        self.cmb_trigger.addItem(self._tr("general.trigger.backslash"), "backslash")
+        self.cmb_trigger.addItem(self._tr("general.trigger.dollar"), "dollar")
+        self.cmb_trigger.addItem(self._tr("general.trigger.hotkey"), "hotkey")
+        self._row_trigger = _make_setting_row(
+            self._tr("general.trigger_title"),
+            self._tr("general.trigger_subtitle"),
+            self.cmb_trigger,
         )
+        c1_v.addWidget(self._row_trigger)
         c1_v.addWidget(_make_divider())
 
         self.cmb_edit_hotkey = FluentComboBox()
-        self.cmb_edit_hotkey.setFixedWidth(268)
+        self.cmb_edit_hotkey.setFixedWidth(276)
         for spec, label in EDIT_HOTKEY_PRESETS:
-            self.cmb_edit_hotkey.addItem(label, spec)
+            self.cmb_edit_hotkey.addItem(edit_hotkey_label(spec, label, self._lang), spec)
         self.cmb_edit_hotkey.currentIndexChanged.connect(self._on_edit_hotkey_selection_changed)
-        c1_v.addWidget(
-            _make_setting_row(
-                "唤起 / 二次编辑快捷键",
-                "光标位于已有公式内按此键可无损还原 LaTeX 二次编辑，其他位置则新建公式",
-                self.cmb_edit_hotkey,
-            )
+        self._row_edit_hotkey = _make_setting_row(
+            self._tr("general.edit_hotkey_title"),
+            self._tr("general.edit_hotkey_subtitle"),
+            self.cmb_edit_hotkey,
         )
+        c1_v.addWidget(self._row_edit_hotkey)
         c1_v.addWidget(_make_divider())
 
         self.cmb_macro_expand = FluentComboBox()
-        self.cmb_macro_expand.setFixedWidth(268)
+        self.cmb_macro_expand.setFixedWidth(276)
         for mode_val, mode_label in MACRO_EXPAND_MODES:
-            self.cmb_macro_expand.addItem(mode_label, mode_val)
-        c1_v.addWidget(
-            _make_setting_row(
-                "自定义宏展开时机",
-                r"可选输 \aa 后自动展开为 \alpha、仅 Tab 展开，或不展开（输入框保留简写，预览与上屏自动转换）",
-                self.cmb_macro_expand,
-            )
+            self.cmb_macro_expand.addItem(macro_expand_label(mode_val, mode_label, self._lang), mode_val)
+        self._row_macro_expand = _make_setting_row(
+            self._tr("general.macro_expand_title"),
+            self._tr("general.macro_expand_subtitle"),
+            self.cmb_macro_expand,
         )
+        c1_v.addWidget(self._row_macro_expand)
         c1_v.addWidget(_make_divider())
 
         self.cmb_theme = FluentComboBox()
-        self.cmb_theme.setFixedWidth(268)
-        self.cmb_theme.addItem("明色模式 (清爽浅色)", "light")
-        self.cmb_theme.addItem("暗色模式 (深色沉浸)", "dark")
+        self.cmb_theme.setFixedWidth(276)
+        self.cmb_theme.addItem(self._tr("general.theme.light"), "light")
+        self.cmb_theme.addItem(self._tr("general.theme.dark"), "dark")
         self.cmb_theme.currentIndexChanged.connect(self._on_settings_theme_changed)
-        c1_v.addWidget(
-            _make_setting_row(
-                "设置界面外观",
-                "切换设置中心窗口的明色或暗色外观",
-                self.cmb_theme,
-            )
+        self._row_theme = _make_setting_row(
+            self._tr("general.theme_title"),
+            self._tr("general.theme_subtitle"),
+            self.cmb_theme,
         )
+        c1_v.addWidget(self._row_theme)
+        c1_v.addWidget(_make_divider())
+
+        self.cmb_language = FluentComboBox()
+        self.cmb_language.setFixedWidth(276)
+        for lang_code, lang_name in SUPPORTED_LANGUAGES:
+            self.cmb_language.addItem(lang_name, lang_code)
+        self.cmb_language.currentIndexChanged.connect(self._on_language_changed)
+        self._row_language = _make_setting_row(
+            self._tr("general.language_title"),
+            self._tr("general.language_subtitle"),
+            self.cmb_language,
+        )
+        c1_v.addWidget(self._row_language)
 
         # Card 2: Input Switches
         card2 = _make_card()
@@ -121,39 +141,95 @@ class GeneralPageMixin:
         c2_v.setSpacing(0)
 
         self.sw_preview = FluentToggleSwitch(checked=True)
-        c2_v.addWidget(
-            _make_setting_row(
-                "实时公式渲染预览",
-                "输入公式后自动展开实时排版预览，空态自动收起保持小巧",
-                self.sw_preview,
-            )
+        self._row_preview = _make_setting_row(
+            self._tr("general.preview_title"),
+            self._tr("general.preview_subtitle"),
+            self.sw_preview,
         )
+        c2_v.addWidget(self._row_preview)
         c2_v.addWidget(_make_divider())
 
         self.sw_autopair = FluentToggleSwitch(checked=True)
-        c2_v.addWidget(
-            _make_setting_row(
-                "括号自动配对与选区包裹",
-                "输入 { 自动补全 }；选中表达式按 /、{、(、[ 自动包裹为分式或括号",
-                self.sw_autopair,
-            )
+        self._row_autopair = _make_setting_row(
+            self._tr("general.autopair_title"),
+            self._tr("general.autopair_subtitle"),
+            self.sw_autopair,
         )
+        c2_v.addWidget(self._row_autopair)
         c2_v.addWidget(_make_divider())
 
         self.sw_autostart = FluentToggleSwitch(checked=False)
-        c2_v.addWidget(
-            _make_setting_row(
-                "开机自动启动",
-                "登录系统时静默常驻托盘，打开 Word 即可直接输入公式",
-                self.sw_autostart,
-            )
+        self._row_autostart = _make_setting_row(
+            self._tr("general.autostart_title"),
+            self._tr("general.autostart_subtitle"),
+            self.sw_autostart,
         )
+        c2_v.addWidget(self._row_autostart)
 
-        return self._wrap_scroll_page(
-            "常规与输入",
-            "切换经典界面皮肤，配置触发按键、编辑快捷键与输入辅助选项。",
+        self._page_general = self._wrap_scroll_page(
+            self._tr("general.title"),
+            self._tr("general.subtitle"),
             [card_skins, card1, card2],
         )
+        return self._page_general
+
+    def _retranslate_general_page(self) -> None:
+        self._page_general.title_label.setText(self._tr("general.title"))
+        self._page_general.subtitle_label.setText(self._tr("general.subtitle"))
+        self._gen_skin_title.setText(self._tr("general.skin_title"))
+        skin_pal = get_skin_palette(self._selected_popup_skin)
+        self.skin_name_lbl.setText(
+            self._tr("general.skin_selected", name=skin_name(skin_pal.skin_id, skin_pal.name, self._lang))
+        )
+        for preset in SKIN_PRESETS:
+            chip = self._swatch_buttons.get(preset.skin_id)
+            if chip is not None:
+                chip.set_labels(
+                    skin_name(preset.skin_id, preset.short_name, self._lang, short=True),
+                    skin_name(preset.skin_id, preset.name, self._lang, short=False),
+                )
+
+        self._row_trigger.title_label.setText(self._tr("general.trigger_title"))
+        self._row_trigger.subtitle_label.setText(self._tr("general.trigger_subtitle"))
+        for i, key in enumerate(
+            ("general.trigger.backslash", "general.trigger.dollar", "general.trigger.hotkey")
+        ):
+            if i < self.cmb_trigger.count():
+                self.cmb_trigger.setItemText(i, self._tr(key))
+
+        self._row_edit_hotkey.title_label.setText(self._tr("general.edit_hotkey_title"))
+        self._row_edit_hotkey.subtitle_label.setText(self._tr("general.edit_hotkey_subtitle"))
+        preset_map = dict(EDIT_HOTKEY_PRESETS)
+        for i in range(self.cmb_edit_hotkey.count()):
+            spec = str(self.cmb_edit_hotkey.itemData(i) or "")
+            raw_lbl = preset_map.get(spec, format_hotkey_display(spec))
+            self.cmb_edit_hotkey.setItemText(i, edit_hotkey_label(spec, raw_lbl, self._lang))
+
+        self._row_macro_expand.title_label.setText(self._tr("general.macro_expand_title"))
+        self._row_macro_expand.subtitle_label.setText(self._tr("general.macro_expand_subtitle"))
+        expand_map = dict(MACRO_EXPAND_MODES)
+        for i in range(self.cmb_macro_expand.count()):
+            mode_val = str(self.cmb_macro_expand.itemData(i) or "")
+            self.cmb_macro_expand.setItemText(
+                i, macro_expand_label(mode_val, expand_map.get(mode_val, mode_val), self._lang)
+            )
+
+        self._row_theme.title_label.setText(self._tr("general.theme_title"))
+        self._row_theme.subtitle_label.setText(self._tr("general.theme_subtitle"))
+        for i, key in enumerate(("general.theme.light", "general.theme.dark")):
+            if i < self.cmb_theme.count():
+                self.cmb_theme.setItemText(i, self._tr(key))
+
+        self._row_language.title_label.setText(self._tr("general.language_title"))
+        self._row_language.subtitle_label.setText(self._tr("general.language_subtitle"))
+
+        self._row_preview.title_label.setText(self._tr("general.preview_title"))
+        self._row_preview.subtitle_label.setText(self._tr("general.preview_subtitle"))
+        self._row_autopair.title_label.setText(self._tr("general.autopair_title"))
+        self._row_autopair.subtitle_label.setText(self._tr("general.autopair_subtitle"))
+        self._row_autostart.title_label.setText(self._tr("general.autostart_title"))
+        self._row_autostart.subtitle_label.setText(self._tr("general.autostart_subtitle"))
+        self._on_edit_hotkey_selection_changed()
 
     def _on_popup_skin_selected(self, skin_id: str) -> None:
         sid = normalize_skin_id(skin_id)
@@ -161,7 +237,9 @@ class GeneralPageMixin:
         if sid in self._swatch_buttons:
             self._swatch_buttons[sid].setChecked(True)
         skin_pal = get_skin_palette(sid)
-        self.skin_name_lbl.setText(f"已选：{skin_pal.name}")
+        self.skin_name_lbl.setText(
+            self._tr("general.skin_selected", name=skin_name(skin_pal.skin_id, skin_pal.name, self._lang))
+        )
         for chip in self._swatch_buttons.values():
             chip.update()
         self._instant_apply_settings()
@@ -170,11 +248,20 @@ class GeneralPageMixin:
         mode = str(self.cmb_theme.currentData() or "light")
         self._apply_settings_theme(mode == "dark")
 
+    def _on_language_changed(self) -> None:
+        if self._loading_ui:
+            return
+        new_lang = normalize_language(self.cmb_language.currentData())
+        if new_lang == self._lang:
+            return
+        self._lang = new_lang
+        self.retranslate_ui()
+
     def _on_edit_hotkey_selection_changed(self) -> None:
         spec = str(self.cmb_edit_hotkey.currentData() or self.config.edit_hotkey or "Ctrl+\\")
         self.edit_hotkey_cluster.set_shortcut(
             groups=[self._hotkey_to_keycap_group(spec)],
-            scope_prefix="Word 正文",
+            scope_prefix=self._tr("diag.scope.word_body"),
         )
         self.edit_hotkey_cluster.style().unpolish(self.edit_hotkey_cluster)
         self.edit_hotkey_cluster.style().polish(self.edit_hotkey_cluster)
