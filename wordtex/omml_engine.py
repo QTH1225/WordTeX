@@ -4,8 +4,11 @@ and lossless LaTeX round-trip metadata for re-editing."""
 from __future__ import annotations
 
 import base64
+import difflib
 import os
 import re
+import unicodedata
+from functools import lru_cache
 from pathlib import Path
 from typing import Dict, Optional, Set, Tuple
 
@@ -39,10 +42,28 @@ _NARY_CHARS = _INTEGRAL_CHARS | {
     "∑", "∏", "∐", "⋂", "⋃", "⊔", "⨆", "⋁", "⋀", "⨀", "⨂", "⨁", "⨄",
 }
 
-# Delimiter token escapes left inside <mo> by latex2mathml after \big/\Big/\bigg/\Bigg
+# Private stand-in for the `\\` row break while normalizing, so `a\\text` can never be misread as `\text`
+ROW_BREAK = "\ue000"
+
+# Delimiter commands accepted after \left/\right/\middle/\big..., shared by the engine and the live preview
+# (latex2mathml also leaves them raw inside <mo> after \big/\Big/\bigg/\Bigg)
 _DELIM_MO_ESCAPES = {
     r"\{": "{",
     r"\}": "}",
+    r"\lbrace": "{",
+    r"\rbrace": "}",
+    r"\lbrack": "[",
+    r"\rbrack": "]",
+    r"\lparen": "(",
+    r"\rparen": ")",
+    r"\llbracket": "\u27e6",
+    r"\rrbracket": "\u27e7",
+    r"\lgroup": "\u27ee",
+    r"\rgroup": "\u27ef",
+    r"\ulcorner": "\u231c",
+    r"\urcorner": "\u231d",
+    r"\llcorner": "\u231e",
+    r"\lrcorner": "\u231f",
     r"\|": "‖",
     r"\vert": "|",
     r"\lvert": "|",
@@ -99,31 +120,42 @@ _LMM_AMS_FALLBACK_CHARS = frozenset(
     + "".join(chr(cp) for cp in range(0x1D4B6, 0x1D4D0))  # \mathcal{a}..\mathcal{z} lowercase script
 )
 
-# Commands from the 4-page LaTeX Mathematical Symbols reference not natively mapped by latex2mathml
-_LATEX_CMD_FALLBACKS: Tuple[Tuple[str, str], ...] = (
-    (r"\nleqq", "\u2270"),
-    (r"\ngeqq", "\u2271"),
-    (r"\nsubseteqq", "\u2288"),
-    (r"\nsupseteqq", "\u2289"),
-    (r"\shortparallel", r"\parallel"),
-    (r"\shortmid", r"\mid"),
-    (r"\nshortmid", r"\nmid"),
-    (r"\nshortparallel", r"\nparallel"),
-    (r"\Box", "\u25a1"),
-    (r"\Diamond", "\u25ca"),
-    (r"\Join", r"\bowtie"),
-    (r"\leadsto", r"\rightsquigarrow"),
-    (r"\bigodot", "\u2a00"),
-    (r"\bigoplus", "\u2a01"),
-    (r"\bigotimes", "\u2a02"),
-    (r"\biguplus", "\u2a04"),
-    (r"\bigsqcup", "\u2a06"),
-    (r"\arg", r"\operatorname{arg}"),
-    (r"\injlim", r"\operatorname{inj\,lim}"),
-    (r"\projlim", r"\operatorname{proj\,lim}"),
-    (r"\o", "\u00f8"),
-    (r"\O", "\u00d8"),
-)
+# Commands from the 4-page LaTeX Mathematical Symbols reference not natively mapped by latex2mathml,
+# shorthands it renders oddly, and the catalog's zero-hole shorthands (`\sumi`, `\limn`)
+_LATEX_CMD_FALLBACKS: Dict[str, str] = {
+    r"\sumi": r"\sum_{i=1}^{n}",
+    r"\limn": r"\lim_{n \to \infty}",
+    r"\nleqq": "\u2270",
+    r"\ngeqq": "\u2271",
+    r"\nsubseteqq": "\u2288",
+    r"\nsupseteqq": "\u2289",
+    r"\shortparallel": r"\parallel",
+    r"\shortmid": r"\mid",
+    r"\nshortmid": r"\nmid",
+    r"\nshortparallel": r"\nparallel",
+    r"\Box": "\u25a1",
+    r"\Diamond": "\u25ca",
+    r"\Join": r"\bowtie",
+    r"\leadsto": r"\rightsquigarrow",
+    r"\bigodot": "\u2a00",
+    r"\bigoplus": "\u2a01",
+    r"\bigotimes": "\u2a02",
+    r"\biguplus": "\u2a04",
+    r"\bigsqcup": "\u2a06",
+    r"\arg": r"\operatorname{arg}",
+    r"\injlim": r"\operatorname{inj\,lim}",
+    r"\projlim": r"\operatorname{proj\,lim}",
+    r"\o": "\u00f8",
+    r"\O": "\u00d8",
+    r"\bm": r"\boldsymbol",
+    r"\tfrac": r"\frac",
+    r"\dbinom": r"\binom",
+    r"\tbinom": r"\binom",
+    r"\implies": r"\Longrightarrow",
+    r"\iff": r"\Longleftrightarrow",
+    r"\/": "",
+    r"\-": "",
+}
 
 # Operators whose limits move directly underneath/above in \displaystyle
 _MOVABLE_LIMIT_OPS = {
@@ -252,13 +284,9 @@ _INLINE_SUM_OP_SCALE = 1.0
 _INLINE_DISPLAY_STRUT_SCALE = 0.75
 
 _DELIM_AFTER_LR_RE = re.compile(
-    r"^\s*(?:\\\{|\\\}|\\\||\\langle(?![A-Za-z])|\\rangle(?![A-Za-z])"
-    r"|\\lfloor(?![A-Za-z])|\\rfloor(?![A-Za-z])|\\lceil(?![A-Za-z])|\\rceil(?![A-Za-z])"
-    r"|\\lvert(?![A-Za-z])|\\rvert(?![A-Za-z])|\\lVert(?![A-Za-z])|\\rVert(?![A-Za-z])"
-    r"|\\vert(?![A-Za-z])|\\Vert(?![A-Za-z])|\\backslash(?![A-Za-z])"
-    r"|\\uparrow(?![A-Za-z])|\\Uparrow(?![A-Za-z])|\\downarrow(?![A-Za-z])"
-    r"|\\Downarrow(?![A-Za-z])|\\updownarrow(?![A-Za-z])|\\Updownarrow(?![A-Za-z])"
-    r"|[\(\)\[\]\|\./])"
+    r"^\s*(?:"
+    + "|".join(re.escape(c) + ("(?![A-Za-z])" if c[-1].isalpha() else "") for c in _DELIM_MO_ESCAPES)
+    + r"|[\(\)\[\]\|\./<>])"
 )
 
 _NOT_NEGATION_REWRITES: Tuple[Tuple[str, str], ...] = (
@@ -279,6 +307,297 @@ _NOT_NEGATION_REWRITES: Tuple[Tuple[str, str], ...] = (
     (r"\\not\s*<", r"\\nless"),
     (r"\\not\s*>", r"\\ngtr"),
 )
+
+# LaTeX environment -> (opening, closing) TeX understood by latex2mathml
+_ENVIRONMENTS: Dict[str, Tuple[str, str]] = {
+    **{
+        name: (rf"\begin{{{name}}}", rf"\end{{{name}}}")
+        for name in (
+            "matrix", "pmatrix", "bmatrix", "Bmatrix", "vmatrix", "Vmatrix",
+            "matrix*", "pmatrix*", "bmatrix*", "Bmatrix*", "vmatrix*", "Vmatrix*",
+            "smallmatrix", "array", "cases",
+        )
+    },
+    # Never map to numbered `align`: it would inject fake (1)/(2) numbers inside the matrix
+    **{
+        name: (r"\begin{align*}", r"\end{align*}")
+        for name in (
+            "align", "align*", "aligned", "split", "alignat", "alignat*", "alignedat", "flalign", "flalign*",
+        )
+    },
+    **{
+        name: (r"\begin{matrix}", r"\end{matrix}")
+        for name in ("gather", "gather*", "gathered", "multline", "multline*", "multlined")
+    },
+    **{name: (r"\begin{array}{rcl}", r"\end{array}") for name in ("eqnarray", "eqnarray*")},
+    **{name: (r"\begin{cases}", r"\end{cases}") for name in ("cases*", "dcases", "dcases*")},
+    **{
+        name: (r"\left.\begin{array}{ll}", r"\end{array}\right\}")
+        for name in ("rcases", "rcases*", "drcases", "drcases*")
+    },
+    **{name: ("", "") for name in ("equation", "equation*", "displaymath", "math")},
+}
+_ENV_COLUMN_COUNT_ARG = frozenset({"alignat", "alignat*", "alignedat"})
+_ENV_VERTICAL_POS_ARG = frozenset({"aligned", "alignedat", "gathered", "multlined", "split", "array"})
+
+# Text-mode commands whose argument is literal text (not math)
+_TEXT_CMDS = {
+    "text": "text", "mbox": "text", "hbox": "text",
+    **{c: c for c in (
+        "textrm", "textnormal", "textup", "textmd", "textbf", "textit", "textsf", "texttt", "emph", "fbox",
+    )},
+}
+_TEXT_CMD_RE = re.compile(rf"\\({'|'.join(sorted(_TEXT_CMDS, key=len, reverse=True))})(?![A-Za-z])\s*(?=\{{)")
+_TEXT_SPACES = {
+    " ": "\u00a0", "\n": "\u00a0", ",": "\u2009", ":": "\u2005", ";": "\u2005", "!": "", "@": "", "/": "", "-": "",
+    "quad": "\u2003", "qquad": "\u2003\u2003",
+}
+_TEXT_SYMBOLS = {
+    "textbackslash": "\\", "textasciitilde": "~", "textasciicircum": "^", "textless": "<", "textgreater": ">",
+    "textbar": "|", "textdegree": "°", "textmu": "µ", "ldots": "…", "dots": "…", "textellipsis": "…",
+    "textendash": "–", "textemdash": "—", "S": "§", "P": "¶", "copyright": "©", "pounds": "£", "ss": "ß",
+    "ae": "æ", "AE": "Æ", "oe": "œ", "OE": "Œ", "o": "ø", "O": "Ø", "l": "ł", "L": "Ł", "i": "ı", "j": "ȷ",
+}
+_TEXT_ACCENTS = {
+    '"': "\u0308", "'": "\u0301", "`": "\u0300", "^": "\u0302", "~": "\u0303", "=": "\u0304", ".": "\u0307",
+    "u": "\u0306", "v": "\u030c", "H": "\u030b", "c": "\u0327", "r": "\u030a", "k": "\u0328",
+}
+
+# Commands consuming mandatory arguments, used when they appear as an unbraced argument (`\sqrt\frac12`)
+_TWO_ARG_CMDS = frozenset({
+    "frac", "dfrac", "tfrac", "cfrac", "binom", "dbinom", "tbinom", "overset", "underset", "stackrel", "SI", "qty",
+})
+_ONE_ARG_CMDS = frozenset({
+    *_TEXT_CMDS, "sqrt", "mathrm", "mathbf", "mathit", "mathsf", "mathtt", "mathcal", "mathbb", "mathfrak",
+    "mathscr", "mathnormal", "boldsymbol", "bm", "pmb", "operatorname", "hat", "widehat", "tilde", "widetilde",
+    "bar", "overline", "underline", "vec", "overrightarrow", "overleftarrow", "overleftrightarrow", "dot", "ddot",
+    "dddot", "ddddot", "acute", "grave", "breve", "check", "mathring", "overbrace", "underbrace", "boxed",
+    "cancel", "bcancel", "xcancel", "phantom", "hphantom", "vphantom", "unit", "num", "ce", "substack",
+    "xrightarrow", "xleftarrow",
+})
+
+_SI_PREFIXES = {
+    "yocto": "y", "zepto": "z", "atto": "a", "femto": "f", "pico": "p", "nano": "n", "micro": r"\mu ",
+    "milli": "m", "centi": "c", "deci": "d", "deca": "da", "deka": "da", "hecto": "h", "kilo": "k",
+    "mega": "M", "giga": "G", "tera": "T", "peta": "P", "exa": "E", "zetta": "Z", "yotta": "Y",
+}
+_SI_UNITS = {
+    "celsius": r"^{\circ}\mathrm{C}", "degreeCelsius": r"^{\circ}\mathrm{C}", "fahrenheit": r"^{\circ}\mathrm{F}",
+    "degree": r"^{\circ}", "ohm": r"\Omega", "angstrom": r"\text{Å}", "percent": r"\%",
+    "kilogram": "kg", "gram": "g", "metre": "m", "meter": "m", "second": "s", "ampere": "A", "kelvin": "K",
+    "mole": "mol", "candela": "cd", "newton": "N", "pascal": "Pa", "joule": "J", "watt": "W", "volt": "V",
+    "hertz": "Hz", "tesla": "T", "weber": "Wb", "farad": "F", "henry": "H", "siemens": "S", "coulomb": "C",
+    "litre": "L", "liter": "L", "minute": "min", "hour": "h", "day": "d", "tonne": "t", "hectare": "ha",
+    "electronvolt": "eV", "radian": "rad", "steradian": "sr", "lumen": "lm", "lux": "lx",
+    "becquerel": "Bq", "gray": "Gy", "sievert": "Sv", "katal": "kat", "bel": "B", "decibel": "dB",
+}
+
+_MSG_INCOMPLETE = "公式结构待完善，请检查参数或括号"
+_MSG_TOO_DEEP = "公式嵌套过深，请拆分后再插入"
+_MSG_STRAY_AMP = r"对齐符 & 只能用在矩阵或多行环境中，字符 & 请写成 \&"
+# Rows longer than this are split before MML2OMML.XSL (its cost grows quadratically with row length)
+_XSLT_ROW_LIMIT = 40
+_L2M_ERROR_MESSAGES = {
+    "DoubleSuperscriptsError": "上下标连续重叠，请加花括号如 x^{a^b}",
+    "DoubleSubscriptsError": "上下标连续重叠，请加花括号如 x^{a^b}",
+    "ExtraLeftOrMissingRightError": r"\left 与 \right 不匹配，请检查定界符",
+    "MissingEndError": r"矩阵或公式环境结构待完善，请检查 \begin 与 \end",
+    "InvalidAlignmentError": "数组列格式无效，只支持 l、c、r 和 |",
+}
+
+
+# Decompiler tables: upright names that are real LaTeX commands, and what counts as a function/operator atom
+_LATEX_FUNC_NAMES = frozenset({
+    "sin", "cos", "tan", "cot", "sec", "csc", "arcsin", "arccos", "arctan", "sinh", "cosh", "tanh", "coth",
+    "ln", "log", "lg", "exp", "lim", "lim sup", "lim inf", "max", "min", "sup", "inf", "det", "gcd", "Pr",
+    "hom", "ker", "dim", "deg", "arg", "inj lim", "proj lim",
+})
+_DECOMPILED_FUNC_RE = re.compile(
+    r"\\(?:operatorname\{[^{}]*\}|(?:"
+    + "|".join(sorted((n.replace(" ", "") for n in _LATEX_FUNC_NAMES), key=len, reverse=True))
+    + r")(?![A-Za-z]))(?:[_^]\{.*\})?"
+)
+_SCR_FONT_CMDS = {
+    "double-struck": r"\mathbb", "script": r"\mathcal", "fraktur": r"\mathfrak",
+    "sans-serif": r"\mathsf", "monospace": r"\mathtt",
+}
+
+
+@lru_cache(maxsize=1)
+def _catalog_symbol_commands() -> Dict[str, str]:
+    """`∅` -> `\\varnothing `: symbols of the completion catalog that latex2mathml maps to that very character."""
+    from latex2mathml.symbols_parser import convert_symbol
+    from wordtex.latex_catalog import BUILTIN_ITEMS
+
+    table: Dict[str, str] = {}
+    for item in BUILTIN_ITEMS:
+        code = convert_symbol(item.trigger) if item.snippet == item.trigger else None
+        if code and re.fullmatch(r"[0-9A-Fa-f]+", code):
+            table.setdefault(chr(int(code, 16)), item.trigger + " ")
+    return table
+
+
+class LatexSyntaxError(ValueError):
+    """LaTeX input that cannot be compiled; `str(exc)` is a Chinese message ready to show to the user."""
+
+
+def extract_group(s: str, pos: int, brackets: str = "{}") -> Optional[Tuple[str, int]]:
+    """Extract a balanced `{...}` (or `[...]`) argument starting at or after whitespace from `pos`.
+    An unclosed group extends to the end of the string."""
+    n = len(s)
+    i = pos
+    while i < n and s[i].isspace():
+        i += 1
+    if i >= n or s[i] != brackets[0]:
+        return None
+    depth = 1
+    start = j = i + 1
+    while j < n:
+        if s[j] == "\\" and j + 1 < n:
+            j += 2
+            continue
+        if s[j] == brackets[0]:
+            depth += 1
+        elif s[j] == brackets[1]:
+            depth -= 1
+            if depth == 0:
+                return s[start:j], j + 1
+        j += 1
+    return s[start:], n
+
+
+def _read_balanced(s: str, pos: int, token_re: re.Pattern, opening: str) -> int:
+    """Return the end offset of the construct opened at `pos` (`\\left...\\right`, `\\begin...\\end`)."""
+    depth = 0
+    for m in token_re.finditer(s, pos):
+        depth += 1 if m.group(1) == opening else -1
+        if depth == 0:
+            return m.end()
+    return len(s)
+
+
+_LEFT_RIGHT_SPAN_RE = re.compile(r"\\(left|right)(?![A-Za-z])\s*(?:\\[A-Za-z]+|\\.|.)?", re.DOTALL)
+_BEGIN_END_SPAN_RE = re.compile(r"\\(begin|end)\s*\{[^{}]*\}")
+
+
+def _read_tex_arg(s: str, pos: int, placeholder: Optional[str]) -> Optional[Tuple[str, int]]:
+    """Read one TeX macro argument at `pos` the way TeX does: a `{group}`, a command together with its own
+    arguments, or a single character. Returns `(argument without outer braces, end)` or None if it is missing."""
+    n = len(s)
+    i = pos
+    while i < n and s[i].isspace():
+        i += 1
+    if i >= n:
+        return None
+    grp = extract_group(s, i)
+    if grp is not None:
+        return normalize_tex_args(grp[0], placeholder), grp[1]
+    if s[i] != "\\":
+        if s[i] in "}&^_" or s[i] == ROW_BREAK:
+            return None
+        # While typing (`(\frac)`), punctuation after an unfinished command is not its argument
+        if placeholder is not None and not (s[i].isalnum() or s[i] == placeholder):
+            return None
+        return s[i], i + 1
+
+    m = re.compile(r"\\([A-Za-z]+|.)", re.DOTALL).match(s, i)
+    if m is None:
+        return None
+    name, end = m.group(1), m.end()
+    if name in ("right", "end", "hline", "cline", "middle", "\\"):
+        return None
+    if name in ("left", "begin"):
+        end = _read_balanced(s, i, _LEFT_RIGHT_SPAN_RE if name == "left" else _BEGIN_END_SPAN_RE, name)
+        return normalize_tex_args(s[i:end], placeholder), end
+    if name in _TEXT_CMDS:
+        text_grp = extract_group(s, end)
+        if text_grp is not None:
+            return f"\\{name}{{{text_grp[0]}}}", text_grp[1]
+    out = m.group(0)
+    if name in ("sqrt", "xrightarrow", "xleftarrow"):
+        opt = extract_group(s, end, "[]")
+        if opt is not None:
+            out += f"[{normalize_tex_args(opt[0], placeholder)}]"
+            end = opt[1]
+    for _ in range(2 if name in _TWO_ARG_CMDS else int(name in _ONE_ARG_CMDS)):
+        arg = _read_tex_arg(s, end, placeholder)
+        if arg is None:
+            if placeholder is None:
+                break
+            arg = placeholder, end
+        out += f"{{{arg[0] if arg[0].strip() else placeholder or arg[0]}}}"
+        end = arg[1]
+    return out, end
+
+
+_ARG_CMD_RE = re.compile(rf"\\(?:{'|'.join(sorted(_TWO_ARG_CMDS, key=len, reverse=True))}|sqrt)(?![A-Za-z])")
+
+
+def normalize_tex_args(s: str, placeholder: Optional[str] = None) -> str:
+    """Rewrite unbraced arguments of fraction/root/stack commands into explicit groups
+    (`\\frac\\pi8`, `\\sqrt\\frac12`, `\\frac\\mathrm{d}{x}`).
+
+    With `placeholder` (live preview of unfinished input), missing arguments are filled with it."""
+    out: list[str] = []
+    i = 0
+    while True:
+        m = _ARG_CMD_RE.search(s, i)
+        if m is None:
+            out.append(s[i:])
+            return "".join(out)
+        out.append(s[i : m.start()])
+        tex, i = _read_tex_arg(s, m.start(), placeholder) or (m.group(0), m.end())
+        out.append(tex)
+
+
+def _substitute_commands(s: str, table: Dict[str, str]) -> str:
+    """Replace whole `\\command` tokens in one pass, so `\\\\o` (row break + letter) is never touched."""
+    return re.sub(r"\\(?:[A-Za-z]+|.)", lambda m: table.get(m.group(0), m.group(0)), s, flags=re.DOTALL)
+
+
+_MACRO_NESTING_LIMIT = 8
+_MACRO_LENGTH_LIMIT = 20000
+
+
+def _insert_macro_body(body: str, m: re.Match) -> str:
+    """Keep `\\@ex` -> `\\epsilon x` apart instead of gluing it into `\\epsilonx`."""
+    glued = re.search(r"\\[A-Za-z]+$", body) and re.match(r"[A-Za-z]", m.string[m.end() :])
+    return f"{body} " if glued else body
+
+
+@lru_cache(maxsize=8)
+def _compile_macros(items: Tuple[Tuple[str, str], ...]) -> Tuple[re.Pattern, Dict[str, str]]:
+    """Build a one-pass matcher and the fully expanded body of every macro."""
+    macros = {k: v for k, v in items if len(k) > 1 and k.startswith("\\") and k != r"\\"}
+    # Longest names first to avoid prefix shadowing; names ending with a letter need a non-letter boundary
+    names = sorted(macros, key=len, reverse=True)
+    pattern = re.compile(
+        "|".join([r"\\\\", *(re.escape(k) + ("(?![A-Za-z])" if k[-1].isalpha() else "") for k in names)])
+    )
+    uses = {k: {m for m in pattern.findall(body) if m in macros} for k, body in macros.items()}
+    reach: Dict[str, Set[str]] = {}
+    for name in macros:
+        seen: Set[str] = set()
+        todo = [name]
+        while todo:
+            fresh = uses[todo.pop()] - seen
+            seen |= fresh
+            todo.extend(fresh)
+        reach[name] = seen
+
+    # A nested macro that leads back to a macro being expanded (`\vec` -> `\mathbf{\vec}`, swapped
+    # `\phi`/`\varphi`) means the original LaTeX command: keep it as written, so expansion always ends.
+    def _expand(name: str, active: frozenset) -> str:
+        def _sub(m: re.Match) -> str:
+            inner = m.group(0)
+            if inner not in macros or inner in active or reach[inner] & active or len(active) > _MACRO_NESTING_LIMIT:
+                return inner
+            return _insert_macro_body(_expand(inner, active | {inner}), m)
+
+        full = pattern.sub(_sub, macros[name])
+        return full if len(full) <= _MACRO_LENGTH_LIMIT else macros[name]
+
+    return pattern, {name: _expand(name, frozenset({name})) for name in macros}
 
 
 _CACHED_MML2OMML_XSL_BOX: list[Optional[Path]] = [None]
@@ -348,51 +667,36 @@ class OMMLEngine:
     def expand_macros(latex: str, macros: Dict[str, str] | None = None) -> str:
         if not macros:
             return latex
-        out = latex
-        # Sort longest macro names first to avoid prefix shadowing
-        for cmd in sorted(macros.keys(), key=len, reverse=True):
-            if not cmd.startswith("\\"):
-                continue
-            expansion = macros[cmd]
-            # If macro ends with ASCII letters, require non-letter boundary
-            if cmd[-1].isalpha():
-                pattern = re.escape(cmd) + r"(?![A-Za-z])"
-            else:
-                pattern = re.escape(cmd)
-            out = re.sub(pattern, lambda _m, rep=expansion: rep, out)
-        return out
+        pattern, bodies = _compile_macros(tuple(macros.items()))
 
-    @staticmethod
-    def _normalize_unbraced_frac_and_sqrt(s: str) -> str:
-        """Normalize TeX shorthand unbraced arguments such as `\\frac5{12}`, `\\frac{\\pi}8`,
-        `\\frac12`, `\\sqrt2`, and `\\sqrt\\pi` into explicit braced groups."""
-        # 1. \sqrt followed by digit, whitespace+letter, or single \command (excluding [optional])
-        s = re.sub(r"\\sqrt(?![A-Za-z])\s*([0-9])", r"\\sqrt{\1}", s)
-        s = re.sub(r"\\sqrt(?![A-Za-z])\s+([A-Za-z])", r"\\sqrt{\1}", s)
-        s = re.sub(r"\\sqrt(?![A-Za-z])\s*(\\[A-Za-z]+)(?![A-Za-z])", r"\\sqrt{\1}", s)
+        def _sub(m: re.Match) -> str:
+            body = bodies.get(m.group(0))
+            return m.group(0) if body is None else _insert_macro_body(body, m)
 
-        # 2. \frac first argument if unbraced: digit, whitespace+letter, or \command
-        s = re.sub(r"\\frac(?![A-Za-z])\s*([0-9])", r"\\frac{\1}", s)
-        s = re.sub(r"\\frac(?![A-Za-z])\s+([A-Za-z])", r"\\frac{\1}", s)
-        s = re.sub(r"\\frac(?![A-Za-z])\s*(\\[A-Za-z]+)(?![A-Za-z])", r"\\frac{\1}", s)
-
-        # 3. \frac{num} second argument if unbraced: digit, single letter, or \command
-        s = re.sub(r"(\\frac\{[^{}]*\})\s*([0-9A-Za-z])", r"\1{\2}", s)
-        s = re.sub(r"(\\frac\{[^{}]*\})\s*(\\[A-Za-z]+)(?![A-Za-z])", r"\1{\2}", s)
-        return s
+        return pattern.sub(_sub, latex)
 
     @staticmethod
     def _heal_left_right_delimiters(s: str) -> str:
         """Heal dangling `\\left` / `\\right` tokens without a delimiter and auto-balance
-        unmatched `\\left<d>` or `\\right<d>` so compilation never fails."""
+        unmatched `\\left<d>` or `\\right<d>` so compilation never fails. Delimiter aliases
+        (`<`, `\\lbrace`, `\\lbrack`) are rewritten to the spelling latex2mathml understands."""
+        s = re.sub(
+            r"(\\[bB]igg?[lmr]?)\s*([<>])",
+            lambda m: m.group(1) + (r"\langle " if m.group(2) == "<" else r"\rangle "),
+            s,
+        )
         if r"\left" not in s and r"\right" not in s:
             return s
 
+        aliases = {
+            "<": r"\langle ", ">": r"\rangle ", r"\lbrace": r"\{", r"\rbrace": r"\}", r"\lbrack": "[",
+            r"\rbrack": "]", r"\lparen": "(", r"\rparen": ")",
+        }
         out: list[str] = []
         i = 0
         n = len(s)
         balance = 0
-        lr_token_re = re.compile(r"\\(left|right)(?![A-Za-z])")
+        lr_token_re = re.compile(r"\\(left|right|middle)(?![A-Za-z])")
 
         while i < n:
             m = lr_token_re.search(s, i)
@@ -408,46 +712,19 @@ class OMMLEngine:
                 continue
             if kind == "left":
                 balance += 1
-                out.append(m.group(0))
-                out.append(dm.group(0))
-            else:
+            elif kind == "right":
                 if balance == 0:
                     out.insert(0, r"\left. ")
                 else:
                     balance -= 1
-                out.append(m.group(0))
-                out.append(dm.group(0))
+            out.append(m.group(0))
+            out.append(aliases.get(dm.group(0).strip(), dm.group(0)))
             i = m.end() + dm.end()
 
         joined = "".join(out).strip()
         if balance > 0:
             joined = joined + (r" \right." * balance)
         return joined or r"\,"
-
-    @staticmethod
-    def _extract_braced_group(s: str, pos: int) -> Optional[Tuple[str, int]]:
-        """Extract a balanced `{...}` argument starting at or after whitespace from `pos`."""
-        n = len(s)
-        i = pos
-        while i < n and s[i].isspace():
-            i += 1
-        if i >= n or s[i] != "{":
-            return None
-        depth = 1
-        start = i + 1
-        j = start
-        while j < n and depth > 0:
-            if s[j] == "\\" and j + 1 < n:
-                j += 2
-                continue
-            if s[j] == "{":
-                depth += 1
-            elif s[j] == "}":
-                depth -= 1
-                if depth == 0:
-                    return s[start:j], j + 1
-            j += 1
-        return s[start:], n
 
     @staticmethod
     def _format_si_number(num_str: str) -> str:
@@ -468,50 +745,42 @@ class OMMLEngine:
         if not u or u == "□":
             return u
 
-        si_macros = (
-            (r"\celsius", r"^{\circ}\mathrm{C}"),
-            (r"\fahrenheit", r"^{\circ}\mathrm{F}"),
-            (r"\ohm", r"\Omega"),
-            (r"\micro", r"\mu "),
-            (r"\angstrom", r"\text{Å}"),
-            (r"\degree", r"^{\circ}"),
-            (r"\percent", r"\%"),
-            (r"\per", "/"),
-            (r"\squared", "^{2}"),
-            (r"\cubed", "^{3}"),
-            (r"\kilogram", "kg"),
-            (r"\gram", "g"),
-            (r"\metre", "m"),
-            (r"\meter", "m"),
-            (r"\second", "s"),
-            (r"\ampere", "A"),
-            (r"\kelvin", "K"),
-            (r"\mole", "mol"),
-            (r"\candela", "cd"),
-            (r"\newton", "N"),
-            (r"\pascal", "Pa"),
-            (r"\joule", "J"),
-            (r"\watt", "W"),
-            (r"\volt", "V"),
-            (r"\hertz", "Hz"),
-            (r"\tesla", "T"),
-            (r"\weber", "Wb"),
-            (r"\farad", "F"),
-            (r"\henry", "H"),
-            (r"\siemens", "S"),
-            (r"\coulomb", "C"),
-            (r"\litre", "L"),
-            (r"\liter", "L"),
-            (r"\nano", "n"),
-            (r"\milli", "m"),
-            (r"\centi", "c"),
-            (r"\kilo", "k"),
-            (r"\mega", "M"),
-            (r"\giga", "G"),
-            (r"\tera", "T"),
-        )
-        for mac, rep in si_macros:
-            u = re.sub(re.escape(mac) + r"(?![A-Za-z])", lambda _m, r=rep: r, u)
+        # Look up every original `\command` once: prefixes glue to the next unit, adjacent units get a thin space
+        pieces: list[str] = []
+        pending_power = ""
+        after_unit = False
+        last = 0
+        for m in re.finditer(r"\\([A-Za-z]+)\s*", u):
+            literal = u[last : m.start()]
+            last = m.end()
+            pieces.append(literal)
+            after_unit = after_unit and not literal.strip()
+            name = m.group(1)
+            if name in _SI_PREFIXES or name in _SI_UNITS:
+                if after_unit:
+                    pieces.append(r"\,")
+                after_unit = name in _SI_UNITS
+                pieces.append(_SI_UNITS[name] if after_unit else _SI_PREFIXES[name])
+                if after_unit and pending_power:
+                    pieces.append(pending_power)
+                    pending_power = ""
+            elif name in ("square", "cubic"):
+                pending_power = "^{2}" if name == "square" else "^{3}"
+            elif name in ("squared", "cubed"):
+                pieces.append("^{2}" if name == "squared" else "^{3}")
+            elif name == "tothe":
+                pieces.append("^")
+            elif name == "per":
+                pieces.append("/")
+                after_unit = False
+            else:
+                pieces.append(m.group(0))
+                after_unit = False
+        # `\square m`: the power belongs to the literal unit that follows
+        tail = u[last:]
+        if pending_power:
+            tail = re.sub(r"^[A-Za-z]*", lambda m: m.group(0) + pending_power, tail, count=1)
+        u = "".join([*pieces, tail])
 
         # Inter-unit dot separator (`N.m`, `kg.m.s^{-2}`, `Pa.s`) -> `\cdot`
         u = re.sub(r"(?<=[A-Za-z0-9\}])\.(?=[A-Za-z\\])", r" \\cdot ", u)
@@ -529,7 +798,7 @@ class OMMLEngine:
                         j += 1
                     cmd = u[i:j]
                     if cmd in (r"\mathrm", r"\text", r"\mathbf"):
-                        grp = OMMLEngine._extract_braced_group(u, j)
+                        grp = extract_group(u, j)
                         if grp is not None:
                             out.append(f"{cmd}{{{grp[0]}}}")
                             i = grp[1]
@@ -642,7 +911,7 @@ class OMMLEngine:
                         j += 1
                     cmd = s[i:j]
                     if cmd in (r"\mathrm", r"\text", r"\mathbf"):
-                        grp = OMMLEngine._extract_braced_group(s, j)
+                        grp = extract_group(s, j)
                         if grp is not None:
                             out.append(f"{cmd}{{{grp[0]}}}")
                             i = grp[1]
@@ -662,7 +931,7 @@ class OMMLEngine:
                     continue
 
             if ch in "^_":
-                grp = OMMLEngine._extract_braced_group(s, i + 1)
+                grp = extract_group(s, i + 1)
                 if grp is not None:
                     out.append(f"{ch}{{{grp[0]}}}")
                     i = grp[1]
@@ -833,12 +1102,12 @@ class OMMLEngine:
                 kind = m.group(1)
                 cur = m.end()
                 if kind in ("SI", "qty"):
-                    g1 = OMMLEngine._extract_braced_group(s, cur)
+                    g1 = extract_group(s, cur)
                     if g1 is None:
                         out.append(m.group(0))
                         i = cur
                         continue
-                    g2 = OMMLEngine._extract_braced_group(s, g1[1])
+                    g2 = extract_group(s, g1[1])
                     val_tex = OMMLEngine._format_si_number(g1[0])
                     if g2 is None:
                         out.append(val_tex)
@@ -852,7 +1121,7 @@ class OMMLEngine:
                         i = g2[1]
                     changed = True
                 elif kind == "num":
-                    g1 = OMMLEngine._extract_braced_group(s, cur)
+                    g1 = extract_group(s, cur)
                     if g1 is None:
                         out.append(m.group(0))
                         i = cur
@@ -861,7 +1130,7 @@ class OMMLEngine:
                     i = g1[1]
                     changed = True
                 elif kind == "unit":
-                    g1 = OMMLEngine._extract_braced_group(s, cur)
+                    g1 = extract_group(s, cur)
                     if g1 is None:
                         out.append(m.group(0))
                         i = cur
@@ -870,7 +1139,7 @@ class OMMLEngine:
                     i = g1[1]
                     changed = True
                 elif kind == "ce":
-                    g1 = OMMLEngine._extract_braced_group(s, cur)
+                    g1 = extract_group(s, cur)
                     if g1 is None:
                         out.append(m.group(0))
                         i = cur
@@ -884,6 +1153,160 @@ class OMMLEngine:
         return s
 
     @staticmethod
+    def _compile_text(content: str, cmd: str, tokens: list[str]) -> str:
+        """Turn the argument of `\\text{...}` into literal sentinel tokens (escapes and accents resolved,
+        so `50\\%`, `R\\&D`, `a & b` never reach the math parser) plus the math parts it embeds (`$x_1$`)."""
+        out: list[str] = []
+        buf: list[str] = []
+
+        def _flush() -> None:
+            if buf:
+                tokens.append("".join(buf))
+                out.append(rf"\{cmd}{{{_UPRIGHT_PREFIX}{len(tokens) - 1}E}}")
+                buf.clear()
+
+        i = 0
+        n = len(content)
+        while i < n:
+            ch = content[i]
+            if ch == "$":
+                m_math = re.compile(r"((?:\\.|[^\\$])*)\$", re.DOTALL).match(content, i + 1)
+                if m_math is None:
+                    buf.append(ch)
+                    i += 1
+                    continue
+                _flush()
+                out.append(f"{{{OMMLEngine._extract_text(m_math.group(1), tokens)}}}")
+                i = m_math.end()
+                continue
+            if ch != "\\":
+                if ch not in "{}":
+                    buf.append("\u00a0" if ch == "~" or ch.isspace() else ch)
+                i += 1
+                continue
+
+            m_cmd = re.compile(r"\\([A-Za-z]+|.)", re.DOTALL).match(content, i)
+            if m_cmd is None:  # dangling backslash
+                break
+            name = m_cmd.group(1)
+            end = m_cmd.end()
+            if name.isalpha():
+                while end < n and content[end].isspace():
+                    end += 1
+            if name in "%&#$_{}":
+                buf.append(name)
+            elif name == "\\":
+                buf.append("\u00a0")
+            elif name in _TEXT_SPACES:
+                buf.append(_TEXT_SPACES[name])
+            elif name in _TEXT_ACCENTS and (not name.isalpha() or end > m_cmd.end() or content[end : end + 1] == "{"):
+                grp = extract_group(content, end) or (content[end : end + 1], end + 1)
+                base = re.sub(r"\\([ij])(?![A-Za-z])", r"\1", grp[0])
+                buf.append(unicodedata.normalize("NFC", base[:1] + _TEXT_ACCENTS[name] + base[1:]) if base else name)
+                end = grp[1]
+            elif name in _TEXT_SYMBOLS:
+                buf.append(_TEXT_SYMBOLS[name])
+            elif name in _TEXT_CMDS and content[end : end + 1] == "{":
+                _flush()
+                inner, end = extract_group(content, end)
+                inner_cmd = _TEXT_CMDS[name]
+                out.append(OMMLEngine._compile_text(inner, cmd if inner_cmd == "text" else inner_cmd, tokens))
+            else:
+                # Math symbols are tolerated inside text; unknown commands are reported by the math parser
+                _flush()
+                tex, end = _read_tex_arg(content, i, None) or (m_cmd.group(0), m_cmd.end())
+                out.append(OMMLEngine._extract_text(tex, tokens))
+            i = end
+        _flush()
+        if not out:
+            return r"\text{}"
+        return out[0] if len(out) == 1 else f"{{{''.join(out)}}}"
+
+    @staticmethod
+    def _extract_text(s: str, tokens: list[str]) -> str:
+        out: list[str] = []
+        i = 0
+        for m in re.finditer(r"\\\\|" + _TEXT_CMD_RE.pattern, s):
+            if m.start() < i or m.group(1) is None:
+                continue
+            content, end = extract_group(s, m.end())
+            out.append(s[i : m.start()])
+            i = end
+            if re.fullmatch(rf"{_UPRIGHT_PREFIX}\d+E", content):
+                out.append(s[m.start() : end])
+            else:
+                out.append(OMMLEngine._compile_text(content, _TEXT_CMDS[m.group(1)], tokens))
+        out.append(s[i:])
+        return "".join(out)
+
+    @staticmethod
+    def _strip_comments(s: str) -> str:
+        """Drop `% ...` comments that end with a line break; an unescaped `%` that would silently swallow
+        the rest of the formula (`50% + x`) is reported instead."""
+
+        def _sub(m: re.Match) -> str:
+            if m.group(0)[0] == "\\":
+                return m.group(0)
+            if m.group(0)[-1] not in "\r\n\v":
+                raise LatexSyntaxError(r"百分号请写成 \%，单独的 % 会注释掉后面的内容")
+            return ""
+
+        return re.sub(r"\\.|%[^\r\n\v]*[\r\n\v]*", _sub, s, flags=re.DOTALL)
+
+    @staticmethod
+    def _map_environments(s: str) -> str:
+        def _sub(m: re.Match) -> str:
+            kind, name = m.group(1), m.group(2)
+            pair = _ENVIRONMENTS.get(name)
+            if pair is None:
+                if not name or name == "□":
+                    raise LatexSyntaxError(_L2M_ERROR_MESSAGES["MissingEndError"])
+                body = s[m.end() :].split(rf"\end{{{name}}}", 1)[0]
+                if kind == "end" or not re.search(rf"{ROW_BREAK}|(?<!\\)&", body):
+                    # Single-line content survives as is; only rows and columns need a known environment
+                    return m.group(0)
+                close = difflib.get_close_matches(name, _ENVIRONMENTS, n=1)
+                raise LatexSyntaxError(f"未知环境 {name}" + (f"，是否指 {close[0]}？" if close else ""))
+            args = m.group(3) or ""
+            if kind == "end":
+                return pair[1] + args
+            if name in _ENV_VERTICAL_POS_ARG:
+                args = re.sub(r"^\s*\[[^\[\]]*\]", "", args)
+            if name in _ENV_COLUMN_COUNT_ARG:
+                args = re.sub(r"^\s*\{\s*\d*\s*\}", "", args)
+            if pair[0] == rf"\begin{{{name}}}" and (name == "array" or name.endswith("*")):
+                return pair[0] + args
+            # `{}` is an empty column spec: keeps latex2mathml from reading a leading `[a]` cell as one
+            return pair[0] + ("{}" if pair[0].endswith(("matrix}", "align*}", "cases}")) else "") + args
+
+        return re.sub(
+            r"\\(begin|end)\s*\{\s*([^{}]*?)\s*\}((?<=\})\s*(?:\[[^\[\]]*\])?\s*(?:\{\s*\d*\s*\})?)?", _sub, s
+        )
+
+    @staticmethod
+    def _extract_upright(s: str, tokens: list[str]) -> str:
+        """Capture \\operatorname{...} and simple \\mathrm{...} blocks so upright operator names (arg max, rank,
+        tr, Var) and single-letter \\mathrm{d}, \\mathrm{e}, \\mathrm{i} keep explicit upright styling in OMML."""
+        out: list[str] = []
+        i = 0
+        for m in re.finditer(r"\\(operatorname\*?|mathrm)(?![A-Za-z])", s):
+            grp = extract_group(s, m.end())
+            if m.start() < i or grp is None:
+                continue
+            out.append(s[i : m.start()])
+            i = grp[1]
+            literal = grp[0].strip() if m.group(1) != "mathrm" else grp[0]
+            if m.group(1) != "mathrm":
+                literal = re.sub(r"\\[,:;!]\s*|\\\s+|~", "\u2009", literal)
+            if literal.strip() and not re.search(rf"[\\_^{{}}&{ROW_BREAK}]", literal):
+                tokens.append(literal if m.group(1) != "mathrm" else re.sub(r"[\s~]", "\u00a0", literal))
+                out.append(rf"\text{{{_UPRIGHT_PREFIX}{len(tokens) - 1}E}}")
+            else:
+                out.append(rf"\mathrm{{{OMMLEngine._extract_upright(grp[0], tokens)}}}")
+        out.append(s[i:])
+        return "".join(out)
+
+    @staticmethod
     def normalize_latex(
         latex: str,
         macros: Dict[str, str] | None = None,
@@ -891,25 +1314,25 @@ class OMMLEngine:
     ) -> tuple[str, list[str]]:
         """Normalize LaTeX dialects before feeding into latex2mathml.
         Returns (normalized_latex, upright_tokens_table)."""
-        cleaned_in = (
-            latex.replace("\u200b", "")
-            .replace("\u200a", "")
-            .replace("\u2060", "")
-            .replace("\u2061", "")
-            .replace("\u2062", "")
-            .replace("\u2063", "")
-            .replace("\u2064", "")
-            .replace("\ufeff", "")
-        )
+        cleaned_in = re.sub(rf"[\u200b\u200a\u2060-\u2064\ufeff{ROW_BREAK}]", "", latex)
         s = OMMLEngine.strip_delimiters(cleaned_in)
         s = OMMLEngine.expand_macros(s, macros)
-        # Expand built-in catalog zero-hole shorthands (`\sumi`, `\limn`) so direct Ctrl+Enter / preview always works
-        s = re.sub(r"\\sumi(?![A-Za-z])", r"\\sum_{i=1}^{n}", s)
-        s = re.sub(r"\\limn(?![A-Za-z])", r"\\lim_{n \\to \\infty}", s)
-        s = OMMLEngine._expand_stem_domain_macros(s)
 
-        # Map \begin{align} / \begin{aligned} / \begin{split} -> \begin{align*} (never inject fake (1)/(2) numbers inside matrix!)
-        s = re.sub(r"\\(begin|end)\{(?:align|aligned|split)\}", r"\\\1{align*}", s)
+        # Literal text first, so nothing below can misread it as math
+        upright_tokens: list[str] = []
+        s = OMMLEngine._extract_text(s, upright_tokens)
+        s = OMMLEngine._strip_comments(s)
+
+        # Hide `\\` (with its optional `[4pt]` spacing) so `a\\text` is never misread as `\text`
+        s = _substitute_commands(s, {r"\\": ROW_BREAK})
+        s = re.sub(
+            rf"{ROW_BREAK}\*?\s*\[\s*[+-]?(?:\d+\.?\d*|\.\d+)\s*(?:pt|em|ex|mm|cm|in|pc|bp|mu|dd|cc|sp)\s*\]", ROW_BREAK, s
+        )
+        s = re.sub(r"\\label(?![A-Za-z])\s*(?:\{[^{}]*\})?|\\(?:nonumber|notag)(?![A-Za-z])", "", s)
+
+        s = OMMLEngine._expand_stem_domain_macros(s)
+        s = OMMLEngine._extract_text(s, upright_tokens)  # \text emitted by \ce / \SI
+        s = OMMLEngine._map_environments(s)
 
         # Rewrite \not=, \not\equiv, \not\in, etc. into single Unicode negated glyphs (zero <m:phant>!)
         for pat, rep in _NOT_NEGATION_REWRITES:
@@ -922,59 +1345,172 @@ class OMMLEngine:
         # so latex2mathml does not emit <mstyle scriptlevel="0"> (which breaks script scaling in MML2OMML)
         s = re.sub(r"\\(?:display|text|script|scriptscript)style(?![A-Za-z])\s*", "", s)
 
-        # Normalize \mbox{...} and \hbox{...} to \text{...} with ~ converted to non-breaking space
-        def _replace_textbox(match: re.Match) -> str:
-            inner = match.group(1).replace("~", "\u00a0").replace(r"\ ", "\u00a0")
-            return rf"\text{{{inner}}}"
-
-        s = re.sub(r"\\(?:mbox|hbox|text)\{([^{}]*)\}", _replace_textbox, s)
-
-        # Normalize common shorthands unsupported or quirky in strict parsers
-        s = re.sub(r"\\bm(?![A-Za-z])", r"\\boldsymbol", s)
+        # Normalize unbraced \frac5{12}, \frac\pi8, \sqrt\frac12, etc.
+        s = normalize_tex_args(s)
         if tag_explicit_dfrac:
             s = re.sub(r"\\dfrac\s*\{", "\\\\frac{\u2064", s)
         s = re.sub(r"\\dfrac(?![A-Za-z])", r"\\frac", s)
-        s = re.sub(r"\\tfrac(?![A-Za-z])", r"\\frac", s)
-        s = re.sub(r"\\dbinom(?![A-Za-z])", r"\\binom", s)
-        s = re.sub(r"\\tbinom(?![A-Za-z])", r"\\binom", s)
-        s = re.sub(r"\\implies(?![A-Za-z])", r"\\Longrightarrow", s)
-        s = re.sub(r"\\iff(?![A-Za-z])", r"\\Longleftrightarrow", s)
 
-        # Normalize AMS / LaTeX symbols not natively mapped by latex2mathml
-        for cmd, rep in _LATEX_CMD_FALLBACKS:
-            pattern = re.escape(cmd) + (r"(?![A-Za-z])" if cmd[-1].isalpha() else "")
-            s = re.sub(pattern, lambda _m, r=rep: r, s)
+        # Normalize shorthands and AMS / LaTeX symbols not natively mapped by latex2mathml
+        s = _substitute_commands(s, _LATEX_CMD_FALLBACKS)
+        s = OMMLEngine._extract_upright(s, upright_tokens)
+        return s.replace(ROW_BREAK, r"\\ ").strip(), upright_tokens
 
-        # Normalize unbraced \frac5{12}, \frac{\pi}8, \sqrt2, etc.
-        s = OMMLEngine._normalize_unbraced_frac_and_sqrt(s)
+    @staticmethod
+    def _check_unknown_commands(mml_root: ET._Element, macros: Dict[str, str] | None) -> None:
+        """latex2mathml passes unknown commands through as text; report them instead of inserting `\\foo`."""
+        for el in mml_root.iter():
+            txt = (el.text or "").strip()
+            m = re.search(r"\\[A-Za-z]+", txt)
+            if m is None or txt in _DELIM_MO_ESCAPES:
+                continue
+            if m.group(0) in (r"\begin", r"\end"):
+                raise LatexSyntaxError(_L2M_ERROR_MESSAGES["MissingEndError"])
+            if m.group(0) in (r"\SI", r"\qty", r"\unit", r"\num", r"\ce"):
+                raise LatexSyntaxError(f"{m.group(0)} 缺少花括号参数")
+            from wordtex.latex_catalog import build_catalog, suggest_closest_command
 
-        # Capture \operatorname{...} and simple \mathrm{...} blocks so upright operator names
-        # (arg max, rank, tr, Var) and single-letter \mathrm{d}, \mathrm{e}, \mathrm{i}
-        # preserve explicit upright styling in MathML/OMML
-        upright_tokens: list[str] = []
+            suggestion = suggest_closest_command(m.group(0), build_catalog(macros))
+            hint = f"，是否指 {suggestion}？" if suggestion and suggestion != m.group(0) else ""
+            raise LatexSyntaxError(f"未知命令 {m.group(0)}{hint}")
 
-        def _replace_operatorname(match: re.Match) -> str:
-            raw_op = match.group(1).strip()
-            cleaned = re.sub(r"\\[,:;!]\s*|\\\s+", "\u2009", raw_op)
-            cleaned = cleaned.replace("~", "\u2009")
-            if cleaned and not re.search(r"\\[A-Za-z]", cleaned):
-                idx = len(upright_tokens)
-                upright_tokens.append(cleaned)
-                return rf"\text{{{_UPRIGHT_PREFIX}{idx}E}}"
-            return rf"\mathrm{{{raw_op}}}"
+    @classmethod
+    def latex_to_mathml(
+        cls,
+        latex: str,
+        macros: Dict[str, str] | None = None,
+        *,
+        display: bool = True,
+        display_style: bool = True,
+        tag_explicit_dfrac: bool = False,
+        known_macros: Dict[str, str] | None = None,
+    ) -> ET._Element:
+        """Parse LaTeX into post-processed MathML, shared by insertion and the live preview.
 
-        s = re.sub(r"\\operatorname\*?\{([^{}]*)\}", _replace_operatorname, s)
+        `known_macros` are macros already expanded by the caller, used only for typo suggestions.
+        Raises `LatexSyntaxError` for anything that cannot be compiled."""
+        norm_latex = ""
+        try:
+            norm_latex, upright_tokens = cls.normalize_latex(latex, macros, tag_explicit_dfrac)
+            if not norm_latex:
+                raise LatexSyntaxError("LaTeX 公式内容为空")
+            # Control symbols latex2mathml would split into a lone backslash plus the character
+            bad = re.search(r"\\[^A-Za-z\s\\\[\]{}!,:>;|_%#$&]", re.sub(r"\\\\", "", norm_latex))
+            if bad:
+                raise LatexSyntaxError(f"未知命令 {bad.group(0)}")
+            mml_str = l2m.convert(norm_latex, display="block" if display else "inline")
+            mml_root = ET.fromstring(mml_str.encode("utf-8"))
+            cls._check_unknown_commands(mml_root, macros or known_macros)
+            cls._postprocess_mathml(mml_root, upright_tokens, display_style=display_style)
+            return mml_root
+        except LatexSyntaxError:
+            raise
+        except RecursionError as exc:
+            raise LatexSyntaxError(_MSG_TOO_DEEP) from exc
+        except ET.XMLSyntaxError as exc:
+            if "depth" in str(exc):
+                raise LatexSyntaxError(_MSG_TOO_DEEP) from exc
+            stray_amp = re.search(r"(?<!\\)&", norm_latex)
+            raise LatexSyntaxError(_MSG_STRAY_AMP if stray_amp else _MSG_INCOMPLETE) from exc
+        except Exception as exc:
+            raise LatexSyntaxError(_L2M_ERROR_MESSAGES.get(type(exc).__name__, _MSG_INCOMPLETE)) from exc
 
-        def _replace_mathrm(match: re.Match) -> str:
-            content = match.group(1)
-            if content and re.fullmatch(r"[A-Za-z0-9]+", content):
-                idx = len(upright_tokens)
-                upright_tokens.append(content)
-                return rf"\text{{{_UPRIGHT_PREFIX}{idx}E}}"
-            return rf"\text{{{content}}}"
+    @staticmethod
+    def _fences_to_mfenced(mml_root: ET._Element) -> None:
+        """Rewrite rows enclosed by stretchy delimiters (`\\left. ... \\right|`, `\\bigl\\langle ... \\bigr\\rangle`)
+        into `<mfenced>`. MML2OMML.XSL only recognizes a few bracket characters on plain rows: it drops the
+        content or the stretching when one side is empty, and treats inner operators as separators."""
 
-        s = re.sub(r"\\mathrm\{([^{}]*)\}", _replace_mathrm, s)
-        return s, upright_tokens
+        def _is_fence(el: ET._Element, form: str, chars: str) -> bool:
+            return (
+                ET.QName(el).localname == "mo"
+                and el.get("fence") == "true"
+                and el.get("stretchy") == "true"
+                and (el.get("form") == form or (not el.get("form") and (el.text or "").strip() in chars.split()))
+            )
+
+        for row in list(mml_root.iter()):
+            if ET.QName(row).localname not in ("mrow", "mtd", "mstyle", "msqrt", "menclose") or len(row) < 2:
+                continue
+            kids = list(row)
+            if not (
+                _is_fence(kids[0], "prefix", "( [ { | ‖ ⟨ ⌊ ⌈ ⟦ ⟮ ⌜ ⌞")
+                and _is_fence(kids[-1], "postfix", ") ] } | ‖ ⟩ ⌋ ⌉ ⟧ ⟯ ⌝ ⌟")
+            ):
+                continue
+            inner = kids[1:-1]
+            middles = [
+                k for k in inner
+                if ET.QName(k).localname == "mo" and k.get("fence") == "true" and k.get("lspace") == "0.05em"
+            ]
+            seps = {(k.text or "").strip() for k in middles}
+            fenced = ET.Element(f"{{{MML_NS}}}mfenced")
+            fenced.set("open", (kids[0].text or "").strip())
+            fenced.set("close", (kids[-1].text or "").strip())
+            fenced.set("separators", seps.pop() if len(seps) == 1 else "")
+            part = ET.SubElement(fenced, f"{{{MML_NS}}}mrow")
+            for k in inner:
+                if k in middles and fenced.get("separators"):
+                    part = ET.SubElement(fenced, f"{{{MML_NS}}}mrow")
+                else:
+                    part.append(k)
+            row.remove(kids[0])
+            row.remove(kids[-1])
+            for k in list(row):
+                row.remove(k)
+            row.append(fenced)
+
+    @staticmethod
+    def _chunk_long_rows(mml_root: ET._Element) -> None:
+        """Split long rows into nested `<mrow>` chunks before MML2OMML.XSL, whose templates rescan all siblings
+        for every token (1000 terms took ~9 s). Chunks are padded with empty rows so the stylesheet never
+        mistakes one for a fenced group or fraction, and never separate an n-ary operator from its operand."""
+        openers, closers = "([{<⌊⌈⟦]|‖", ")]}>⌋⌉⟧[|‖"
+        scripts = {"msub", "msup", "msubsup", "munder", "mover", "munderover"}
+        tokens = {"mi", "mn", "mo", "ms", "mtext"}
+
+        def _mo(el: ET._Element) -> str:
+            return (el.text or "").strip() if ET.QName(el).localname == "mo" else ""
+
+        for row in list(mml_root.iter()):
+            if ET.QName(row).localname not in ("mrow", "mtd", "msqrt", "menclose") or len(row) <= _XSLT_ROW_LIMIT:
+                continue
+            kids = list(row)
+            # Same rule as the stylesheet's FFenced template: keep the outer fence visible to it
+            first, last = _mo(kids[0]), _mo(kids[-1])
+            first = first if first and first in openers else ""
+            last = last if last and last in closers else ""
+            direct = {_mo(k) for k in kids}
+            if ET.QName(row).localname == "mrow" and (
+                (first and last and closers[openers.index(first)] == last)
+                or (first and not last and closers[openers.index(first)] not in direct)
+                or (last and not first and openers[closers.index(last)] not in direct)
+            ):
+                kids = kids[1 if first else 0 : -1 if last else None]
+            start = 0
+            in_operand = False
+            for pos in range(1, len(kids) + 1):
+                prev = kids[pos - 1]
+                prev_ln = ET.QName(prev).localname
+                nxt_ln = ET.QName(kids[pos]).localname if pos < len(kids) else ""
+                # The stylesheet pulls the whole token run after an n-ary operator into its <m:e>
+                if prev_ln == "mstyle" or (prev_ln in scripts and len(prev) and _mo(prev[0])):
+                    in_operand = True
+                elif not (in_operand and prev_ln in tokens and nxt_ln in tokens):
+                    in_operand = False
+                size = pos - start
+                if pos < len(kids) and (
+                    size < _XSLT_ROW_LIMIT // 2 or (in_operand and size < _XSLT_ROW_LIMIT * 4)
+                ):
+                    continue
+                chunk = ET.Element(f"{{{MML_NS}}}mrow")
+                row.insert(row.index(kids[start]), chunk)
+                ET.SubElement(chunk, f"{{{MML_NS}}}mrow")
+                ET.SubElement(chunk, f"{{{MML_NS}}}mrow")
+                for k in kids[start:pos]:
+                    chunk.append(k)
+                ET.SubElement(chunk, f"{{{MML_NS}}}mrow")
+                start = pos
 
     @staticmethod
     def _postprocess_mathml(
@@ -1107,7 +1643,7 @@ class OMMLEngine:
                     txt_c = (ch.text or "").strip()
                     is_stretchy = ch.get("stretchy") == "true" or ch.get("fence") == "true"
                     form_c = ch.get("form") or ""
-                    if not is_stretchy and not form_c:
+                    if (not is_stretchy and not form_c) or ch.get("lspace") == "0.05em":  # \middle stays inside
                         continue
                     is_open = form_c == "prefix" or (not form_c and txt_c in open_brackets and txt_c not in ("|", "‖", "\u2016"))
                     is_close = form_c == "postfix" or (not form_c and txt_c in close_brackets and txt_c not in ("|", "‖", "\u2016"))
@@ -1882,20 +2418,18 @@ class OMMLEngine:
             re.search(r"\\dfrac(?![A-Za-z])", latex or "")
         )
 
-        norm_latex, upright_tokens = self.normalize_latex(
+        use_display_style = display or effective_display_style
+        mml_root = self.latex_to_mathml(
             latex,
             macros,
+            display=display,
+            display_style=use_display_style,
             tag_explicit_dfrac=tag_dfrac,
         )
-        if not norm_latex:
-            raise ValueError("LaTeX 公式内容为空")
-
-        use_display_style = display or effective_display_style
-        mml_str = l2m.convert(norm_latex, display="block" if display else "inline")
-        mml_root = ET.fromstring(mml_str.encode("utf-8"))
-        self._postprocess_mathml(mml_root, upright_tokens, display_style=use_display_style)
+        self._fences_to_mfenced(mml_root)
 
         if self._xslt is not None:
+            self._chunk_long_rows(mml_root)
             omml_doc = self._xslt(mml_root)
             omml_root = omml_doc.getroot()
         else:
@@ -1996,13 +2530,12 @@ class OMMLEngine:
         embed_metadata: bool = True,
         font_size_pt: float | None = 12.0,
         display_math_style: bool = False,
-        use_sdt_wrapper: bool = False,
         axmath_display_style: Optional[bool] = None,
         strip_nary_height_strut: bool = False,
     ) -> str:
         """Build a complete Word `pkg:package` XML string ready for `Range.InsertXML()`.
 
-        By default (`use_sdt_wrapper=False`), emits a 100% pure native `<w:p><m:oMath>...</m:oMath></w:p>`
+        Emits a 100% pure native `<w:p><m:oMath>...</m:oMath></w:p>`
         (or centered `<m:oMathPara>`) with ZERO `<w:sdt>` Content Control wrapper and ZERO stray whitespace
         inside `<w:p>`, embedding `<!--wordtex:v1:...-->` as an XML comment in `<w:body>` when
         `embed_metadata=True`.
@@ -2031,30 +2564,12 @@ class OMMLEngine:
         else:
             omml_xml = ET.tostring(omml_node, encoding="unicode")
 
-        if embed_metadata:
-            tag_val = self.encode_latex_tag(raw_clean)
-            if use_sdt_wrapper:
-                sdt_xml = (
-                    f'<w:sdt><w:sdtPr><w:alias w:val="WordTeX"/><w:tag w:val="{tag_val}"/>'
-                    f'<w15:appearance w15:val="hidden"/></w:sdtPr>'
-                    f"<w:sdtContent>{omml_xml}</w:sdtContent></w:sdt>"
-                )
-                if display:
-                    body_content = f'<w:p><w:pPr><w:jc w:val="center"/></w:pPr>{sdt_xml}</w:p>'
-                else:
-                    body_content = f"<w:p>{sdt_xml}</w:p>"
-            else:
-                if display:
-                    body_content = (
-                        f'<!--{tag_val}--><w:p><w:pPr><w:jc w:val="center"/></w:pPr>{omml_xml}</w:p>'
-                    )
-                else:
-                    body_content = f"<!--{tag_val}--><w:p>{omml_xml}</w:p>"
+        if display:
+            body_content = f'<w:p><w:pPr><w:jc w:val="center"/></w:pPr>{omml_xml}</w:p>'
         else:
-            if display:
-                body_content = f'<w:p><w:pPr><w:jc w:val="center"/></w:pPr>{omml_xml}</w:p>'
-            else:
-                body_content = f"<w:p>{omml_xml}</w:p>"
+            body_content = f"<w:p>{omml_xml}</w:p>"
+        if embed_metadata:
+            body_content = f"<!--{self.encode_latex_tag(raw_clean)}-->{body_content}"
 
         pkg = f"""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <pkg:package xmlns:pkg="{PKG_NS}">
@@ -2089,18 +2604,6 @@ class OMMLEngine:
             return cls.decode_latex_tag(match_attr.group(1))
         return None
 
-    @staticmethod
-    def restyle_word_openxml_font(
-        word_open_xml: str,
-        math_font: str,
-        font_size_pt: float | None = None,
-    ) -> str:
-        """Rewrite all `<m:r>` math runs and `<m:ctrlPr>` properties in a `WordOpenXML`
-        document package to `math_font` (and optional `font_size_pt`)."""
-        root = ET.fromstring(word_open_xml.encode("utf-8"))
-        OMMLEngine.inject_math_font(root, math_font, font_size_pt=font_size_pt)
-        return ET.tostring(root, encoding="unicode")
-
     @classmethod
     def omml_to_latex_fallback(cls, word_open_xml: str) -> Optional[str]:
         """Best-effort structural OMML -> LaTeX decompiler for legacy Word equations
@@ -2123,19 +2626,26 @@ class OMMLEngine:
     def _decompile_omml_node(cls, node: ET._Element) -> str:
         tag = ET.QName(node).localname
 
-        if tag.endswith("Pr") or tag == "phant":
+        if tag == "phant":
+            # Hidden phantoms only reserve space; Word's "smash" phantoms still show their content
+            show = node.find(f"{{{M_NS}}}phantPr/{{{M_NS}}}show")
+            if show is not None and show.get(f"{{{M_NS}}}val") in ("0", "off", "false"):
+                return ""
+            return cls._decompile_children(node)
+
+        if tag.endswith("Pr"):
             return ""
 
-        if tag == "eqArr" and cls._is_invisible_height_strut_eqarr(node):
-            return ""
+        if tag == "eqArr":
+            if cls._is_invisible_height_strut_eqarr(node):
+                return ""
+            return cls._decompile_table(node)
 
         if tag in ("oMath", "oMathPara", "e", "num", "den", "sub", "sup", "deg", "lim", "fName"):
-            return "".join(cls._decompile_omml_node(ch) for ch in node)
+            return cls._decompile_children(node)
 
         if tag == "r":
-            t_el = node.find(f"{{{M_NS}}}t")
-            txt = (t_el.text or "") if t_el is not None else ""
-            return cls._unicode_math_to_latex(txt)
+            return cls._decompile_run(node)
 
         if tag == "f":
             fpr = node.find(f"{{{M_NS}}}fPr")
@@ -2160,34 +2670,8 @@ class OMMLEngine:
                 return rf"\sqrt[{deg_s}]{{{e_s}}}"
             return rf"\sqrt{{{e_s}}}"
 
-        if tag == "sSup":
-            e = node.find(f"{{{M_NS}}}e")
-            sup = node.find(f"{{{M_NS}}}sup")
-            e_raw = cls._decompile_omml_node(e) if e is not None else ""
-            sup_s = cls._decompile_omml_node(sup) if sup is not None else ""
-            if not e_raw.strip() and not sup_s.strip():
-                return ""
-            return f"{cls._wrap_atom(e_raw)}^{{{sup_s}}}"
-
-        if tag == "sSub":
-            e = node.find(f"{{{M_NS}}}e")
-            sub = node.find(f"{{{M_NS}}}sub")
-            e_raw = cls._decompile_omml_node(e) if e is not None else ""
-            sub_s = cls._decompile_omml_node(sub) if sub is not None else ""
-            if not e_raw.strip() and not sub_s.strip():
-                return ""
-            return f"{cls._wrap_atom(e_raw)}_{{{sub_s}}}"
-
-        if tag == "sSubSup":
-            e = node.find(f"{{{M_NS}}}e")
-            sub = node.find(f"{{{M_NS}}}sub")
-            sup = node.find(f"{{{M_NS}}}sup")
-            e_raw = cls._decompile_omml_node(e) if e is not None else ""
-            sub_s = cls._decompile_omml_node(sub) if sub is not None else ""
-            sup_s = cls._decompile_omml_node(sup) if sup is not None else ""
-            if not e_raw.strip() and not sub_s.strip() and not sup_s.strip():
-                return ""
-            return f"{cls._wrap_atom(e_raw)}_{{{sub_s}}}^{{{sup_s}}}"
+        if tag in ("sSup", "sSub", "sSubSup", "sPre"):
+            return cls._decompile_scripts(node)
 
         if tag == "nary":
             npr = node.find(f"{{{M_NS}}}naryPr")
@@ -2221,130 +2705,284 @@ class OMMLEngine:
                 if e_el is not None:
                     end = e_el.get(f"{{{M_NS}}}val", ")")
             inner_e = [ch for ch in node if ET.QName(ch).localname == "e"]
-            # Check if single child is a matrix <m:m>
-            if len(inner_e) == 1:
-                m_child = inner_e[0].find(f"{{{M_NS}}}m")
-                if m_child is not None and len(inner_e[0]) == 1:
-                    rows_tex = cls._decompile_matrix_rows(m_child)
-                    env_map = {
-                        ("[", "]"): "bmatrix",
-                        ("(", ")"): "pmatrix",
-                        ("|", "|"): "vmatrix",
-                        ("‖", "‖"): "Vmatrix",
-                        ("{", "}"): "Bmatrix",
-                        ("{", ""): "cases",
-                    }
-                    env = env_map.get((beg, end))
-                    if env:
-                        return rf"\begin{{{env}}} {rows_tex} \end{{{env}}}"
-            body = ", ".join(cls._decompile_omml_node(ch) for ch in inner_e)
-            l_delim = r"\{" if beg == "{" else (beg or ".")
-            r_delim = r"\}" if end == "}" else (end or ".")
-            return rf"\left{l_delim} {body} \right{r_delim}"
+            if len(inner_e) == 1 and len(inner_e[0]) == 1 and ET.QName(inner_e[0][0]).localname in ("m", "eqArr"):
+                return cls._decompile_table(inner_e[0][0], beg, end)
+            sep_el = dpr.find(f"{{{M_NS}}}sepChr") if dpr is not None else None
+            sep = sep_el.get(f"{{{M_NS}}}val", "") if sep_el is not None else "|"
+            joint = rf" \middle{cls._delim_to_latex(sep)} " if sep in ("|", "‖") else cls._unicode_math_to_latex(sep)
+            body = joint.join(cls._decompile_omml_node(ch).strip() for ch in inner_e)
+            # Word stores \binom as a bar-less fraction inside parentheses
+            if (beg, end) == ("(", ")") and re.fullmatch(r"\\binom\{.*\}", body) and len(inner_e[0]) == 1:
+                return body
+            return rf"\left{cls._delim_to_latex(beg)} {body} \right{cls._delim_to_latex(end)}"
 
         if tag == "m":
-            rows_tex = cls._decompile_matrix_rows(node)
-            return rf"\begin{{matrix}} {rows_tex} \end{{matrix}}"
+            return cls._decompile_table(node)
+
+        if tag == "borderBox":
+            pr = node.find(f"{{{M_NS}}}borderBoxPr")
+            flags = {
+                ET.QName(el).localname for el in (pr if pr is not None else ())
+                if el.get(f"{{{M_NS}}}val", "on") not in ("0", "off", "false")
+            }
+            e = node.find(f"{{{M_NS}}}e")
+            e_s = cls._decompile_omml_node(e).strip() if e is not None else ""
+            if {"strikeBLTR", "strikeTLBR"} <= flags:
+                e_s = rf"\xcancel{{{e_s}}}"
+            elif "strikeBLTR" in flags:
+                e_s = rf"\cancel{{{e_s}}}"
+            elif "strikeTLBR" in flags:
+                e_s = rf"\bcancel{{{e_s}}}"
+            return e_s if {"hideTop", "hideBot", "hideLeft", "hideRight"} <= flags else rf"\boxed{{{e_s}}}"
 
         if tag == "acc":
-            chr_el = node.find(f".//{{{M_NS}}}chr")
+            chr_el = node.find(f"{{{M_NS}}}accPr/{{{M_NS}}}chr")
             acc_char = chr_el.get(f"{{{M_NS}}}val", "\u0302") if chr_el is not None else "\u0302"
             e = node.find(f"{{{M_NS}}}e")
-            e_s = cls._decompile_omml_node(e) if e is not None else ""
+            e_s = cls._decompile_omml_node(e).strip() if e is not None else ""
             acc_map = {
-                "\u0302": r"\hat",
-                "\u02c6": r"\hat",
-                "^": r"\hat",
-                "\u0304": r"\bar",
-                "\u0305": r"\overline",
-                "\u20d7": r"\vec",
-                "\u20d6": r"\overleftarrow",
-                "\u0303": r"\tilde",
-                "\u02dc": r"\tilde",
-                "~": r"\tilde",
-                "\u0307": r"\dot",
-                "\u0308": r"\ddot",
-                "\u0306": r"\breve",
-                "\u02d8": r"\breve",
-                "\u030c": r"\check",
-                "\u02c7": r"\check",
-                "\u0300": r"\grave",
-                "\u0301": r"\acute",
+                "\u0302": r"\hat", "\u02c6": r"\hat", "^": r"\hat",
+                "\u0303": r"\tilde", "\u02dc": r"\tilde", "~": r"\tilde",
+                "\u20d7": r"\vec", "\u2192": r"\vec",
+                "\u20d6": r"\overleftarrow", "\u2190": r"\overleftarrow",
+                "\u0304": r"\bar", "\u00af": r"\bar", "\u0305": r"\overline",
+                "\u0307": r"\dot", "\u02d9": r"\dot", "\u0308": r"\ddot", "\u00a8": r"\ddot",
+                "\u20db": r"\dddot", "\u20dc": r"\ddddot",
+                "\u0306": r"\breve", "\u02d8": r"\breve", "\u030c": r"\check", "\u02c7": r"\check",
+                "\u0300": r"\grave", "`": r"\grave", "\u0301": r"\acute", "\u00b4": r"\acute",
+                "\u030a": r"\mathring", "\u02da": r"\mathring",
             }
-            cmd = acc_map.get(acc_char, r"\hat")
+            cmd = acc_map.get(acc_char)
+            if cmd is None:
+                return rf"\overset{{{cls._unicode_math_to_latex(acc_char).strip()}}}{{{e_s}}}"
+            if cls._visible_length(e) > 1:
+                cmd = {
+                    r"\hat": r"\widehat", r"\tilde": r"\widetilde", r"\vec": r"\overrightarrow", r"\bar": r"\overline",
+                }.get(cmd, cmd)
             return rf"{cmd}{{{e_s}}}"
 
         if tag == "groupChr":
-            chr_el = node.find(f".//{{{M_NS}}}chr")
-            pos_el = node.find(f".//{{{M_NS}}}pos")
-            ch_val = chr_el.get(f"{{{M_NS}}}val", "") if chr_el is not None else ""
+            chr_el = node.find(f"{{{M_NS}}}groupChrPr/{{{M_NS}}}chr")
+            pos_el = node.find(f"{{{M_NS}}}groupChrPr/{{{M_NS}}}pos")
+            ch_val = chr_el.get(f"{{{M_NS}}}val", "") if chr_el is not None else "\u23df"
             pos_val = pos_el.get(f"{{{M_NS}}}val", "bot") if pos_el is not None else "bot"
             e = node.find(f"{{{M_NS}}}e")
             e_s = cls._decompile_omml_node(e) if e is not None else ""
-            if ch_val == "\u23de" or pos_val == "top":
-                return rf"\overbrace{{{e_s}}}"
-            return rf"\underbrace{{{e_s}}}"
+            if ch_val in ("\u23de", "\u23df"):
+                return rf"\{'overbrace' if ch_val == chr(0x23DE) else 'underbrace'}{{{e_s}}}"
+            stack = "overset" if pos_val == "top" else "underset"
+            return rf"\{stack}{{{cls._unicode_math_to_latex(ch_val).strip()}}}{{{e_s}}}"
 
         if tag == "bar":
-            bar_pr = node.find(f"{{{M_NS}}}barPr")
-            pos_el = bar_pr.find(f"{{{M_NS}}}pos") if bar_pr is not None else None
-            pos_val = pos_el.get(f"{{{M_NS}}}val", "top") if pos_el is not None else "top"
+            pos_el = node.find(f"{{{M_NS}}}barPr/{{{M_NS}}}pos")
+            pos_val = pos_el.get(f"{{{M_NS}}}val", "bot") if pos_el is not None else "bot"
             e = node.find(f"{{{M_NS}}}e")
-            e_s = cls._decompile_omml_node(e) if e is not None else ""
+            e_s = cls._decompile_omml_node(e).strip() if e is not None else ""
             if pos_val == "bot":
                 return rf"\underline{{{e_s}}}"
-            return rf"\overline{{{e_s}}}" if len(e_s.strip()) > 1 else rf"\bar{{{e_s}}}"
+            return rf"\overline{{{e_s}}}" if cls._visible_length(e) > 1 else rf"\bar{{{e_s}}}"
 
-        if tag == "limLow":
+        if tag in ("limLow", "limUpp"):
             e = node.find(f"{{{M_NS}}}e")
             lim = node.find(f"{{{M_NS}}}lim")
             e_s = cls._decompile_omml_node(e).strip() if e is not None else ""
             lim_s = cls._decompile_omml_node(lim).strip() if lim is not None else ""
-            if e_s in ("lim", "max", "min", "sup", "inf", "det", "gcd", "Pr", "hom", "ker", "dim", "arg"):
+            if e_s in _LATEX_FUNC_NAMES:  # Word may store the name without an upright style
                 e_s = "\\" + e_s
-            return rf"{e_s}_{{{lim_s}}}" if lim_s else e_s
-
-        if tag == "limUpp":
-            e = node.find(f"{{{M_NS}}}e")
-            lim = node.find(f"{{{M_NS}}}lim")
-            e_s = cls._decompile_omml_node(e).strip() if e is not None else ""
-            lim_s = cls._decompile_omml_node(lim).strip() if lim is not None else ""
-            if lim_s in ("^", "\u02c6", "\u0302"):
-                return rf"\hat{{{e_s}}}" if len(e_s) <= 1 else rf"\widehat{{{e_s}}}"
-            if lim_s in ("~", "\u02dc", "\u0303"):
-                return rf"\tilde{{{e_s}}}" if len(e_s) <= 1 else rf"\widetilde{{{e_s}}}"
-            return rf"{e_s}^{{{lim_s}}}" if lim_s else e_s
+            if not lim_s:
+                return e_s
+            raw_lim = "".join(lim.itertext()).strip()
+            if tag == "limUpp" and raw_lim in ("^", "\u02c6", "\u0302", "~", "\u02dc", "\u0303"):
+                cmd = "hat" if raw_lim in ("^", "\u02c6", "\u0302") else "tilde"
+                return rf"\{cmd if cls._visible_length(e) <= 1 else 'wide' + cmd}{{{e_s}}}"
+            takes_limits = _DECOMPILED_FUNC_RE.fullmatch(e_s) or re.match(r"\\(?:over|under)brace\{", e_s)
+            if takes_limits or (e is not None and next(e.iter(f"{{{M_NS}}}nary"), None) is not None):
+                return f"{e_s}{'_' if tag == 'limLow' else '^'}{{{lim_s}}}"
+            return rf"\{'underset' if tag == 'limLow' else 'overset'}{{{lim_s}}}{{{e_s}}}"
 
         if tag == "func":
             fn = node.find(f"{{{M_NS}}}fName")
             e = node.find(f"{{{M_NS}}}e")
             fn_s = cls._decompile_omml_node(fn).strip() if fn is not None else ""
             e_s = cls._decompile_omml_node(e) if e is not None else ""
-            if fn_s in ("sin", "cos", "tan", "ln", "log", "exp", "lim", "max", "min", "sup", "inf", "det"):
+            if fn_s in _LATEX_FUNC_NAMES:
                 fn_s = "\\" + fn_s
             return f"{fn_s} {e_s}"
 
         # Generic fallback: concatenate child nodes
-        return "".join(cls._decompile_omml_node(ch) for ch in node if not ET.QName(ch).localname.endswith("Pr"))
+        return cls._decompile_children(node)
 
     @classmethod
-    def _decompile_matrix_rows(cls, m_node: ET._Element) -> str:
-        rows = []
-        for mr in m_node.findall(f"{{{M_NS}}}mr"):
-            cells = [cls._decompile_omml_node(e) for e in mr.findall(f"{{{M_NS}}}e")]
-            rows.append(" & ".join(cells))
-        return r" \\ ".join(rows)
+    def _decompile_children(cls, node: ET._Element, align_marks: bool = False) -> str:
+        """Join the LaTeX of all children, keeping `\\int` and a following letter apart and dropping the
+        thin space the compiler inserts after named functions."""
+        out = ""
+        after_func = False
+        for ch in node:
+            part = cls._decompile_run(ch, align_marks) if ET.QName(ch).localname == "r" else cls._decompile_omml_node(ch)
+            if not part:
+                continue
+            if after_func and part.startswith(r"\,"):
+                part = " " + part[2:]
+            if re.search(r"\\[A-Za-z]+$", out) and part[0].isalpha():
+                out += " "
+            out += part
+            after_func = _DECOMPILED_FUNC_RE.fullmatch(part.strip()) is not None
+        return out
+
+    @classmethod
+    def _decompile_run(cls, run: ET._Element, align_marks: bool = False) -> str:
+        txt = "".join(t.text or "" for t in run.findall(f"{{{M_NS}}}t"))
+        txt = re.sub("[\u200b\u200a\u2060-\u2064\ufeff]", "", txt)
+        if not txt:
+            return ""
+        pr = run.find(f"{{{M_NS}}}rPr")
+        sty = scr = None
+        is_text = False
+        if pr is not None:
+            nor = pr.find(f"{{{M_NS}}}nor")
+            is_text = nor is not None and nor.get(f"{{{M_NS}}}val") not in ("0", "off", "false")
+            sty, scr = (
+                el.get(f"{{{M_NS}}}val") if (el := pr.find(f"{{{M_NS}}}{name}")) is not None else None
+                for name in ("sty", "scr")
+            )
+
+        lead, core, trail = re.fullmatch("([\u2009\u2005\u2003]*)(.*?)([\u2009\u2005\u2003]*)", txt, re.DOTALL).groups()
+        if is_text or sty == "p":
+            name = re.sub("[\u2006\u2009]", " ", core)
+            if name in _LATEX_FUNC_NAMES:
+                body = "\\" + name.replace(" ", "") + " "
+            elif name in _NAMED_FUNC_OPS:
+                body = rf"\operatorname{{{name.replace(' ', chr(92) + ',')}}}"
+            elif re.fullmatch(r"[A-Za-z]+[A-Za-z0-9]*", core):
+                body = rf"\mathrm{{{core}}}"
+            elif is_text and core:
+                escaped = re.sub(r"[%&#$_{}]", r"\\\g<0>", core.replace("\\", "\0"))
+                for ch, tex in {
+                    "\0": r"\textbackslash{}", "~": r"\textasciitilde{}", "\u00a0": " ",
+                    "\u2009": r"\,", "\u2005": r"\;", "\u2003": r"\quad ",
+                }.items():
+                    escaped = escaped.replace(ch, tex)
+                body = rf"\text{{{escaped}}}"
+            else:
+                body = cls._unicode_math_to_latex(core, align_marks)
+            if trail and body.endswith(" ") or trail and body.startswith(r"\operatorname"):
+                trail = trail.replace("\u2009", "", 1)
+                body = body.rstrip() + " "
+        else:
+            body = cls._unicode_math_to_latex(core, align_marks)
+            font = _SCR_FONT_CMDS.get(scr or "") or {"b": r"\mathbf", "bi": r"\boldsymbol"}.get(sty or "")
+            if font and re.search(r"\w", core):
+                body = f"{font}{{{body.strip()}}}"
+        return cls._unicode_math_to_latex(lead) + body + cls._unicode_math_to_latex(trail)
+
+    @staticmethod
+    def _visible_length(node: Optional[ET._Element]) -> int:
+        return 0 if node is None else len(re.sub("[\\s\u2061]", "", "".join(node.itertext())))
+
+    @classmethod
+    def _decompile_scripts(cls, node: ET._Element) -> str:
+        base, sub, sup = (
+            cls._decompile_omml_node(el).strip() if (el := node.find(f"{{{M_NS}}}{name}")) is not None else ""
+            for name in ("e", "sub", "sup")
+        )
+        if not (base or sub or sup):
+            return ""
+        out = "{}" if ET.QName(node).localname == "sPre" else cls._wrap_atom(base)
+        primes = re.fullmatch(r"(?:\\prime\s*)+", sup)
+        if primes:
+            out += "'" * sup.count(r"\prime")
+        if sub:
+            out += f"_{{{sub}}}"
+        if sup and not primes:
+            out += f"^{{{sup}}}"
+        return out + base if ET.QName(node).localname == "sPre" else out
+
+    @classmethod
+    def _decompile_table(cls, node: ET._Element, beg: str = "", end: str = "") -> str:
+        """Decompile `<m:m>` / `<m:eqArr>`, folding surrounding delimiters into the matching environment."""
+        if ET.QName(node).localname == "eqArr":
+            rows = [cls._decompile_children(e, align_marks=True).strip() for e in node.findall(f"{{{M_NS}}}e")]
+            aligned = any(re.search(r"(?<!\\)&", r) for r in rows)
+            aligns = ""
+        else:
+            rows = [
+                " & ".join(cls._decompile_omml_node(e) for e in mr.findall(f"{{{M_NS}}}e"))
+                for mr in node.findall(f"{{{M_NS}}}mr")
+            ]
+            aligned = False
+            aligns = "".join(
+                (mc.find(f".//{{{M_NS}}}mcJc").get(f"{{{M_NS}}}val", "center")[:1]
+                 if mc.find(f".//{{{M_NS}}}mcJc") is not None else "c")
+                * int(mc.find(f".//{{{M_NS}}}count").get(f"{{{M_NS}}}val", "1")
+                      if mc.find(f".//{{{M_NS}}}count") is not None else 1)
+                for mc in node.iterfind(f"{{{M_NS}}}mPr/{{{M_NS}}}mcs/{{{M_NS}}}mc")
+            )
+        body = r" \\ ".join(rows)
+        env = {
+            ("", ""): "matrix", ("[", "]"): "bmatrix", ("(", ")"): "pmatrix", ("|", "|"): "vmatrix",
+            ("‖", "‖"): "Vmatrix", ("{", "}"): "Bmatrix",
+        }.get((beg, end))
+        if (beg, end) == ("{", "") and not aligned and not set(aligns) - {"l"}:
+            return rf"\begin{{cases}} {body} \end{{cases}}"
+        if aligned:
+            env, table = None, rf"\begin{{aligned}} {body} \end{{aligned}}"
+        elif set(aligns) - {"c"}:
+            spec = "".join(a if a in "lcr" else "c" for a in aligns)
+            env, table = None, rf"\begin{{array}}{{{spec}}} {body} \end{{array}}"
+        else:
+            table = rf"\begin{{matrix}} {body} \end{{matrix}}"
+        if env:
+            return rf"\begin{{{env}}} {body} \end{{{env}}}"
+        if not beg and not end:
+            return table
+        return rf"\left{cls._delim_to_latex(beg)} {table} \right{cls._delim_to_latex(end)}"
+
+    @staticmethod
+    def _delim_to_latex(ch: str) -> str:
+        if not ch:
+            return "."
+        if ch in "()[]|/<>":
+            return ch
+        return next((cmd for cmd, char in _DELIM_MO_ESCAPES.items() if char == ch), ch)
 
     @staticmethod
     def _wrap_atom(s: str) -> str:
         s = s.strip()
-        if len(s) <= 1 or re.fullmatch(r"\\[A-Za-z]+", s):
+        if len(s) == 1 or re.fullmatch(r"\\(?:[A-Za-z]+(?:\{[^{}]*\})?|[^A-Za-z])", s):
             return s
         return f"{{{s}}}"
 
     @staticmethod
-    def _unicode_math_to_latex(text: str) -> str:
+    def _styled_char_to_latex(ch: str) -> Optional[str]:
+        """`𝑥` -> `x`, `𝐱` -> `\\mathbf{x}`, `ℝ` -> `\\mathbb{R}`, `𝛂` -> `\\boldsymbol{\\alpha}`."""
+        if ch == "\u210e":  # ℎ fills the gap in the italic alphabet
+            return "h"
+        name = unicodedata.name(ch, "")
+        plain = unicodedata.normalize("NFKC", ch)
+        is_math = name.startswith("MATHEMATICAL ")
+        if len(plain) != 1 or plain == ch or not (is_math or 0x2102 <= ord(ch) <= 0x2134) or ch == "\u2113":
+            return None
+        style = name.removeprefix("MATHEMATICAL ")
+        for prefix, cmd in (
+            ("DOUBLE-STRUCK", r"\mathbb"), ("BOLD SCRIPT", r"\mathcal"), ("SCRIPT", r"\mathcal"),
+            ("BOLD FRAKTUR", r"\mathfrak"), ("FRAKTUR", r"\mathfrak"), ("BLACK-LETTER", r"\mathfrak"),
+            ("SANS-SERIF", r"\mathsf"), ("MONOSPACE", r"\mathtt"), ("BOLD ITALIC", r"\boldsymbol"),
+            ("BOLD", r"\mathbf" if plain.isascii() else r"\boldsymbol"), ("ITALIC", ""),
+        ):
+            if style.startswith(prefix):
+                base = OMMLEngine._unicode_math_to_latex(plain)
+                return f"{cmd}{{{base.strip()}}}" if cmd else base
+        return None
+
+    @staticmethod
+    def _unicode_math_to_latex(text: str, align_marks: bool = False) -> str:
         symbol_map = {
+            "%": r"\%", "&": "&" if align_marks else r"\&", "#": r"\#", "$": r"\$", "_": r"\_",
+            "{": r"\{", "}": r"\}", "\\": r"\backslash ", "~": r"\sim ", "−": "-", "\u00a0": r"\ ",
+            "′": r"\prime ", "″": r"\prime\prime ", "‴": r"\prime\prime\prime ",
+            "⨌": r"\iiiint", "∐": r"\coprod", "⨆": r"\bigsqcup", "⋁": r"\bigvee", "⋀": r"\bigwedge",
+            "⨀": r"\bigodot", "⨂": r"\bigotimes", "⨁": r"\bigoplus", "⨄": r"\biguplus",
             "α": r"\alpha ", "β": r"\beta ", "γ": r"\gamma ", "δ": r"\delta ",
             "ϵ": r"\epsilon ", "ε": r"\varepsilon ", "ζ": r"\zeta ", "η": r"\eta ",
             "θ": r"\theta ", "κ": r"\kappa ", "λ": r"\lambda ", "μ": r"\mu ",
@@ -2363,20 +3001,21 @@ class OMMLEngine:
             "∈": r" \in ", "∉": r" \notin ", "⊂": r" \subset ", "⊆": r" \subseteq ",
             "∪": r" \cup ", "∩": r" \cap ", "⋃": r"\bigcup", "⋂": r"\bigcap", "∀": r"\forall ", "∃": r"\exists ",
             "→": r" \to ", "⇒": r" \Rightarrow ", "⇔": r" \Leftrightarrow ",
-            "ℝ": r"\mathbb{R}", "ℕ": r"\mathbb{N}", "ℤ": r"\mathbb{Z}",
-            "ℚ": r"\mathbb{Q}", "ℂ": r"\mathbb{C}", "𝔼": r"\mathbb{E}", "ℒ": r"\mathcal{L}",
         }
         combining_acc_map = {
             "\u20d7": r"\vec",
             "\u20d6": r"\overleftarrow",
             "\u0307": r"\dot",
             "\u0308": r"\ddot",
+            "\u20db": r"\dddot",
+            "\u20dc": r"\ddddot",
             "\u0302": r"\hat",
             "\u0303": r"\tilde",
             "\u0300": r"\grave",
             "\u0301": r"\acute",
             "\u0306": r"\breve",
             "\u030c": r"\check",
+            "\u030a": r"\mathring",
         }
         cleaned = text.replace("\u200b", "").replace("\u200a", "").replace("\u2060", "").replace("\ufeff", "")
         out: list[str] = []
@@ -2384,16 +3023,16 @@ class OMMLEngine:
             if ch in combining_acc_map and out:
                 prev = out.pop().strip()
                 out.append(rf"{combining_acc_map[ch]}{{{prev}}}")
-            elif ch in ("\u2009", "\u2005"):
-                out.append(" ")
+            elif ch == "\u2009":
+                out.append(r"\,")
+            elif ch == "\u2005":
+                out.append(r"\;")
             elif ch == "\u2003":
                 out.append(r" \quad ")
             elif ch in symbol_map:
                 out.append(symbol_map[ch])
-            elif 0x1D400 <= ord(ch) <= 0x1D419:
-                out.append(rf"\mathbf{{{chr(ord('A') + ord(ch) - 0x1D400)}}}")
-            elif 0x1D41A <= ord(ch) <= 0x1D433:
-                out.append(rf"\mathbf{{{chr(ord('a') + ord(ch) - 0x1D41A)}}}")
-            else:
+            elif ch.isascii():
                 out.append(ch)
+            else:
+                out.append(OMMLEngine._styled_char_to_latex(ch) or _catalog_symbol_commands().get(ch, ch))
         return "".join(out)

@@ -1,0 +1,14 @@
+# Exact contents of the bundled runtime (CPython 3.12, win_amd64), including indirect dependencies.
+# Upgraded by hand: change the version, then copy the wheel's SHA-256 from https://pypi.org/pypi/<name>/<version>/json
+PyQt5==5.15.11 \
+    --hash=sha256:bdde598a3bb95022131a5c9ea62e0a96bd6fb28932cc1619fd7ba211531b7517
+PyQt5-Qt5==5.15.2 \
+    --hash=sha256:750b78e4dba6bdf1607febedc08738e318ea09e9b10aea9ff0d73073f11f6962
+PyQt5-sip==12.20.2 \
+    --hash=sha256:3a6e205c517cd7b76eeed9f92ea67f06dce39157a15e247330542fdddabe1873
+pywin32==312 \
+    --hash=sha256:b457f6d628a47e8a7346ce22acb7e1a46a4a78b52e1d17e1af56871bd19a93bc
+lxml==6.2.1 \
+    --hash=sha256:104de12ae0c6fae326225dd5f4b04e73226378acab0e4656b151515a7ab8fff7
+latex2mathml==3.81.1 \
+    --hash=sha256:c337668441b71c819b6733905a8058ba9a9d767bae11a0c5fdacb3aff31361bd

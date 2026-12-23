@@ -604,15 +604,39 @@ def _convert_node(node: ET._Element) -> List[ET._Element]:
         open_ch = node.get("open", "(")
         close_ch = node.get("close", ")")
         sep_ch = node.get("separators", ",")
-        return [_make_delim_node(open_ch, close_ch, _convert_children(list(node)), sep_chr=sep_ch if len(node) > 1 else "")]
+        kids = list(node)
+        d = _make_delim_node(
+            open_ch,
+            close_ch,
+            _convert_node(kids[0]) if kids else [],
+            sep_chr=sep_ch[:1] if len(kids) > 1 else "",
+        )
+        for kid in kids[1:]:
+            _append_converted_arg(d, "e", kid)
+        return [d]
 
     if ln == "mtable":
         return [_convert_mtable(node)]
 
     if ln == "menclose":
         notation = (node.get("notation") or "longdiv").lower().split()
-        if any(tok in notation for tok in ("box", "roundedbox")):
+        is_box = any(tok in notation for tok in ("box", "roundedbox"))
+        strikes = [
+            tag
+            for name, tag in (
+                ("horizontalstrike", "strikeH"),
+                ("updiagonalstrike", "strikeBLTR"),
+                ("downdiagonalstrike", "strikeTLBR"),
+            )
+            if name in notation
+        ]
+        if is_box or strikes:
             bb = ET.Element(_q("borderBox"))
+            if strikes:
+                bpr = ET.SubElement(bb, _q("borderBoxPr"))
+                hidden = [] if is_box else ["hideTop", "hideBot", "hideLeft", "hideRight"]
+                for tag in (*hidden, *strikes):
+                    ET.SubElement(bpr, _q(tag)).set(_q("val"), "1")
             e = ET.SubElement(bb, _q("e"))
             for cn in _convert_children(list(node)):
                 e.append(cn)

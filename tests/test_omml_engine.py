@@ -59,17 +59,9 @@ def test_legacy_omml_fallback_decompiler(use_fallback_only):
 
 
 @pytest.mark.parametrize("use_fallback_only", ENGINE_MODES)
-def test_restyle_word_openxml_font(use_fallback_only):
-    eng = OMMLEngine(use_fallback_only=use_fallback_only)
-    pkg = eng.build_word_openxml(r"\sum_{i=1}^n x_i", math_font="Cambria Math")
-    restyled = eng.restyle_word_openxml_font(pkg, "Latin Modern Math")
-    assert 'w:ascii="Latin Modern Math"' in restyled
-    assert 'w:ascii="Cambria Math"' not in restyled
-
-
-@pytest.mark.parametrize("use_fallback_only", ENGINE_MODES)
 def test_zero_phantom_digits_and_full_catalog_compilation(use_fallback_only):
     import re
+    import unicodedata
     import lxml.etree as ET
     from wordtex.latex_catalog import build_catalog
     from wordtex.omml_engine import M_NS
@@ -101,16 +93,27 @@ def test_zero_phantom_digits_and_full_catalog_compilation(use_fallback_only):
                 emitted_digits.extend(re.findall(r"[0-9]", mt.text or ""))
             assert emitted_digits == expected_digits, f"Digit mismatch for {tex}: {emitted_digits} != {expected_digits}"
 
-    # 2. Exhaustive compile check across ALL 540+ catalog items (zero exceptions, zero phantoms, zero raw leaks)
+    # 2. Exhaustive compile check across ALL 540+ catalog items (zero exceptions, zero phantoms, zero raw leaks,
+    #    and every letter/digit the user filled into a template shows up in the output)
     catalog = build_catalog(DEFAULT_MACROS)
     assert len(catalog) >= 525
     for item in catalog:
         s = item.snippet.replace("$0", "")
         s = re.sub(r"\$\{(\d+):([^{}]*)\}", lambda m: m.group(2) or "a", s)
+        # Not content: array column specs, and environment names typed by the user
+        structural = {m.group(1) for m in re.finditer(r"\\(?:begin|end)\{\$(\d+)\}", s)}
+        filled = [
+            "abcdefgh"[(int(m.group(1)) - 1) % 8]
+            for m in re.finditer(r"\$(\d+)", s)
+            if m.group(1) not in structural
+        ]
         s = re.sub(r"\$(\d+)", lambda m: "abcdefgh"[(int(m.group(1)) - 1) % 8], s)
         xml = eng.build_word_openxml(s, macros=DEFAULT_MACROS, display=False)
         root = ET.fromstring(xml.encode("utf-8"))
         assert len(list(root.iter(f"{{{M_NS}}}phant"))) == 0, f"Phantom in catalog {item.trigger}"
+        joined = unicodedata.normalize("NFKD", "".join(mt.text or "" for mt in root.iter(f"{{{M_NS}}}t")))
+        for ch in set(filled):
+            assert joined.count(ch) >= filled.count(ch), f"{ch!r} lost for {item.trigger}: {s} -> {joined!r}"
         for mt in root.iter(f"{{{M_NS}}}t"):
             txt = mt.text or ""
             assert "WTXUPR" not in txt

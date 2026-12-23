@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "WordTeX"
-version = "0.3.1"
+dynamic = ["version"]
 description = "Type LaTeX in Microsoft Word with VS Code-style autocomplete, live preview, and native OpenType LaTeX math fonts."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -24,7 +24,7 @@ dependencies = [
     "PyQt5>=5.15.0",
     "pywin32>=306",
     "lxml>=5.0.0",
-    "latex2mathml>=3.77.0",
+    "latex2mathml>=3.81.1",
 ]
 
 [project.urls]
@@ -37,6 +37,9 @@ WordTeX = "wordtex.__main__:main"
 
 [project.gui-scripts]
 WordTeX-gui = "wordtex.__main__:main"
+
+[tool.setuptools.dynamic]
+version = { attr = "wordtex.__version__" }
 
 [tool.setuptools.packages.find]
 include = ["wordtex*"]

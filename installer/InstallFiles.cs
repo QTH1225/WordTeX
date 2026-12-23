@@ -1,0 +1,827 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.ComTypes;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading;
+using System.Web.Script.Serialization;
+
+namespace WordTeXSetup
+{
+    public sealed class PayloadEntry
+    {
+        public string Path { get; set; }
+        public string Sha256 { get; set; }
+    }
+
+    public sealed class PayloadManifest
+    {
+        public string Version { get; set; }
+        public List<PayloadEntry> Files { get; set; }
+    }
+
+    public sealed class SwitchUnit
+    {
+        public string Rel { get; set; }
+        public bool IsDir { get; set; }
+        public bool HadOld { get; set; }
+        public bool HasNew { get; set; }
+    }
+
+    public enum InstallTargetKind
+    {
+        Available,      // missing, empty, or only holds config kept by an earlier uninstall
+        ExistingWordTeX,
+        SourceRepository,
+        Foreign
+    }
+
+    /// <summary>
+    /// Shortcut files through the Unicode shell interface. WScript.Shell converts paths to the ANSI code
+    /// page and fails for names it cannot represent, e.g. Chinese ones on an English Windows.
+    /// </summary>
+    public static class ShellShortcut
+    {
+        [ComImport, Guid("00021401-0000-0000-C000-000000000046")]
+        private class ShellLink { }
+
+        // Only the methods up to the last one used; their order is the COM vtable order
+        [ComImport, Guid("000214F9-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IShellLinkW
+        {
+            void GetPath([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder file, int size, IntPtr findData, uint flags);
+            void GetIDList(out IntPtr idList);
+            void SetIDList(IntPtr idList);
+            void GetDescription([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder text, int size);
+            void SetDescription([MarshalAs(UnmanagedType.LPWStr)] string text);
+            void GetWorkingDirectory([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder dir, int size);
+            void SetWorkingDirectory([MarshalAs(UnmanagedType.LPWStr)] string dir);
+            void GetArguments([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder args, int size);
+            void SetArguments([MarshalAs(UnmanagedType.LPWStr)] string args);
+            void GetHotkey(out short hotkey);
+            void SetHotkey(short hotkey);
+            void GetShowCmd(out int showCmd);
+            void SetShowCmd(int showCmd);
+            void GetIconLocation([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder icon, int size, out int index);
+            void SetIconLocation([MarshalAs(UnmanagedType.LPWStr)] string icon, int index);
+            void SetRelativePath([MarshalAs(UnmanagedType.LPWStr)] string path, uint reserved);
+            void Resolve(IntPtr window, uint flags);
+            void SetPath([MarshalAs(UnmanagedType.LPWStr)] string file);
+        }
+
+        public static void Create(string shortcutPath, string target, string workDir, string icon, string description)
+        {
+            object obj = new ShellLink();
+            try
+            {
+                var link = (IShellLinkW)obj;
+                link.SetPath(target);
+                link.SetWorkingDirectory(workDir);
+                if (!string.IsNullOrEmpty(icon) && File.Exists(icon)) link.SetIconLocation(icon, 0);
+                link.SetDescription(description);
+                ((IPersistFile)obj).Save(shortcutPath, true);
+            }
+            finally { Marshal.ReleaseComObject(obj); }
+        }
+
+        /// <summary>Target path of an existing shortcut, or "" when it has none.</summary>
+        public static string GetTarget(string shortcutPath)
+        {
+            object obj = new ShellLink();
+            try
+            {
+                ((IPersistFile)obj).Load(shortcutPath, 0);
+                var path = new StringBuilder(1024);
+                ((IShellLinkW)obj).GetPath(path, path.Capacity, IntPtr.Zero, 0);
+                return path.ToString();
+            }
+            finally { Marshal.ReleaseComObject(obj); }
+        }
+    }
+
+    /// <summary>
+    /// File-only part of install / upgrade / uninstall: no registry, process, or UI access, so every
+    /// operation can be tested against a temporary directory. Nothing here follows directory links.
+    /// Public because scripts/install.ps1 and the tests load this file with Add-Type.
+    /// </summary>
+    public static class InstallFiles
+    {
+        public const string ManifestName = "installed_manifest.json";
+        public const string PointerName = "data_location.json";
+        // Short fixed names inside the install dir: same volume for atomic renames, few extra
+        // characters towards MAX_PATH, and recoverable by the next run after a power loss.
+        public const string StageName = ".wtx-new";
+        public const string BackupName = ".wtx-old";
+        public const string JournalName = ".wtx-switch.json";
+
+        public static int MoveAttempts = 40;
+        public static int MoveDelayMs = 250;
+
+        private static readonly string[] OwnedDirs = { "wordtex", "runtime" };
+
+        // Names shipped by 0.3.x (0.3.0 wrote no manifest at all, and a 0.3.0 -> 0.3.1 upgrade left
+        // the 0.3.0 demo assets behind without recording them).
+        private static readonly string[] KnownFiles =
+        {
+            "WordTeX.exe", "Uninstall.exe", "WordTeX.Setup.exe", "WordTeX.pyw", "run_WordTeX.bat",
+            "Install.cmd", "Uninstall.cmd", "scripts/install.ps1", "installer/InstallFiles.cs", "runtime.json", ManifestName,
+            "docs/assets/popup-preview.png", "docs/assets/popup-xref.png",
+            "docs/assets/settings-about.png", "docs/assets/settings-general.png",
+            "docs/assets/settings-macros.png", "docs/assets/settings-shortcuts.png",
+            "docs/assets/settings-typography.png", "docs/assets/sponsor-qr.jpg",
+            "docs/assets/wordtex-cover-16x9.png", "docs/assets/wordtex-cover-4x3.png",
+            "docs/assets/wordtex-demo.gif", "docs/assets/wordtex-demo.mp4",
+            "docs/assets/wordtex-logo.ico", "docs/assets/wordtex-logo.png"
+        };
+
+        // Shipped too, but generic enough that they are only trusted when no manifest exists.
+        private static readonly string[] KnownGenericFiles =
+        {
+            "README.md", "LICENSE", "requirements.txt", "pyproject.toml"
+        };
+
+        private static readonly string[] OwnConfigPatterns =
+        {
+            "config.json", "config.json.bak*", "usage.json", "usage.json.bak*",
+            "wordtex-logo.ico", "wordtex.log", "wordtex.log.*", "wordtex_launch.log", ".wtx_probe_*"
+        };
+
+        // ---- Paths ---------------------------------------------------------------------------
+
+        public static string NormalizeDir(string path)
+        {
+            string full = Path.GetFullPath(path.Trim());
+            string root = Path.GetPathRoot(full);
+            return string.Equals(full, root, StringComparison.OrdinalIgnoreCase)
+                ? full
+                : full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        }
+
+        public static bool SamePath(string a, string b)
+        {
+            try { return string.Equals(NormalizeDir(a), NormalizeDir(b), StringComparison.OrdinalIgnoreCase); }
+            catch { return false; }
+        }
+
+        public static bool IsInside(string path, string dir)
+        {
+            string prefix = NormalizeDir(dir).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            return Path.GetFullPath(path).StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static string ResolveUnder(string root, string rel)
+        {
+            // Checked right here rather than through IsInside, so that static analysis can follow it too
+            string prefix = NormalizeDir(root).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            string full = Path.GetFullPath(Path.Combine(root, rel.Replace('/', Path.DirectorySeparatorChar)));
+            if (!full.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("安装清单包含越界路径：" + rel);
+            return full;
+        }
+
+        /// <summary>
+        /// Used by the scripts instead of Get-FileHash, which Windows PowerShell 5.1 cannot find when it
+        /// inherits the module path of PowerShell 7 (e.g. Install.cmd started from a pwsh terminal).
+        /// </summary>
+        public static string Sha256Hex(string path)
+        {
+            using (var sha = SHA256.Create())
+            using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                return string.Concat(sha.ComputeHash(fs).Select(b => b.ToString("x2")));
+        }
+
+        private static string RelativeTo(string root, string full)
+        {
+            string prefix = NormalizeDir(root).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            return Path.GetFullPath(full).Substring(prefix.Length).Replace('\\', '/');
+        }
+
+        public static bool IsLink(string path)
+        {
+            try { return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0; }
+            catch { return false; }
+        }
+
+        private static bool HasLinkedParent(string root, string full)
+        {
+            string dir = Path.GetDirectoryName(full);
+            while (!string.IsNullOrEmpty(dir) && IsInside(dir, root))
+            {
+                if (IsLink(dir)) return true;
+                dir = Path.GetDirectoryName(dir);
+            }
+            return false;
+        }
+
+        private static bool IsProtected(string rel)
+        {
+            return rel.StartsWith("config/", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(rel, "config", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(rel, PointerName, StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static bool IsUnder(string rel, string topDir)
+        {
+            return rel.StartsWith(topDir + "/", StringComparison.OrdinalIgnoreCase);
+        }
+
+        // ---- Install state -------------------------------------------------------------------
+
+        public static PayloadManifest ReadInstalledManifest(string root)
+        {
+            try
+            {
+                string path = Path.Combine(root, ManifestName);
+                if (!File.Exists(path)) return null;
+                var m = new JavaScriptSerializer { MaxJsonLength = int.MaxValue }
+                    .Deserialize<PayloadManifest>(File.ReadAllText(path, Encoding.UTF8));
+                return (m != null && m.Files != null) ? m : null;
+            }
+            catch { return null; }
+        }
+
+        private static HashSet<string> ManifestPaths(PayloadManifest manifest)
+        {
+            var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (manifest != null && manifest.Files != null)
+                foreach (var f in manifest.Files)
+                    if (f != null && !string.IsNullOrEmpty(f.Path)) set.Add(f.Path.Replace('\\', '/'));
+            return set;
+        }
+
+        /// <summary>Directory recorded in data_location.json, or null when unset or missing on disk.</summary>
+        public static string ResolveDataDir(string root)
+        {
+            try
+            {
+                string ptr = Path.Combine(root, PointerName);
+                if (!File.Exists(ptr)) return null;
+                var dict = new JavaScriptSerializer()
+                    .Deserialize<Dictionary<string, object>>(File.ReadAllText(ptr, Encoding.UTF8));
+                if (dict == null || !dict.ContainsKey("data_dir")) return null;
+                string raw = Convert.ToString(dict["data_dir"]).Trim();
+                if (raw.Length == 0) return null;
+                string full = NormalizeDir(Path.IsPathRooted(raw) ? raw : Path.Combine(root, raw));
+                return Directory.Exists(full) ? full : null;
+            }
+            catch { return null; }
+        }
+
+        public static bool IsSourceRepository(string dir)
+        {
+            // Setup.cs is never shipped, so it identifies a source tree downloaded as ZIP (without .git)
+            string git = Path.Combine(dir, ".git");
+            return Directory.Exists(git) || File.Exists(git) || File.Exists(Path.Combine(dir, "installer", "Setup.cs"));
+        }
+
+        public static bool HasMarker(string dir)
+        {
+            return File.Exists(Path.Combine(dir, ManifestName))
+                || File.Exists(Path.Combine(dir, "WordTeX.pyw"))
+                || File.Exists(Path.Combine(dir, "WordTeX.exe"))
+                || File.Exists(Path.Combine(dir, JournalName));
+        }
+
+        public static InstallTargetKind ClassifyTarget(string dir)
+        {
+            if (!Directory.Exists(dir))
+                return File.Exists(dir) ? InstallTargetKind.Foreign : InstallTargetKind.Available;
+            if (IsSourceRepository(dir)) return InstallTargetKind.SourceRepository;
+            if (HasMarker(dir)) return InstallTargetKind.ExistingWordTeX;
+            // An uninstall that kept the configuration leaves config\config.json (possibly next to
+            // the user's own files); reinstalling there must keep working.
+            try
+            {
+                string cfg = Path.Combine(dir, "config", "config.json");
+                if (File.Exists(cfg) && File.ReadAllText(cfg, Encoding.UTF8).Contains("\"math_font\""))
+                    return InstallTargetKind.Available;
+            }
+            catch { }
+            bool onlyLeftovers = Directory.GetFileSystemEntries(dir).Select(Path.GetFileName).All(n =>
+                IsProtected(n) || n == StageName || n == BackupName
+                || n == "Uninstall.exe" || n == "setup.log" || n == "last_upgrade.json");
+            return onlyLeftovers ? InstallTargetKind.Available : InstallTargetKind.Foreign;
+        }
+
+        /// <summary>
+        /// Validate the requested directory. A non-empty directory without WordTeX in it is either
+        /// replaced by its own "WordTeX" subfolder (wizard) or refused (silent mode).
+        /// </summary>
+        public static string ResolveInstallTarget(string requested, bool allowSubfolder)
+        {
+            string dir = NormalizeDir(requested);
+            var kind = ClassifyTarget(dir);
+            if (kind == InstallTargetKind.Foreign && allowSubfolder && !File.Exists(dir))
+            {
+                dir = Path.Combine(dir, "WordTeX");
+                kind = ClassifyTarget(dir);
+            }
+            if (kind == InstallTargetKind.SourceRepository)
+                throw new InvalidOperationException("目标是源代码目录，已拒绝安装以免覆盖源码：" + dir);
+            if (kind == InstallTargetKind.Foreign)
+                throw new InvalidOperationException("目标目录非空且不是 WordTeX 安装目录，已拒绝安装以免与其他文件混在一起：" + dir);
+            return dir;
+        }
+
+        // ---- What belongs to WordTeX -----------------------------------------------------------
+
+        private static bool IsRuntimeOurs(string root, HashSet<string> manifestPaths)
+        {
+            if (manifestPaths.Any(p => IsUnder(p, "runtime"))) return true;
+            string rt = Path.Combine(root, "runtime");
+            if (Directory.Exists(Path.Combine(rt, "Lib", "site-packages", "latex2mathml"))) return true;
+            try
+            {
+                var dict = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(
+                    File.ReadAllText(Path.Combine(root, "runtime.json"), Encoding.UTF8));
+                return dict != null && dict.ContainsKey("python")
+                    && IsInside(Convert.ToString(dict["python"]), rt);
+            }
+            catch { return false; }
+        }
+
+        /// <summary>Generated or unlisted program files: bytecode, venv contents, modules of pre-manifest versions.</summary>
+        private static bool IsOwnedArtifact(string rel, bool hasManifest)
+        {
+            string low = rel.ToLowerInvariant();
+            if (low.Contains("/__pycache__/")) return true;
+            if (low.StartsWith("wordtex/"))
+                // With a manifest every shipped module is listed, so any other file is the user's
+                return !hasManifest && (low.EndsWith(".py") || low == "wordtex/assets/fonts/latinmodern-math.otf"
+                    || low == "wordtex/assets/fonts/font-license.txt");
+            if (!low.StartsWith("runtime/")) return false;
+            string inner = low.Substring("runtime/".Length);
+            if (inner.Contains("/"))
+                return new[] { "lib/", "scripts/", "include/", "share/" }.Any(d => inner.StartsWith(d));
+            return new[] { ".dll", ".exe", ".pyd", ".zip", "._pth", ".cat" }.Any(e => inner.EndsWith(e))
+                || inner == "pyvenv.cfg" || inner == "license.txt";
+        }
+
+        private static void WalkFiles(string dir, Action<string> onFile, Action<string> onLink)
+        {
+            foreach (string f in Directory.GetFiles(dir)) onFile(f);
+            foreach (string d in Directory.GetDirectories(dir))
+            {
+                if (IsLink(d)) onLink(d);
+                else WalkFiles(d, onFile, onLink);
+            }
+        }
+
+        // ---- Deleting --------------------------------------------------------------------------
+
+        private static bool TryDeleteFile(string path)
+        {
+            try
+            {
+                if (!File.Exists(path)) return true;
+                var attr = File.GetAttributes(path);
+                if ((attr & FileAttributes.ReadOnly) != 0) File.SetAttributes(path, attr & ~FileAttributes.ReadOnly);
+                File.Delete(path);
+                return true;
+            }
+            catch { return false; }
+        }
+
+        public static void TryRemoveEmptyDir(string path)
+        {
+            try
+            {
+                if (Directory.Exists(path) && !IsLink(path) && !Directory.EnumerateFileSystemEntries(path).Any())
+                    Directory.Delete(path, false);
+            }
+            catch { }
+        }
+
+        /// <summary>Delete a directory tree. Links are unlinked, their targets stay untouched.</summary>
+        public static bool DeleteTree(string path)
+        {
+            if (!Directory.Exists(path)) return true;
+            try
+            {
+                if (IsLink(path))
+                {
+                    Directory.Delete(path, false);
+                    return true;
+                }
+                bool ok = true;
+                foreach (string f in Directory.GetFiles(path)) ok &= TryDeleteFile(f);
+                foreach (string d in Directory.GetDirectories(path)) ok &= DeleteTree(d);
+                if (ok) Directory.Delete(path, false);
+                return ok;
+            }
+            catch { return false; }
+        }
+
+        public static void DeleteOwnConfigFiles(string dir)
+        {
+            if (!Directory.Exists(dir)) return;
+            foreach (string pattern in OwnConfigPatterns)
+                foreach (string f in Directory.GetFiles(dir, pattern)) TryDeleteFile(f);
+            TryRemoveEmptyDir(dir);
+        }
+
+        /// <summary>
+        /// Remove WordTeX from <paramref name="root"/> and nothing else. Returns the program files that
+        /// could not be deleted. <paramref name="keepFile"/> (the running uninstaller) is left alone.
+        /// </summary>
+        public static List<string> RemoveProgramFiles(string root, bool purgeConfig, string keepFile, Action<string> log)
+        {
+            var failed = new List<string>();
+            root = NormalizeDir(root);
+            if (!Directory.Exists(root)) return failed;
+            if (IsSourceRepository(root))
+            {
+                log("检测到源代码目录，已跳过文件删除以防误删开发代码。");
+                return failed;
+            }
+            if (!HasMarker(root))
+            {
+                log("目录中没有 WordTeX 安装标记，已跳过文件删除：" + root);
+                return failed;
+            }
+            if (File.Exists(Path.Combine(root, JournalName))) RollbackSwitch(root);
+
+            string dataDir = ResolveDataDir(root);
+            var manifest = ReadInstalledManifest(root);
+            var listed = ManifestPaths(manifest);
+            bool runtimeOurs = IsRuntimeOurs(root, listed);
+            bool dataInside = dataDir != null && (IsInside(dataDir, root) || SamePath(dataDir, root));
+            string manifestPath = Path.Combine(root, ManifestName);
+
+            var targets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string rel in listed.Concat(KnownFiles).Concat(manifest == null ? KnownGenericFiles : new string[0]))
+            {
+                if (IsProtected(rel)) continue;
+                string full;
+                try { full = ResolveUnder(root, rel); }
+                catch { continue; }
+                if (!HasLinkedParent(root, full)) targets.Add(full);
+            }
+            foreach (string top in OwnedDirs)
+            {
+                string dir = Path.Combine(root, top);
+                if (!Directory.Exists(dir) || (top == "runtime" && !runtimeOurs)) continue;
+                if (IsLink(dir))
+                {
+                    DeleteTree(dir);
+                    continue;
+                }
+                try
+                {
+                    WalkFiles(dir, f =>
+                    {
+                        if (IsOwnedArtifact(RelativeTo(root, f), listed.Count > 0) && !IsUserData(f, root, dataDir)) targets.Add(f);
+                    }, d => { });
+                }
+                catch (Exception ex) { log("扫描 " + top + " 目录时跳过部分内容：" + ex.Message); }
+            }
+
+            // The manifest marks the directory as ours, so it goes last: a failed uninstall can be repeated.
+            targets.Remove(manifestPath);
+            var pending = targets.Where(f => keepFile == null || !SamePath(f, keepFile)).ToList();
+            for (int pass = 0; pass < 5 && pending.Count > 0; pass++)
+            {
+                // DLLs stay locked for a moment after their process was stopped
+                if (pass > 0) Thread.Sleep(400);
+                pending = pending.Where(f => !TryDeleteFile(f)).ToList();
+            }
+            DeleteTree(Path.Combine(root, StageName));
+            DeleteTree(Path.Combine(root, BackupName));
+            RemoveEmptyParents(root, targets);
+            if (pending.Count > 0)
+            {
+                failed.AddRange(pending);
+                var rest = new PayloadManifest
+                {
+                    Version = manifest == null ? "" : manifest.Version,
+                    Files = failed.Select(f => new PayloadEntry { Path = RelativeTo(root, f) }).ToList()
+                };
+                WriteDurable(manifestPath, new JavaScriptSerializer { MaxJsonLength = int.MaxValue }.Serialize(rest));
+                return failed;
+            }
+            TryDeleteFile(manifestPath);
+
+            string localConfig = Path.Combine(root, "config");
+            if (purgeConfig)
+            {
+                if (dataDir != null && !SamePath(dataDir, localConfig)) DeleteOwnConfigFiles(dataDir);
+                if (IsLink(localConfig))
+                {
+                    log("config 是目录链接，只移除链接，未改动其指向的数据。");
+                    DeleteTree(localConfig);
+                }
+                else DeleteOwnConfigFiles(localConfig);
+            }
+            if (purgeConfig || !dataInside) TryDeleteFile(Path.Combine(root, PointerName));
+
+            var left = Directory.GetFileSystemEntries(root).Where(e =>
+                (keepFile == null || !SamePath(e, keepFile))
+                && (purgeConfig || (!IsProtected(Path.GetFileName(e)) && !(dataInside && SamePath(e, dataDir))))).ToList();
+            if (left.Count > 0) log("安装目录中还有 " + left.Count + " 项不属于 WordTeX 的内容，已保留，例如：" + left[0]);
+            TryRemoveEmptyDir(root);
+            return failed;
+        }
+
+        private static bool IsUserData(string file, string root, string dataDir)
+        {
+            // Someone may have moved the configuration below a program directory
+            return dataDir != null && IsInside(dataDir, root) && IsInside(file, dataDir);
+        }
+
+        // ---- Configuration migration -------------------------------------------------------------
+
+        public static bool HasExistingConfig(string root)
+        {
+            // A pointer counts even while its directory is offline (OneDrive, USB drive): replacing it with
+            // an older configuration would disconnect the user's current one
+            return File.Exists(Path.Combine(root, "config", "config.json")) || File.Exists(Path.Combine(root, PointerName));
+        }
+
+        /// <summary>Configuration directory in use by the install at <paramref name="root"/>, or null.</summary>
+        public static string FindConfigDir(string root)
+        {
+            string external = ResolveDataDir(root);
+            if (external != null) return external;
+            string local = Path.Combine(root, "config");
+            return File.Exists(Path.Combine(local, "config.json")) ? local : null;
+        }
+
+        /// <summary>
+        /// Bring the configuration at <paramref name="migrateFrom"/> to a new install. A directory outside the
+        /// previous install (e.g. OneDrive) stays where it is and is only referenced; others are copied.
+        /// </summary>
+        public static void CarryOverConfig(string root, string migrateFrom, string previousInstall, bool keepPointer, Action<string> log)
+        {
+            if (!Directory.Exists(migrateFrom) && !File.Exists(migrateFrom))
+                throw new DirectoryNotFoundException("旧配置目录不存在：" + migrateFrom);
+            string pointer = Path.Combine(root, PointerName);
+            bool moved = !string.IsNullOrEmpty(previousInstall) && !SamePath(previousInstall, root);
+            string external = moved ? ResolveDataDir(previousInstall) : null;
+            if (external != null && SamePath(external, migrateFrom) && !IsInside(external, previousInstall))
+            {
+                WriteDurable(pointer, new JavaScriptSerializer().Serialize(new Dictionary<string, string> { { "data_dir", external } }));
+                log("继续使用原有的外部配置目录：" + external);
+                return;
+            }
+            string configDir = Path.Combine(root, "config");
+            int count = MigrateConfig(migrateFrom, configDir);
+            if (!keepPointer && File.Exists(pointer)) File.Delete(pointer);
+            if (count > 0) log("已从 " + migrateFrom + " 迁移 " + count + " 个配置文件至 " + configDir);
+        }
+
+        /// <summary>Copy *.json from an older configuration directory, backing up files it replaces.</summary>
+        public static int MigrateConfig(string source, string configDir)
+        {
+            string src = Path.GetFullPath(source.Trim());
+            if (File.Exists(src)) src = Path.GetDirectoryName(src);
+            if (!Directory.Exists(src) || SamePath(src, configDir)) return 0;
+            Directory.CreateDirectory(configDir);
+            int count = 0;
+            foreach (string file in Directory.GetFiles(src, "*.json"))
+            {
+                string name = Path.GetFileName(file);
+                if (IsProtected(name) || string.Equals(name, ManifestName, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(name, "runtime.json", StringComparison.OrdinalIgnoreCase)) continue;
+                string dst = Path.Combine(configDir, name);
+                if (File.Exists(dst))
+                {
+                    if (File.ReadAllBytes(dst).SequenceEqual(File.ReadAllBytes(file))) continue;
+                    string bak = dst + ".bak";
+                    for (int i = 1; File.Exists(bak); i++) bak = dst + ".bak." + i;
+                    File.Copy(dst, bak);
+                }
+                File.Copy(file, dst, true);
+                count++;
+            }
+            return count;
+        }
+
+        private static void RemoveEmptyParents(string root, IEnumerable<string> files)
+        {
+            var dirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string f in files)
+            {
+                string dir = Path.GetDirectoryName(f);
+                while (!string.IsNullOrEmpty(dir) && IsInside(dir, root) && dirs.Add(dir))
+                    dir = Path.GetDirectoryName(dir);
+            }
+            foreach (string top in OwnedDirs)
+            {
+                string dir = Path.Combine(root, top);
+                // venv creation leaves empty folders (Include\) that hold no file to derive them from
+                if (dirs.Contains(dir) && Directory.Exists(dir)) CollectDirs(dir, dirs);
+            }
+            foreach (string dir in dirs.OrderByDescending(d => d.Length)) TryRemoveEmptyDir(dir);
+        }
+
+        private static void CollectDirs(string dir, HashSet<string> into)
+        {
+            foreach (string d in Directory.GetDirectories(dir))
+            {
+                if (IsLink(d)) continue;
+                into.Add(d);
+                CollectDirs(d, into);
+            }
+        }
+
+        // ---- Staged switch ----------------------------------------------------------------------
+
+        /// <summary>Undo a switch that never finished, then drop leftovers of earlier runs.</summary>
+        public static void PrepareStage(string root)
+        {
+            if (File.Exists(Path.Combine(root, JournalName))) RollbackSwitch(root);
+            string stage = Path.Combine(root, StageName);
+            if (!DeleteTree(stage) || !DeleteTree(Path.Combine(root, BackupName)))
+                throw new IOException("无法清理上次安装留下的临时目录，请关闭占用它的程序后重试：" + root);
+            Directory.CreateDirectory(stage);
+        }
+
+        /// <summary>
+        /// Replace the program files in <paramref name="root"/> with the verified files in the stage
+        /// directory. On any failure the previous version is restored and the error is rethrown.
+        /// </summary>
+        public static void SwitchToStage(string root, Action<string> log)
+        {
+            string stage = Path.Combine(root, StageName);
+            string backup = Path.Combine(root, BackupName);
+            string journal = Path.Combine(root, JournalName);
+            var previous = ManifestPaths(ReadInstalledManifest(root));
+
+            foreach (string top in OwnedDirs)
+            {
+                if (Directory.Exists(Path.Combine(stage, top))) KeepUserFiles(root, stage, top, previous, log);
+            }
+            var units = PlanSwitch(root, stage, previous);
+            Directory.CreateDirectory(backup);
+            // Rename into place, so that a journal that exists is always complete
+            string journalTmp = Path.Combine(backup, JournalName);
+            WriteDurable(journalTmp, new JavaScriptSerializer { MaxJsonLength = int.MaxValue }.Serialize(units));
+            File.Move(journalTmp, journal);
+            try
+            {
+                foreach (var u in units)
+                {
+                    string target = ResolveUnder(root, u.Rel);
+                    if (u.HadOld) Move(target, ResolveUnder(backup, u.Rel), u.IsDir);
+                    if (u.HasNew) Move(ResolveUnder(stage, u.Rel), target, u.IsDir);
+                }
+            }
+            catch (Exception ex)
+            {
+                try
+                {
+                    RollbackSwitch(root);
+                }
+                catch (Exception rollbackError)
+                {
+                    throw new InvalidOperationException(
+                        "替换程序文件失败，且未能完全恢复旧版本，请关闭 WordTeX 与占用安装目录的程序后重新运行安装程序。\n"
+                        + ex.Message + "\n" + rollbackError.Message, ex);
+                }
+                throw new InvalidOperationException(
+                    "替换程序文件失败，已恢复原有版本。请关闭正在使用安装目录的程序后重试。\n" + ex.Message, ex);
+            }
+
+            // Removing the journal is the commit point; leftovers are swept by the next run at worst.
+            File.Delete(journal);
+            DeleteTree(backup);
+            DeleteTree(stage);
+            int stale = units.Count(u => !u.HasNew);
+            if (stale > 0) log("已清理旧版本残留文件 " + stale + " 项。");
+        }
+
+        private static List<SwitchUnit> PlanSwitch(string root, string stage, HashSet<string> previous)
+        {
+            var units = new List<SwitchUnit>();
+            bool upgrading = HasMarker(root);
+            var staged = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string top in OwnedDirs)
+            {
+                if (!Directory.Exists(Path.Combine(stage, top))) continue;
+                units.Add(new SwitchUnit { Rel = top, IsDir = true, HasNew = true, HadOld = Directory.Exists(Path.Combine(root, top)) });
+            }
+            WalkFiles(stage, f =>
+            {
+                string rel = RelativeTo(stage, f);
+                if (OwnedDirs.Any(d => IsUnder(rel, d))) return;
+                if (IsProtected(rel)) throw new InvalidOperationException("安装包不应包含用户配置：" + rel);
+                string target = ResolveUnder(root, rel);
+                if (HasLinkedParent(root, target))
+                    throw new InvalidOperationException("安装目录中的子目录是指向别处的链接，已停止安装：" + target);
+                if (!upgrading && File.Exists(target) && !KnownFiles.Contains(rel, StringComparer.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("目标目录中已有同名文件，为避免覆盖已停止安装：" + target);
+                staged.Add(rel);
+                units.Add(new SwitchUnit { Rel = rel, HasNew = true, HadOld = File.Exists(target) });
+            }, d => { });
+
+            foreach (string rel in previous.Concat(KnownFiles).Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                if (staged.Contains(rel) || IsProtected(rel)) continue;
+                // A package without its own runtime keeps the installed one; the setup file may be running
+                if (IsUnder(rel, "runtime") || IsUnder(rel, "wordtex")
+                    || string.Equals(rel, "WordTeX.Setup.exe", StringComparison.OrdinalIgnoreCase)) continue;
+                string target;
+                try { target = ResolveUnder(root, rel); }
+                catch { continue; }
+                if (File.Exists(target) && !HasLinkedParent(root, target))
+                    units.Add(new SwitchUnit { Rel = rel, HadOld = true });
+            }
+            return units;
+        }
+
+        /// <summary>Copy files the user put inside a program directory, so replacing it keeps them.</summary>
+        private static void KeepUserFiles(string root, string stage, string top, HashSet<string> previous, Action<string> log)
+        {
+            string dir = Path.Combine(root, top);
+            if (!Directory.Exists(dir) || IsLink(dir)) return;
+            bool ours = top == "runtime" ? IsRuntimeOurs(root, previous) : HasMarker(root);
+            string dataDir = ResolveDataDir(root);
+            int kept = 0;
+            WalkFiles(dir, f =>
+            {
+                string rel = RelativeTo(root, f);
+                if (previous.Contains(rel) || (ours && IsOwnedArtifact(rel, previous.Count > 0) && !IsUserData(f, root, dataDir))) return;
+                string dst = ResolveUnder(stage, rel);
+                if (File.Exists(dst)) return;
+                Directory.CreateDirectory(Path.GetDirectoryName(dst));
+                File.Copy(f, dst);
+                kept++;
+            }, d => log("程序目录中的链接不会带入新版本（其指向的数据不受影响）：" + d));
+            if (kept > 0) log("已保留 " + top + " 目录中的 " + kept + " 个用户文件。");
+        }
+
+        public static void RollbackSwitch(string root)
+        {
+            string journal = Path.Combine(root, JournalName);
+            string backup = Path.Combine(root, BackupName);
+            var units = new JavaScriptSerializer { MaxJsonLength = int.MaxValue }
+                .Deserialize<List<SwitchUnit>>(File.ReadAllText(journal, Encoding.UTF8)) ?? new List<SwitchUnit>();
+            units.Reverse();
+            foreach (var u in units)
+            {
+                string target = ResolveUnder(root, u.Rel);
+                string old = ResolveUnder(backup, u.Rel);
+                bool oldMoved = u.IsDir ? Directory.Exists(old) : File.Exists(old);
+                if (u.HadOld && !oldMoved) continue; // this unit was never touched
+                string staged = ResolveUnder(Path.Combine(root, StageName), u.Rel);
+                bool stillStaged = u.IsDir ? Directory.Exists(staged) : File.Exists(staged);
+                bool present = u.IsDir ? Directory.Exists(target) : File.Exists(target);
+                if (u.HasNew && present && !stillStaged) Move(target, staged, u.IsDir);
+                if (oldMoved) Move(old, target, u.IsDir);
+            }
+            File.Delete(journal);
+            DeleteTree(backup);
+            DeleteTree(Path.Combine(root, StageName));
+        }
+
+        private static void Move(string from, string to, bool isDir)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(to));
+            for (int attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    if (isDir) Directory.Move(from, to);
+                    else File.Move(from, to);
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    if (!(ex is IOException || ex is UnauthorizedAccessException)) throw;
+                    if (attempt >= MoveAttempts) throw new IOException("文件被占用或无权限：" + from + "（" + ex.Message.Trim() + "）", ex);
+                    Thread.Sleep(MoveDelayMs);
+                }
+            }
+        }
+
+        private static void WriteDurable(string path, string text)
+        {
+            using (var fs = new FileStream(path, FileMode.Create, FileAccess.Write))
+            {
+                byte[] data = new UTF8Encoding(false).GetBytes(text);
+                fs.Write(data, 0, data.Length);
+                fs.Flush(true);
+            }
+        }
+
+        // ---- Result of silent installs ------------------------------------------------------------
+
+        public static void WriteUpgradeResult(string stateDir, bool ok, string version, string message, string logPath)
+        {
+            Directory.CreateDirectory(stateDir);
+            // The application ignores the file unless all three texts are strings
+            var data = new Dictionary<string, object>
+            {
+                { "ok", ok }, { "version", version ?? "" }, { "message", message ?? "" }, { "log_path", logPath ?? "" }
+            };
+            string path = Path.Combine(stateDir, "last_upgrade.json");
+            string tmp = path + ".tmp";
+            WriteDurable(tmp, new JavaScriptSerializer().Serialize(data));
+            if (File.Exists(path)) File.Delete(path);
+            File.Move(tmp, path);
+        }
+    }
+}

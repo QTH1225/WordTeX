@@ -3,19 +3,141 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import shutil
 import sys
-import tempfile
+import time
 import uuid
 import winreg
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
+from wordtex.logger import get_logger
+
+_log = get_logger("config")
 
 CURRENT_CONFIG_VERSION = 8
+
+# The only files WordTeX owns inside a configuration directory
+CONFIG_DATA_FILES: Tuple[str, ...] = ("config.json", "usage.json")
+
+# Short back-off (seconds) while antivirus / sync clients briefly hold a file; saves run on the UI
+# thread, so the total stays below 0.2 s.
+_IO_RETRY_DELAYS: Tuple[float, ...] = (0.02, 0.05, 0.1)
+
+
+class ConfigWriteBlockedError(OSError):
+    """Saving is refused for this session because it could overwrite user data that was not loaded."""
+
+
+@dataclass(frozen=True)
+class _DataDirState:
+    key: Tuple[str, ...]
+    path: Path
+    source: str = "default"  # "default" | "pointer" | "env"
+    block_reason: str = ""
+    blocked_dir: Optional[Path] = None
+    warning: str = ""
+
+
+_DATA_DIR_STATE: Dict[str, Optional[_DataDirState]] = {"current": None}
+_BLOCKED_FILES: Dict[str, str] = {}
+_LOAD_WARNINGS: Dict[str, str] = {}
+# Files missing from a custom folder when loaded; if one shows up later it is newer than our defaults
+_ABSENT_FILES: Set[str] = set()
+
+
+def reset_config_runtime_state() -> None:
+    """Forget the resolved data directory, blocked files, and load warnings (used by tests)."""
+    _DATA_DIR_STATE["current"] = None
+    _BLOCKED_FILES.clear()
+    _LOAD_WARNINGS.clear()
+    _ABSENT_FILES.clear()
+
+
+def _path_key(path: Path) -> str:
+    return os.path.normcase(os.path.abspath(str(path)))
+
+
+def _read_bytes_with_retry(target: Path) -> Optional[bytes]:
+    """Return the file's bytes, or `None` when it does not exist. Raises `OSError` if it stays unreadable."""
+    for delay in (*_IO_RETRY_DELAYS, None):
+        try:
+            return target.read_bytes()
+        except FileNotFoundError:
+            return None
+        except OSError:
+            if delay is None:
+                raise
+            time.sleep(delay)
+    return None
+
+
+def _backup_bytes(target: Path, raw: bytes) -> Optional[Path]:
+    """Keep `raw` as `<name>.bak` (or `.bak.1`, `.bak.2`, ... when a different backup already exists)."""
+    try:
+        for idx in range(1000):
+            bak = target.with_name(target.name + (".bak" if idx == 0 else f".bak.{idx}"))
+            existing = _read_bytes_with_retry(bak)
+            if existing == raw:
+                return bak
+            if existing is None:
+                _atomic_write_bytes(bak, raw)
+                return bak
+    except OSError as exc:
+        _log.warning("Failed to back up %s: %s", target, exc)
+    return None
+
+
+def _clear_load_warning(target: Path) -> None:
+    key = _path_key(target)
+    if key not in _BLOCKED_FILES:
+        _LOAD_WARNINGS.pop(key, None)
+
+
+def _note_absent(target: Path) -> None:
+    state = _DATA_DIR_STATE["current"]
+    if state is not None and state.source == "pointer" and _path_key(target.parent) == _path_key(state.path):
+        _ABSENT_FILES.add(_path_key(target))
+
+
+def _note_unreadable(target: Path, exc: OSError) -> None:
+    key = _path_key(target)
+    _BLOCKED_FILES[key] = f"{target.name} 本次启动时无法读取，为避免覆盖原有数据，本次不会写回。请重启 WordTeX 后再试。"
+    _LOAD_WARNINGS[key] = (
+        f"无法读取 {target}（可能正被其他程序占用）。本次使用默认数据运行，更改不会保存；"
+        "请关闭占用该文件的程序后重启 WordTeX。"
+    )
+    _log.warning("Cannot read %s, writes are blocked for this session: %s", target, exc)
+
+
+def _note_damaged(target: Path, raw: bytes, detail: str) -> None:
+    """Back up a damaged file and record a user-facing warning. Without a backup, writes are blocked."""
+    key = _path_key(target)
+    if not raw.strip(b"\x00 \t\r\n"):
+        _LOAD_WARNINGS[key] = f"{target} 内容为空，已改用默认数据。"
+        _log.warning("%s is empty, using defaults", target)
+        return
+    bak = _backup_bytes(target, raw)
+    if bak is None:
+        _BLOCKED_FILES[key] = f"{target.name} 已损坏且无法创建备份，为保留原文件，本次不会写回。"
+        _LOAD_WARNINGS[key] = f"{target} {detail}，但无法创建备份。为保留原文件，本次更改不会保存。"
+    else:
+        _LOAD_WARNINGS[key] = f"{target} {detail}。原文件已备份到：{bak}"
+    _log.warning("%s: %s (backup: %s)", target, detail, bak)
+
+
+def config_dir_has_data(path: Path) -> bool:
+    """Whether `path` already holds WordTeX data (`config.json` or `usage.json`)."""
+    try:
+        return any((Path(path) / name).is_file() for name in CONFIG_DATA_FILES)
+    except OSError:
+        # Unknown content: report data so that callers ask before overwriting anything
+        return True
+
 
 EDIT_HOTKEY_PRESETS: List[Tuple[str, str]] = [
     ("Ctrl+\\", r"Ctrl + \ (推荐，与 Word 零冲突)"),
@@ -562,49 +684,112 @@ class WordTeXConfig:
 
     @classmethod
     def data_dir(cls) -> Path:
-        """Resolve the active configuration directory:
+        """Return the active configuration directory, resolved once per session:
           1. `WORDTEX_CONFIG_DIR` environment override (if set)
           2. Custom migrated directory recorded in `<InstallDir>/data_location.json`
           3. Directly inside `<InstallDir>/config` (default portable behavior)
-          4. Fallback `%APPDATA%/WordTeX` only if `<InstallDir>` is read-only."""
+          4. Fallback `%APPDATA%/WordTeX` only if `<InstallDir>` is read-only.
+
+        If a custom directory is unavailable, 3/4 is used read-only: `save()` is refused for the
+        whole session so defaults can never replace the real data once the directory is back."""
+        return cls._data_dir_state().path
+
+    @staticmethod
+    def _data_dir_key() -> Tuple[str, ...]:
+        return tuple(
+            os.environ.get(name, "").strip()
+            for name in ("WORDTEX_CONFIG_DIR", "WORDTEX_APP_ROOT", "APPDATA")
+        )
+
+    @classmethod
+    def _data_dir_state(cls) -> _DataDirState:
+        key = cls._data_dir_key()
+        state = _DATA_DIR_STATE["current"]
+        if state is None or state.key != key:
+            state = cls._resolve_data_dir(key)
+            _DATA_DIR_STATE["current"] = state
+        return state
+
+    @classmethod
+    def _resolve_data_dir(cls, key: Tuple[str, ...]) -> _DataDirState:
         env_dir = os.environ.get("WORDTEX_CONFIG_DIR", "").strip()
         if env_dir:
-            p = Path(env_dir).resolve()
-            p.mkdir(parents=True, exist_ok=True)
-            return p
-
-        ptr = cls._pointer_file()
-        if ptr.exists():
+            env_path = Path(env_dir).resolve()
             try:
-                meta = json.loads(ptr.read_text(encoding="utf-8"))
-                raw_target = str(meta.get("data_dir", "")).strip() if isinstance(meta, dict) else ""
-                if raw_target:
-                    cand = Path(raw_target)
-                    if not cand.is_absolute():
-                        cand = (cls.app_root() / cand).resolve()
-                    if cls._is_dir_writable(cand):
-                        return cand
-            except Exception:
-                pass
+                env_path.mkdir(parents=True, exist_ok=True)
+                return _DataDirState(key, env_path, source="env")
+            except OSError:
+                return cls._unavailable_state(key, "env", env_path)
 
+        try:
+            raw_ptr = _read_bytes_with_retry(cls._pointer_file())
+            meta = json.loads(raw_ptr.decode("utf-8-sig")) if raw_ptr is not None else {"data_dir": ""}
+            raw_target = meta["data_dir"].strip()
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+            return cls._unavailable_state(key, "pointer", None)
+
+        if raw_target:
+            cand = Path(raw_target)
+            if not cand.is_absolute():
+                cand = (cls.app_root() / cand).resolve()
+            if _path_key(cand) != _path_key(cls.default_install_config_dir()):
+                try:
+                    available = cand.is_dir()
+                except OSError:
+                    available = False
+                if not available:
+                    return cls._unavailable_state(key, "pointer", cand)
+                warning = ""
+                if not cls._is_dir_writable(cand):
+                    warning = f"自定义配置目录不可写：{cand}。可以读取现有配置，但更改无法保存。"
+                elif not config_dir_has_data(cand):
+                    warning = f"自定义配置目录中没有找到配置文件：{cand}。当前使用默认设置，更改设置后会在该目录新建配置。"
+                return _DataDirState(key, cand, source="pointer", warning=warning)
+
+        return _DataDirState(key, cls._install_or_appdata_dir())
+
+    @classmethod
+    def _unavailable_state(cls, key: Tuple[str, ...], source: str, wanted: Optional[Path]) -> _DataDirState:
+        if wanted is None:
+            what = f"无法读取配置目录记录文件：{cls._pointer_file()}"
+        else:
+            what = f"自定义配置目录当前不可用：{wanted}"
+        return _DataDirState(
+            key,
+            cls._install_or_appdata_dir(import_legacy=False),
+            source=source,
+            block_reason=f"{what}。为避免覆盖原有数据，本次不会保存更改。",
+            blocked_dir=wanted,
+            warning=(
+                f"{what}。本次使用临时设置运行，更改不会保存，原有数据不受影响；"
+                "请恢复该目录（如重新连接磁盘）后重启 WordTeX，或在设置中重新选择配置目录。"
+            ),
+        )
+
+    @classmethod
+    def _install_or_appdata_dir(cls, import_legacy: bool = True) -> Path:
         local_cfg_dir = cls.default_install_config_dir()
         if cls._is_dir_writable(local_cfg_dir):
             # One-time seamless import from legacy `%APPDATA%/WordTeX` if local config is brand-new
-            local_cfg_file = local_cfg_dir / "config.json"
-            if not local_cfg_file.exists():
-                appdata = os.environ.get("APPDATA")
-                if appdata:
-                    legacy_dir = Path(appdata) / "WordTeX"
-                    legacy_cfg = legacy_dir / "config.json"
-                    if legacy_cfg.exists():
-                        for fname in ("config.json", "usage.json"):
-                            src = legacy_dir / fname
-                            dst = local_cfg_dir / fname
-                            if src.exists() and not dst.exists():
-                                try:
-                                    shutil.copy2(src, dst)
-                                except OSError:
-                                    pass
+            appdata = os.environ.get("APPDATA")
+            if import_legacy and appdata and not (local_cfg_dir / "config.json").exists():
+                legacy_dir = Path(appdata) / "WordTeX"
+                if (legacy_dir / "config.json").exists():
+                    # config.json goes last: while it is missing, the next start retries the import
+                    for fname in reversed(CONFIG_DATA_FILES):
+                        dst = local_cfg_dir / fname
+                        if dst.exists():
+                            continue
+                        try:
+                            raw = _read_bytes_with_retry(legacy_dir / fname)
+                            if raw is not None:
+                                _atomic_write_bytes(dst, raw)
+                        except OSError as exc:
+                            _note_unreadable(legacy_dir / fname, exc)
+                            reason = _BLOCKED_FILES[_path_key(legacy_dir / fname)]
+                            for name in CONFIG_DATA_FILES:
+                                _BLOCKED_FILES[_path_key(local_cfg_dir / name)] = reason
+                            break
             return local_cfg_dir
 
         appdata = os.environ.get("APPDATA")
@@ -617,16 +802,43 @@ class WordTeXConfig:
         return cls.data_dir() / "config.json"
 
     @classmethod
+    def load_warning(cls) -> Optional[str]:
+        """User-facing (Chinese) summary of problems met while locating or loading configuration."""
+        parts = [cls._data_dir_state().warning, *_LOAD_WARNINGS.values()]
+        return "\n".join(p for p in parts if p) or None
+
+    @classmethod
     def load(cls, path: Path | None = None) -> "WordTeXConfig":
         target = path or cls.config_path()
-        if not target.exists():
+        _clear_load_warning(target)
+        # Logged here, not while resolving: that first happens before the log file is set up
+        if path is None and cls._data_dir_state().warning:
+            _log.warning("%s", cls._data_dir_state().warning)
+        try:
+            raw = _read_bytes_with_retry(target)
+        except OSError as exc:
+            _note_unreadable(target, exc)
+            return cls()
+        if raw is None:
+            _note_absent(target)
             cfg = cls()
-            cfg.save(target)
+            # A migrated folder without config.json may simply not be synced yet: don't create one there
+            if path is not None or cls._data_dir_state().source != "pointer":
+                try:
+                    cfg.save(target)
+                except OSError as exc:
+                    _log.warning("Could not create %s: %s", target, exc)
             return cfg
         try:
-            data = json.loads(target.read_text(encoding="utf-8"))
+            data = json.loads(raw.decode("utf-8-sig"))
             if not isinstance(data, dict):
-                return cls()
+                raise ValueError("top-level JSON value is not an object")
+        except (ValueError, RecursionError):
+            _note_damaged(target, raw, "已损坏，已恢复为默认设置")
+            return cls()
+
+        data, bad_fields = _sanitize_config_fields(data)
+        try:
             defaults = asdict(cls())
             merged = {**defaults, **{k: v for k, v in data.items() if k in defaults}}
             if isinstance(data.get("custom_macros"), dict):
@@ -645,7 +857,7 @@ class WordTeXConfig:
             except (TypeError, ValueError):
                 saved_version = 1
 
-            needs_save = False
+            needs_save = bool(bad_fields)
             if saved_version < CURRENT_CONFIG_VERSION:
                 # Migrate legacy v0.1.0 default `Alt+=` (which conflicted with Word's native
                 # equation shortcut & triggered Alt Ribbon KeyTips) to conflict-free `Ctrl+\`.
@@ -712,45 +924,105 @@ class WordTeXConfig:
                 merged["display_math_style"] = bool(data["axmath_display_style"])
                 needs_save = True
 
-            try:
-                merged["font_size_pt"] = max(0.0, float(merged.get("font_size_pt", 12.0)))
-            except (TypeError, ValueError):
-                merged["font_size_pt"] = 12.0
-            merged["display_math_style"] = bool(merged.get("display_math_style", False))
-            raw_exp_mode = str(merged.get("macro_expand_mode", "auto")).strip()
-            if raw_exp_mode not in ("keep", "on_tab", "auto"):
-                merged["macro_expand_mode"] = "auto"
-                needs_save = True
-            else:
-                merged["macro_expand_mode"] = raw_exp_mode
-
             cfg = cls(**merged)
-            if needs_save:
-                try:
-                    cfg.save(target)
-                except OSError:
-                    pass
-            return cfg
         except Exception:
-            # Preserve a corrupted config.json before falling back to defaults so manual fixes remain possible
-            try:
-                raw_bytes = target.read_bytes()
-                if raw_bytes:
-                    bak_path = target.with_name(target.name + ".bak")
-                    if not bak_path.exists() or bak_path.read_bytes() != raw_bytes:
-                        shutil.copy2(target, bak_path)
-            except OSError:
-                pass
+            _log.exception("Unexpected error while loading %s", target)
+            _note_damaged(target, raw, "无法解析，已恢复为默认设置")
             return cls()
 
-    def save(self, path: Path | None = None) -> None:
-        target = path or self.config_path()
-        _atomic_write_text(
-            target,
-            json.dumps(asdict(self), ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
+        if bad_fields:
+            _note_damaged(target, raw, f"中有 {len(bad_fields)} 项无效（{'、'.join(bad_fields[:5])}），已改用默认值或忽略")
+        if needs_save:
+            try:
+                cfg.save(target)
+            except OSError as exc:
+                _log.warning("Could not write migrated config %s: %s", target, exc)
+        return cfg
 
+    def save(self, path: Path | None = None) -> None:
+        """Persist to disk. Raises `OSError` on failure, `ConfigWriteBlockedError` when saving is
+        refused for this session to protect data that could not be loaded."""
+        _save_data_file(path or self.config_path(), asdict(self))
+
+
+_ENUM_FIELDS: Dict[str, Tuple[str, ...]] = {
+    "trigger_mode": ("backslash", "dollar", "hotkey"),
+    "numbering_style": ("paren", "chapter_hyphen", "chapter_dot", "chapter", "bracket"),
+    "macro_expand_mode": ("keep", "on_tab", "auto"),
+}
+_BOOL_FIELDS = ("display_math_style", "axmath_display_style", "auto_pair_braces", "show_live_preview")
+_MAX_FONT_SIZE_PT = 1638.0  # Word's own upper limit
+
+
+def _sanitize_config_fields(data: Dict[str, object]) -> Tuple[Dict[str, object], List[str]]:
+    """Return `(usable_fields, invalid_names)`; an invalid field or macro never affects the others."""
+    clean = dict(data)
+    bad: List[str] = []
+
+    def _drop(name: str) -> None:
+        clean.pop(name, None)
+        bad.append(name)
+
+    if "config_version" in clean:
+        version = clean["config_version"]
+        try:
+            if isinstance(version, bool):
+                raise ValueError("boolean version")
+            clean["config_version"] = int(version)  # type: ignore[call-overload]
+        except (TypeError, ValueError, OverflowError):
+            # Unknown version: skip migrations, which would otherwise reset valid fields
+            _drop("config_version")
+            clean["config_version"] = CURRENT_CONFIG_VERSION
+
+    for name, allowed in _ENUM_FIELDS.items():
+        if name in clean:
+            value = clean[name]
+            norm = value.strip().lower() if isinstance(value, str) else ""
+            if norm in allowed:
+                clean[name] = norm
+            else:
+                _drop(name)
+
+    for name in ("edit_hotkey", "math_font", "theme", "popup_skin"):
+        if name in clean:
+            value = clean[name]
+            if not isinstance(value, str):
+                _drop(name)
+            elif not value.strip():
+                clean.pop(name)
+
+    for name in _BOOL_FIELDS:
+        if name in clean:
+            if clean[name] in (0, 1):  # also matches False / True
+                clean[name] = bool(clean[name])
+            else:
+                _drop(name)
+
+    if "font_size_pt" in clean:
+        size = clean["font_size_pt"]
+        try:
+            if isinstance(size, bool):
+                raise ValueError("boolean size")
+            pt = float(size)  # type: ignore[arg-type]
+            if not math.isfinite(pt) or pt > _MAX_FONT_SIZE_PT:
+                raise ValueError("size out of range")
+            clean["font_size_pt"] = max(0.0, pt)
+        except (TypeError, ValueError, OverflowError):
+            _drop("font_size_pt")
+
+    if "custom_macros" in clean:
+        macros = clean["custom_macros"]
+        if not isinstance(macros, dict):
+            _drop("custom_macros")
+        else:
+            usable = {k: v for k, v in macros.items() if k.strip().startswith("\\") and isinstance(v, str)}
+            bad.extend(f"宏 {k}" for k in macros if k not in usable)
+            clean["custom_macros"] = usable
+
+    if "macro_categories" in clean and not isinstance(clean["macro_categories"], dict):
+        _drop("macro_categories")
+
+    return clean, bad
 
 
 
@@ -833,64 +1105,83 @@ class WordTeXUsageStore:
     @classmethod
     def load(cls, path: Path | None = None) -> "WordTeXUsageStore":
         target = path or cls.usage_path()
-        if not target.exists():
+        _clear_load_warning(target)
+        try:
+            raw = _read_bytes_with_retry(target)
+        except OSError as exc:
+            _note_unreadable(target, exc)
+            return cls()
+        if raw is None:
+            _note_absent(target)
             return cls()
         try:
-            data = json.loads(target.read_text(encoding="utf-8"))
+            data = json.loads(raw.decode("utf-8-sig"))
             if not isinstance(data, dict):
-                return cls()
-            hist_raw = data.get("formula_history", [])
-            hist = [str(x).strip() for x in hist_raw if isinstance(x, str) and str(x).strip()][: cls.MAX_HISTORY]
-            pins_raw = data.get("pinned_formulas", [])
-            pins = [str(x).strip() for x in pins_raw if isinstance(x, str) and str(x).strip()][: cls.MAX_PINS]
-            draft_raw = data.get("last_unsaved_draft", "")
-            draft = str(draft_raw).strip() if isinstance(draft_raw, str) else ""
-            usage_raw = data.get("command_usage", {})
-            usage: Dict[str, int] = {}
-            if isinstance(usage_raw, dict):
-                for k, v in usage_raw.items():
-                    ks = str(k).strip()
-                    if ks.startswith("\\"):
-                        try:
-                            cnt = int(v)
-                            if cnt > 0:
-                                usage[ks] = min(cnt, 5000)
-                        except (TypeError, ValueError):
-                            pass
-            return cls(
-                formula_history=hist,
-                command_usage=usage,
-                pinned_formulas=pins,
-                last_unsaved_draft=draft,
-            )
-        except Exception:
-            # Preserve a corrupted config.json before falling back to defaults so manual fixes remain possible
-            try:
-                raw_bytes = target.read_bytes()
-                if raw_bytes:
-                    bak_path = target.with_name(target.name + ".bak")
-                    if not bak_path.exists() or bak_path.read_bytes() != raw_bytes:
-                        shutil.copy2(target, bak_path)
-            except OSError:
-                pass
+                raise ValueError("top-level JSON value is not an object")
+        except (ValueError, RecursionError):
+            _note_damaged(target, raw, "已损坏，历史与收藏已重置")
             return cls()
 
-    def save(self, path: Path | None = None) -> None:
-        target = path or self.usage_path()
+        bad: List[str] = []
+
+        def _formulas(name: str, limit: int) -> List[str]:
+            items = data.get(name, [])
+            if not isinstance(items, list):
+                bad.append(name)
+                return []
+            if any(not isinstance(x, str) for x in items):
+                bad.append(name)
+            return [x.strip() for x in items if isinstance(x, str) and x.strip()][:limit]
+
+        hist = _formulas("formula_history", cls.MAX_HISTORY)
+        pins = _formulas("pinned_formulas", cls.MAX_PINS)
+        draft = data.get("last_unsaved_draft", "")
+        if not isinstance(draft, str):
+            bad.append("last_unsaved_draft")
+            draft = ""
+        usage_raw = data.get("command_usage", {})
+        usage: Dict[str, int] = {}
+        if not isinstance(usage_raw, dict):
+            bad.append("command_usage")
+            usage_raw = {}
+        for k, v in usage_raw.items():
+            ks = k.strip()
+            if ks.startswith("\\"):
+                try:
+                    cnt = int(v)
+                except (TypeError, ValueError, OverflowError):
+                    bad.append(f"command_usage {ks}")
+                    continue
+                if cnt > 0:
+                    usage[ks] = min(cnt, 5000)
+
+        store = cls(
+            formula_history=hist,
+            command_usage=usage,
+            pinned_formulas=pins,
+            last_unsaved_draft=draft.strip(),
+        )
+        if bad:
+            _note_damaged(target, raw, f"中有 {len(bad)} 项无效（{'、'.join(bad[:5])}），已忽略")
+            store.save(target)
+        return store
+
+    def save(self, path: Path | None = None) -> bool:
+        """Persist to disk; returns `False` (and logs why) when the data could not be written."""
         try:
-            payload = {
-                "formula_history": self.formula_history[: self.MAX_HISTORY],
-                "command_usage": self.command_usage,
-                "pinned_formulas": self.pinned_formulas[: self.MAX_PINS],
-                "last_unsaved_draft": self.last_unsaved_draft,
-            }
-            _atomic_write_text(
-                target,
-                json.dumps(payload, ensure_ascii=False, indent=2),
-                encoding="utf-8",
+            _save_data_file(
+                path or self.usage_path(),
+                {
+                    "formula_history": self.formula_history[: self.MAX_HISTORY],
+                    "command_usage": self.command_usage,
+                    "pinned_formulas": self.pinned_formulas[: self.MAX_PINS],
+                    "last_unsaved_draft": self.last_unsaved_draft,
+                },
             )
-        except OSError:
-            pass
+            return True
+        except OSError as exc:
+            _log.warning("Could not save usage data: %s", exc)
+            return False
 
     def record_completion(self, trigger: str, persist: bool = False, path: Path | None = None) -> None:
         trig = (trigger or "").strip()
@@ -949,35 +1240,71 @@ class WordTeXUsageStore:
             if persist:
                 self.save(path)
 
-def _atomic_write_text(target: Path, content: str, encoding: str = "utf-8") -> None:
-    """Atomically write UTF-8 text via same-directory temp file + fsync + `os.replace`
-    so crashes or OneDrive sync conflicts never truncate `config.json` / `usage.json`."""
-    target.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path: Optional[Path] = None
+
+def _save_data_file(target: Path, payload: Dict[str, object]) -> None:
+    """Shared save path of `config.json` / `usage.json`, enforcing the session's write protection."""
+    reason = _BLOCKED_FILES.get(_path_key(target), "")
+    make_parent = True
+    state = _DATA_DIR_STATE["current"]
+    if state is not None and state.key == WordTeXConfig._data_dir_key():
+        parent = _path_key(target.parent)
+        in_active_dir = parent == _path_key(state.path)
+        if state.block_reason and (
+            in_active_dir or (state.blocked_dir is not None and parent == _path_key(state.blocked_dir))
+        ):
+            reason = reason or state.block_reason
+        elif in_active_dir and state.source != "default":
+            # A vanished custom folder (unplugged drive, renamed sync folder) must not be re-created empty
+            make_parent = False
+            if not target.parent.is_dir():
+                raise FileNotFoundError(f"配置目录当前不可用：{target.parent}")
+            if _path_key(target) in _ABSENT_FILES and target.exists():
+                reason = reason or (
+                    f"{target.name} 在 WordTeX 启动后才出现在配置目录中（可能刚完成同步），"
+                    "为避免覆盖，本次不会写回。请重启 WordTeX 以加载它。"
+                )
+    if reason:
+        raise ConfigWriteBlockedError(reason)
     try:
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding=encoding,
-            dir=str(target.parent),
-            prefix=f".{target.name}.",
-            suffix=".tmp",
-            delete=False,
-        ) as tmp_f:
-            tmp_path = Path(tmp_f.name)
+        content = json.dumps(payload, ensure_ascii=False, indent=2)
+        _atomic_write_text(target, content, make_parent=make_parent)
+    except (TypeError, ValueError) as exc:
+        raise OSError(f"{target.name} 含有无法保存的内容：{exc}") from exc
+    _ABSENT_FILES.discard(_path_key(target))
+
+
+def _atomic_write_text(target: Path, content: str, encoding: str = "utf-8", make_parent: bool = True) -> None:
+    _atomic_write_bytes(target, content.encode(encoding), make_parent=make_parent)
+
+
+def _atomic_write_bytes(target: Path, content: bytes, make_parent: bool = True) -> None:
+    """Atomically write via same-directory temp file + fsync + `os.replace` so crashes or OneDrive
+    sync conflicts never truncate `config.json` / `usage.json`. Briefly retries a locked target."""
+    if make_parent:
+        target.parent.mkdir(parents=True, exist_ok=True)
+    # Not `tempfile`: on Windows it retries practically forever in a folder without write permission
+    tmp_path = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        with open(tmp_path, "xb") as tmp_f:
             tmp_f.write(content)
             tmp_f.flush()
             try:
                 os.fsync(tmp_f.fileno())
             except OSError:
                 pass
-        os.replace(str(tmp_path), str(target))
-        tmp_path = None
-    finally:
-        if tmp_path is not None:
+        for delay in (*_IO_RETRY_DELAYS, None):
             try:
-                tmp_path.unlink(missing_ok=True)
-            except OSError:
-                pass
+                os.replace(str(tmp_path), str(target))
+                return
+            except PermissionError:
+                if delay is None:
+                    raise
+                time.sleep(delay)
+    finally:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 STARTUP_REG_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
@@ -998,63 +1325,111 @@ def migrate_config_data(
     adopt_existing_if_present: bool = False,
     remove_old_files: bool = True,
 ) -> Tuple[bool, str, Path]:
-    """Migrate WordTeX configuration (`config.json`, `usage.json`, and `*.json` macro files)
-    to `target_dir` and update `<InstallDir>/data_location.json`.
+    """Move `config.json` and `usage.json` to `target_dir` and update `<InstallDir>/data_location.json`.
+    Unrelated files in either folder are never touched.
+
+    With `adopt_existing_if_present`, files already in `target_dir` (either one counts) are kept
+    as they are, a missing one is filled in from the current directory, and nothing is removed from
+    the old directory. Otherwise existing target files are backed up to `.bak` and replaced.
 
     If `target_dir` equals `<InstallDir>/config`, removes `data_location.json` so the installation
-    stays 100% self-contained and portable across folder moves."""
+    stays 100% self-contained and portable across folder moves.
+
+    While the current custom directory is unavailable there is nothing to copy: only the location is
+    switched, which also lifts the write protection so the caller can save its in-memory settings."""
+    state = WordTeXConfig._data_dir_state()
+    old_dir = state.path.resolve()
     try:
         dest = Path(target_dir).resolve()
     except Exception as exc:
-        return False, f"目标路径无效：{exc}", WordTeXConfig.data_dir()
+        return False, f"目标路径无效：{exc}", old_dir
 
-    old_dir = WordTeXConfig.data_dir().resolve()
-    if dest == old_dir:
+    if dest == old_dir and not state.block_reason:
         return True, f"当前配置已位于该目录：{dest}", dest
+    if state.source == "env":
+        return (
+            False,
+            "当前配置目录由环境变量 WORDTEX_CONFIG_DIR 指定，无法在此迁移。请先修改或删除该环境变量，再重启 WordTeX。",
+            old_dir,
+        )
 
-    if not WordTeXConfig._is_dir_writable(dest):
-        return False, f"目标目录无写入权限：{dest}", old_dir
-
-    copied_files: List[str] = []
     try:
-        dest_has_cfg = (dest / "config.json").exists()
-        if not (adopt_existing_if_present and dest_has_cfg):
-            if old_dir.exists():
-                for item in old_dir.glob("*.json"):
-                    if item.name == "data_location.json":
-                        continue
-                    shutil.copy2(item, dest / item.name)
-                    copied_files.append(item.name)
+        if not WordTeXConfig._is_dir_writable(dest):
+            return False, f"目标目录无写入权限：{dest}", old_dir
 
-        default_local = WordTeXConfig.default_install_config_dir().resolve()
-        ptr = WordTeXConfig._pointer_file()
-        if dest == default_local:
-            try:
-                ptr.unlink(missing_ok=True)
-            except OSError:
-                pass
-        else:
-            ptr.write_text(
-                json.dumps({"data_dir": str(dest)}, ensure_ascii=False, indent=2),
-                encoding="utf-8",
-            )
-
-        if remove_old_files and not (adopt_existing_if_present and dest_has_cfg) and old_dir != dest:
-            for fname in copied_files:
-                try:
-                    (old_dir / fname).unlink(missing_ok=True)
-                except OSError:
-                    pass
-            try:
-                if old_dir.exists() and not any(old_dir.iterdir()):
-                    old_dir.rmdir()
-            except OSError:
-                pass
-
-        action_desc = "已切换并加载已有配置目录" if (adopt_existing_if_present and dest_has_cfg) else "已迁移配置数据至"
-        return True, f"{action_desc}：{dest}", dest
-    except Exception as exc:
+        adopting = adopt_existing_if_present and config_dir_has_data(dest)
+        if state.blocked_dir is not None and dest == state.blocked_dir.resolve() and not adopting:
+            return False, f"为避免覆盖原有数据，请选择直接加载该目录中的已有配置，或重启 WordTeX：{dest}", old_dir
+        if not adopting and any(_path_key(old_dir / name) in _BLOCKED_FILES for name in CONFIG_DATA_FILES):
+            return False, "本次启动时未能读取现有配置，请重启 WordTeX 后再迁移。", old_dir
+    except OSError as exc:
         return False, f"迁移配置数据失败：{exc}", old_dir
+
+    has_source = not state.block_reason and old_dir.is_dir()
+    copied_files: List[str] = []
+    originals: Dict[str, Optional[bytes]] = {}
+    backups: List[str] = []
+    try:
+        for name in CONFIG_DATA_FILES:
+            existing = _read_bytes_with_retry(dest / name)
+            if existing is not None:
+                if adopting:
+                    continue
+                bak = _backup_bytes(dest / name, existing)
+                if bak is None:
+                    raise OSError(f"无法备份目标目录中已有的 {name}")
+                backups.append(bak.name)
+            incoming = _read_bytes_with_retry(old_dir / name) if has_source else None
+            if incoming is not None:
+                originals[name] = existing
+                _atomic_write_bytes(dest / name, incoming)
+                copied_files.append(name)
+
+        is_default = dest == WordTeXConfig.default_install_config_dir().resolve()
+        ptr = WordTeXConfig._pointer_file()
+        if is_default:
+            ptr.unlink(missing_ok=True)
+        else:
+            _atomic_write_text(ptr, json.dumps({"data_dir": str(dest)}, ensure_ascii=False, indent=2))
+    except Exception as exc:
+        _log.exception("Config migration to %s failed", dest)
+        for name, before in originals.items():
+            try:
+                if before is None:
+                    (dest / name).unlink(missing_ok=True)
+                else:
+                    _atomic_write_bytes(dest / name, before)
+            except OSError:
+                _log.warning("Could not roll back %s", dest / name)
+        return False, f"迁移配置数据失败，仍使用原目录：{exc}", old_dir
+
+    _DATA_DIR_STATE["current"] = _DataDirState(
+        WordTeXConfig._data_dir_key(), dest, source="default" if is_default else "pointer"
+    )
+    for name in CONFIG_DATA_FILES:
+        for folder in (old_dir, dest):
+            _BLOCKED_FILES.pop(_path_key(folder / name), None)
+            _LOAD_WARNINGS.pop(_path_key(folder / name), None)
+            _ABSENT_FILES.discard(_path_key(folder / name))
+
+    if remove_old_files and has_source and not adopting:
+        for name in copied_files:
+            try:
+                (old_dir / name).unlink(missing_ok=True)
+            except OSError as exc:
+                _log.warning("Could not remove migrated file %s: %s", old_dir / name, exc)
+        try:
+            if old_dir.is_dir() and not any(old_dir.iterdir()):
+                old_dir.rmdir()
+        except OSError:
+            pass
+
+    if adopting:
+        return True, f"已切换并加载已有配置目录：{dest}", dest
+    if not has_source:
+        return True, f"已切换配置目录（原目录不可用，未复制其中的数据）：{dest}", dest
+    note = f"（目标目录原有文件已备份为 {'、'.join(backups)}）" if backups else ""
+    return True, f"已迁移配置数据至：{dest}{note}", dest
 
 
 def resolve_autostart_command() -> str:

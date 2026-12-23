@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 import platform
 import sys
+import threading
 import traceback
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
@@ -75,24 +76,49 @@ def get_logger(name: str) -> logging.Logger:
 
 
 def install_exception_hook() -> None:
-    """Capture uncaught exceptions from windowless `pythonw.exe` runs into `wordtex.log`."""
+    """Capture uncaught exceptions from windowless `pythonw.exe` runs into `wordtex.log`:
+    main thread, worker threads, and ones Python cannot propagate (ctypes callbacks, `__del__`)."""
     prev_hook = sys.excepthook
+    prev_thread_hook = threading.excepthook
+    prev_unraisable_hook = sys.unraisablehook
+
+    def _write(title: str, exc_type, exc_value, exc_tb) -> None:
+        try:
+            text = "".join(traceback.format_exception(exc_type, exc_value, exc_tb))
+            get_logger("wordtex.crash").error("%s:\n%s", title, text.rstrip())
+        except Exception:
+            pass
 
     def _log_uncaught(exc_type, exc_value, exc_tb) -> None:
         if issubclass(exc_type, KeyboardInterrupt):
             prev_hook(exc_type, exc_value, exc_tb)
             return
-        try:
-            text = "".join(traceback.format_exception(exc_type, exc_value, exc_tb))
-            get_logger("wordtex.crash").error("Uncaught exception:\n%s", text.rstrip())
-        except Exception:
-            pass
+        _write("Uncaught exception", exc_type, exc_value, exc_tb)
         try:
             prev_hook(exc_type, exc_value, exc_tb)
         except Exception:
             pass
 
+    def _log_thread(args) -> None:
+        if not issubclass(args.exc_type, SystemExit):
+            name = args.thread.name if args.thread is not None else "?"
+            _write(f"Uncaught exception in thread {name}", args.exc_type, args.exc_value, args.exc_traceback)
+        try:
+            prev_thread_hook(args)
+        except Exception:
+            pass
+
+    def _log_unraisable(args) -> None:
+        title = args.err_msg or "Exception ignored in callback"
+        _write(title, args.exc_type, args.exc_value, args.exc_traceback)
+        try:
+            prev_unraisable_hook(args)
+        except Exception:
+            pass
+
     sys.excepthook = _log_uncaught
+    threading.excepthook = _log_thread
+    sys.unraisablehook = _log_unraisable
 
 
 def read_log_tail(max_lines: int = 30, log_path: Optional[Path] = None) -> str:

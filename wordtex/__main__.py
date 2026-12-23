@@ -79,7 +79,7 @@ except Exception as _qt_exc:
         f"无法加载 PyQt5 界面组件：{_qt_exc}\n\n"
         f"当前 Python：{sys.executable}\n"
         "请执行 pip install -r requirements.txt 补齐依赖，"
-        "或改用免环境的 WordTeX Standalone 独立版安装包。",
+        "或改用免 Python 的 Setup.exe：https://github.com/QTH1225/WordTeX/releases/latest",
     )
     raise SystemExit(1)
 
@@ -103,7 +103,7 @@ except Exception as _mod_exc:
         f"无法加载运行组件：{_mod_exc}\n\n"
         f"当前 Python：{sys.executable}\n"
         "请执行 pip install -r requirements.txt 补齐依赖，"
-        "或改用免环境的 WordTeX Standalone 独立版安装包。",
+        "或改用免 Python 的 Setup.exe：https://github.com/QTH1225/WordTeX/releases/latest",
     )
     raise SystemExit(1)
 

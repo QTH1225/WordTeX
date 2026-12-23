@@ -24,3 +24,7 @@ Thumbs.db
 # Local runtime config & compiled launchers
 config/
 WordTeX.exe
+runtime/
+
+# Local code index
+.codegraph/
