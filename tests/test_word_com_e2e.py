@@ -5,6 +5,7 @@ hidden-bookmark lossless re-editing, Page-4 array/amssymb constructs, batch font
 unification, and native multi-line Backspace deletion."""
 
 import pythoncom
+import pytest
 import win32com.client
 
 from wordtex.config import DEFAULT_MACROS
@@ -200,3 +201,121 @@ def test_word_com_hygiene_numbering_symbols_and_backspace():
         if temp_doc is not None:
             temp_doc.Close(0)
         app.Quit()
+
+
+# The tests below were written without running them against a real Word installation.
+
+
+@pytest.fixture
+def word_doc():
+    pythoncom.CoInitialize()
+    app = win32com.client.DispatchEx("Word.Application")
+    app.Visible = False
+    try:
+        yield app, app.Documents.Add()
+    finally:
+        while app.Documents.Count:
+            app.Documents.Item(1).Close(0)
+        app.Quit(0)
+
+
+def _insert(bridge, doc, latex, **kwargs):
+    ok, msg = bridge.insert_equation(latex=latex, macros=DEFAULT_MACROS, target_doc=doc, **kwargs)
+    assert ok, msg
+
+
+def test_footnote_and_header_edits_leave_the_body_alone(word_doc):
+    app, doc = word_doc
+    bridge = WordBridge()
+    body = "正文内容不能被误改，这一段足够长。"
+    app.Selection.TypeText(body)
+    note = doc.Footnotes.Add(doc.Range(3, 3))
+    body_before = doc.Content.Text
+    header = doc.Sections.Item(1).Headers.Item(1).Range
+    for story_range in (note.Range, header):
+        story_range.Text = "注释"
+        story_range.Select()
+        app.Selection.Collapse(0)
+        _insert(bridge, doc, "x^2")
+        assert app.Selection.StoryType == story_range.StoryType
+        ctx = bridge.inspect_equation_for_reedit(target_doc=doc)
+        assert ctx is not None and ctx.original_latex == "x^2"
+        _insert(bridge, doc, "y^2", edit_ctx=ctx)
+        assert doc.Content.Text == body_before and doc.OMaths.Count == 0
+
+
+def test_prose_line_with_brackets_survives_mode_change(word_doc):
+    app, doc = word_doc
+    bridge = WordBridge()
+    app.Selection.TypeText("\t其中 ")
+    _insert(bridge, doc, "E")
+    app.Selection.TypeText(" 为系统总能量，单位为 (J)")
+    app.Selection.SetRange(doc.OMaths.Item(1).Range.Start, doc.OMaths.Item(1).Range.Start)
+    ctx = bridge.inspect_equation_for_reedit(target_doc=doc)
+    assert ctx.was_numbered is False
+    _insert(bridge, doc, "F", mode="display", edit_ctx=ctx)
+    assert "其中" in doc.Content.Text and "为系统总能量，单位为 (J)" in doc.Content.Text
+
+
+def test_multi_paragraph_display_and_single_undo(word_doc):
+    app, doc = word_doc
+    app.Selection.TypeText("前文\r$$\rE=mc^2\r$$\r后文 $\\alpha$ 完")
+    before = doc.Content.Text
+    ok, msg, count = WordBridge().convert_latex_in_selection_or_doc(target_doc=doc)
+    assert ok and count == 2, msg
+    assert "$" not in doc.Content.Text and doc.OMaths.Count == 2
+    doc.Undo(1)
+    assert doc.Content.Text == before
+
+
+def test_fingerprint_survives_font_change_and_reopen_but_sees_edits(word_doc, tmp_path):
+    app, doc = word_doc
+    bridge = WordBridge()
+    source = r"\dfrac{a}{b}+\sum_{i=1}^{n} x_i"
+    _insert(bridge, doc, source)
+    app.Selection.TypeText("后")
+    bridge.unify_document_math_font("Cambria Math", target_doc=doc)
+    path = str(tmp_path / "fingerprint.docx")
+    doc.SaveAs2(path)
+    doc.Close(0)
+    doc = app.Documents.Open(path)
+    om = doc.OMaths.Item(1)
+    app.Selection.SetRange(om.Range.Start, om.Range.Start)
+    assert bridge.inspect_equation_for_reedit(target_doc=doc).original_latex == source
+    om.Range.InsertAfter("+z")
+    app.Selection.SetRange(om.Range.Start, om.Range.Start)
+    assert "z" in bridge.inspect_equation_for_reedit(target_doc=doc).original_latex
+
+
+def test_failed_insert_restores_the_equation_and_keeps_user_undo_steps(word_doc, monkeypatch):
+    app, doc = word_doc
+    bridge = WordBridge()
+    app.Selection.TypeText("设 ")
+    _insert(bridge, doc, "E")
+    app.Selection.TypeText(" 为能量")
+    before = doc.Content.Text
+    om = doc.OMaths.Item(1)
+    app.Selection.SetRange(om.Range.Start, om.Range.Start)
+    ctx = bridge.inspect_equation_for_reedit(target_doc=doc)
+    monkeypatch.setattr(bridge.engine, "build_word_openxml", lambda *_a, **_k: "<broken/>")
+    ok, _msg = bridge.insert_equation(latex="F", edit_ctx=ctx, target_doc=doc)
+    assert not ok
+    assert doc.Content.Text == before and doc.OMaths.Count == 1
+
+
+def test_listing_numbers_is_read_only_and_field_refresh_covers_headers(word_doc):
+    app, doc = word_doc
+    bridge = WordBridge()
+    app.Selection.TypeText("\t")
+    _insert(bridge, doc, "a")
+    app.Selection.TypeText("\t(1)\r见")
+    doc.Saved = True
+    ((label, ref_id, _tex),) = bridge.list_numbered_equations(target_doc=doc)
+    assert label == "(1)" and doc.Saved
+    ok, msg = bridge.insert_equation_cross_reference(ref_id, target_doc=doc)
+    assert ok, msg
+    assert "见(1)" in doc.Content.Text
+    header = doc.Sections.Item(1).Headers.Item(1).Range
+    doc.Fields.Add(header, -1, "PAGE", True)
+    ok, msg, count = bridge.update_all_fields(target_doc=doc)
+    assert ok and count == 2, msg

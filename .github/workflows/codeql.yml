@@ -36,10 +36,10 @@ jobs:
             build-mode: manual
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@v4
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           languages: ${{ matrix.language }}
           build-mode: ${{ matrix.build-mode }}
@@ -49,14 +49,11 @@ jobs:
         if: matrix.language == 'csharp'
         shell: pwsh
         run: |
-          $fwDir = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
-          $csc = Join-Path $fwDir 'csc.exe'
-          & $csc /nologo /codepage:65001 /optimize+ /target:winexe /reference:System.Windows.Forms.dll /reference:System.Web.Extensions.dll /out:WordTeX.exe installer\Launcher.cs
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $csc /nologo /codepage:65001 /optimize+ /target:winexe /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll /out:WordTeX.Setup.exe installer\Setup.cs
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $ErrorActionPreference = 'Stop'
+          .\scripts\build_native.ps1 -Kind Launcher -OutFile (Join-Path $env:RUNNER_TEMP 'WordTeX.exe')
+          .\scripts\build_native.ps1 -Kind Setup -OutFile (Join-Path $env:RUNNER_TEMP 'WordTeX.Setup.exe')
 
       - name: Perform CodeQL Analysis
-        uses: github/codeql-action/analyze@v4
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           category: "/language:${{ matrix.language }}"

@@ -79,7 +79,7 @@ except Exception as _qt_exc:
         f"无法加载 PyQt5 界面组件：{_qt_exc}\n\n"
         f"当前 Python：{sys.executable}\n"
         "请执行 pip install -r requirements.txt 补齐依赖，"
-        "或改用免环境的 WordTeX Standalone 独立版安装包。",
+        "或改用免 Python 的 Setup.exe：https://github.com/QTH1225/WordTeX/releases/latest",
     )
     raise SystemExit(1)
 
@@ -103,13 +103,36 @@ except Exception as _mod_exc:
         f"无法加载运行组件：{_mod_exc}\n\n"
         f"当前 Python：{sys.executable}\n"
         "请执行 pip install -r requirements.txt 补齐依赖，"
-        "或改用免环境的 WordTeX Standalone 独立版安装包。",
+        "或改用免 Python 的 Setup.exe：https://github.com/QTH1225/WordTeX/releases/latest",
     )
     raise SystemExit(1)
 
 MUTEX_NAME = "Local\\WordTeX_SingleInstance_Mutex_v1"
 IPC_SERVER_NAME = "WordTeX_IPC_v1"
+ERROR_ACCESS_DENIED = 5
 ERROR_ALREADY_EXISTS = 183
+
+# `use_last_error` keeps the code of our own call; a separate `GetLastError()` may read a later one
+_kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+_kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_wchar_p]
+_kernel32.CreateMutexW.restype = ctypes.c_void_p
+_kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+_kernel32.CloseHandle.restype = ctypes.c_int
+
+
+def _acquire_single_instance_mutex() -> tuple[int | None, bool]:
+    """Return `(mutex handle or None, whether another instance is running)`."""
+    ctypes.set_last_error(0)
+    handle = _kernel32.CreateMutexW(None, False, MUTEX_NAME)
+    error = ctypes.get_last_error()
+    if handle:
+        if error != ERROR_ALREADY_EXISTS:
+            return handle, False
+        _kernel32.CloseHandle(handle)
+        return None, True
+    # Access denied: the mutex belongs to an instance running as administrator. Any other failure
+    # says nothing about a second instance and must not keep the app from starting.
+    return None, error == ERROR_ACCESS_DENIED
 
 
 def _notify_existing_instance() -> bool:
@@ -135,8 +158,8 @@ def main() -> int:
     ensure_bundled_fonts_loaded_in_qt()
     app.setFont(make_ui_font(13))
 
-    mutex = ctypes.windll.kernel32.CreateMutexW(None, False, MUTEX_NAME)
-    if ctypes.windll.kernel32.GetLastError() == ERROR_ALREADY_EXISTS:
+    mutex, already_running = _acquire_single_instance_mutex()
+    if already_running:
         if not _notify_existing_instance():
             QMessageBox.information(
                 None,
@@ -146,6 +169,8 @@ def main() -> int:
             )
         return 0
 
+    if mutex is None:
+        log.warning("Could not create the single-instance mutex")
     log.info("Starting WordTeX (python=%s)", sys.executable)
     try:
         controller = WordTeXTrayApp(app)
@@ -153,7 +178,7 @@ def main() -> int:
         return app.exec_()
     finally:
         if mutex:
-            ctypes.windll.kernel32.CloseHandle(mutex)
+            _kernel32.CloseHandle(mutex)
 
 
 if __name__ == "__main__":

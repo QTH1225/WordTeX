@@ -112,6 +112,7 @@ def test_fluent_ui_surfaces_instantiate_cleanly():
         config=cfg,
         on_save_cb=lambda _c: None,
         on_batch_font_cb=lambda _f: (True, "OK", 0),
+        auto_persist=False,
     )
     other_win.show()
     _app.processEvents()
@@ -381,6 +382,7 @@ def test_modern_editor_enhancements_diagnostics_and_zero_simsun(tmp_path):
         on_save_cb=lambda _c: None,
         on_batch_font_cb=lambda _f: (True, "OK", 0),
         on_convert_selection_cb=lambda: (True, "OK", 0),
+        auto_persist=False,
     )
     dlg.show()
     _app.processEvents()
@@ -498,7 +500,7 @@ def test_v030_bundled_fonts_dynamic_matrices_draft_guard_favorites_and_instant_a
         install_bundled_math_font,
         list_available_bundled_fonts,
     )
-    from wordtex.word_bridge import check_word_uipi_and_health
+    from wordtex.host_health import check_word_uipi_and_health
 
     # 1. Bundled OpenType Math font (`latinmodern-math.otf`) & silent per-user copy installer
     assert "Latin Modern Math" in list_available_bundled_fonts()

@@ -103,13 +103,17 @@ def _make_run(
         rpr = ET.SubElement(r, _q("rPr"))
         if normal_text:
             ET.SubElement(rpr, _q("nor"))
-        else:
+            # Same output as MML2OMML.XSL: styled text (`\textbf`, `\texttt`) keeps its style next to <m:nor>
             if scr is not None:
-                scr_el = ET.SubElement(rpr, _q("scr"))
-                scr_el.set(_q("val"), scr)
-            if sty is not None:
-                sty_el = ET.SubElement(rpr, _q("sty"))
-                sty_el.set(_q("val"), sty)
+                sty = sty or "p"
+            elif sty == "p":
+                sty = None
+        if scr is not None:
+            scr_el = ET.SubElement(rpr, _q("scr"))
+            scr_el.set(_q("val"), scr)
+        if sty is not None:
+            sty_el = ET.SubElement(rpr, _q("sty"))
+            sty_el.set(_q("val"), sty)
     t = ET.SubElement(r, _q("t"))
     t.text = text
     return r
@@ -409,7 +413,12 @@ def _convert_node(node: ET._Element) -> List[ET._Element]:
             return []
         mv = node.get("mathvariant")
         if mv is None:
-            mv = "normal" if len(txt.strip()) > 1 else "italic"
+            stripped = txt.strip()
+            is_upper_greek = (
+                len(stripped) == 1
+                and ((0x0391 <= ord(stripped) <= 0x03A9 and ord(stripped) != 0x03A2) or stripped in ("\u03d2", "\u03f4"))
+            )
+            mv = "normal" if (len(stripped) > 1 or is_upper_greek) else "italic"
         return [_make_run(txt, mathvariant=mv)]
 
     if ln == "mn":
@@ -430,7 +439,7 @@ def _convert_node(node: ET._Element) -> List[ET._Element]:
         txt = node.text or ""
         if not txt:
             return []
-        return [_make_run(txt, normal_text=True)]
+        return [_make_run(txt, mathvariant=node.get("mathvariant"), normal_text=True)]
 
     if ln == "mspace":
         sp = _space_text_for_width(node.get("width") or "")
@@ -488,8 +497,8 @@ def _convert_node(node: ET._Element) -> List[ET._Element]:
                 if ln in ("msup", "sup") and len(kids) >= 2
                 else (kids[2] if ln == "msubsup" and len(kids) >= 3 else None)
             )
-            loc = "subSup" if nary_chr in _INTEGRAL_CHARS else "undOvr"
-            return [_make_nary_node(nary_chr, sub_n, sup_n, lim_loc=loc)]
+            # Limits below/above arrive as <munder>/<munderover>; scripts are the inline side limits
+            return [_make_nary_node(nary_chr, sub_n, sup_n, lim_loc="subSup")]
 
         if ln == "msub" and len(kids) >= 2:
             el = ET.Element(_q("sSub"))
@@ -604,15 +613,39 @@ def _convert_node(node: ET._Element) -> List[ET._Element]:
         open_ch = node.get("open", "(")
         close_ch = node.get("close", ")")
         sep_ch = node.get("separators", ",")
-        return [_make_delim_node(open_ch, close_ch, _convert_children(list(node)), sep_chr=sep_ch if len(node) > 1 else "")]
+        kids = list(node)
+        d = _make_delim_node(
+            open_ch,
+            close_ch,
+            _convert_node(kids[0]) if kids else [],
+            sep_chr=sep_ch[:1] if len(kids) > 1 else "",
+        )
+        for kid in kids[1:]:
+            _append_converted_arg(d, "e", kid)
+        return [d]
 
     if ln == "mtable":
         return [_convert_mtable(node)]
 
     if ln == "menclose":
         notation = (node.get("notation") or "longdiv").lower().split()
-        if any(tok in notation for tok in ("box", "roundedbox")):
+        is_box = any(tok in notation for tok in ("box", "roundedbox"))
+        strikes = [
+            tag
+            for name, tag in (
+                ("horizontalstrike", "strikeH"),
+                ("updiagonalstrike", "strikeBLTR"),
+                ("downdiagonalstrike", "strikeTLBR"),
+            )
+            if name in notation
+        ]
+        if is_box or strikes:
             bb = ET.Element(_q("borderBox"))
+            if strikes:
+                bpr = ET.SubElement(bb, _q("borderBoxPr"))
+                hidden = [] if is_box else ["hideTop", "hideBot", "hideLeft", "hideRight"]
+                for tag in (*hidden, *strikes):
+                    ET.SubElement(bpr, _q(tag)).set(_q("val"), "1")
             e = ET.SubElement(bb, _q("e"))
             for cn in _convert_children(list(node)):
                 e.append(cn)

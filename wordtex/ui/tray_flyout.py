@@ -7,6 +7,7 @@ import winreg
 from PyQt5.QtCore import QPoint, QRectF, QTimer, Qt, pyqtSignal
 from PyQt5.QtGui import QColor, QFont, QGuiApplication, QKeyEvent, QPainter, QPen
 from PyQt5.QtWidgets import (
+    QFrame,
     QPushButton,
     QVBoxLayout,
     QWidget,
@@ -43,6 +44,7 @@ class MinimalMenuRow(QPushButton):
         super().__init__(parent)
         self.row_title = title
         self.shortcut_hint = shortcut_hint
+        self._badge_dot = False
         self._hovered = False
         self._kb_active = False
         self._pal: ThemePalette = DARK_PALETTE
@@ -51,6 +53,7 @@ class MinimalMenuRow(QPushButton):
         self.setFocusPolicy(Qt.NoFocus)
         self.setFixedHeight(35)
         self.setFlat(True)
+        self.setAccessibleName(title)
 
     def set_palette(self, pal: ThemePalette) -> None:
         self._pal = pal
@@ -58,11 +61,17 @@ class MinimalMenuRow(QPushButton):
 
     def set_title(self, title: str) -> None:
         self.row_title = title
+        self.setAccessibleName(title)
         self.update()
 
     def set_shortcut_hint(self, hint: str) -> None:
         self.shortcut_hint = hint
         self.update()
+
+    def set_badge_dot(self, visible: bool) -> None:
+        if self._badge_dot != visible:
+            self._badge_dot = visible
+            self.update()
 
     def set_kb_active(self, active: bool) -> None:
         if self._kb_active != active:
@@ -97,7 +106,15 @@ class MinimalMenuRow(QPushButton):
             hint_w = p.fontMetrics().horizontalAdvance(self.shortcut_hint) + 2.0
             hint_rect = QRectF(self.width() - right_pad - hint_w, 0, hint_w, self.height())
             p.drawText(hint_rect, Qt.AlignVCenter | Qt.AlignRight, self.shortcut_hint)
-            right_pad += hint_w + 8.0
+            right_pad += hint_w + 6.0
+        if self._badge_dot:
+            dot_d = 6.0
+            dot_x = self.width() - right_pad - dot_d
+            dot_y = (self.height() - dot_d) / 2.0
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor("#3B82F6" if self._pal.dark else "#2563EB"))
+            p.drawEllipse(QRectF(dot_x, dot_y, dot_d, dot_d))
+            right_pad += dot_d + 8.0
 
         p.setFont(make_ui_font(13, QFont.Normal))
         p.setPen(QColor(self._pal.text_primary))
@@ -127,6 +144,7 @@ class TrayFlyoutMenu(QWidget):
         )
         self.config = config
         self._paused = False
+        self._available_update_version = ""
         self._pal: ThemePalette = DARK_PALETTE
         self._rows: list[MinimalMenuRow] = []
         self._kb_index: int = -1
@@ -167,6 +185,13 @@ class TrayFlyoutMenu(QWidget):
         self.row_refresh_fields = MinimalMenuRow("刷新全文编号与引用", parent=self)
         self.row_refresh_fields.clicked.connect(self._trigger_and_close(self.refresh_fields_requested))
         root.addWidget(self.row_refresh_fields)
+
+        root.addSpacing(3)
+        self._pause_separator = QFrame(self)
+        self._pause_separator.setObjectName("MenuSeparator")
+        self._pause_separator.setFixedHeight(1)
+        root.addWidget(self._pause_separator)
+        root.addSpacing(3)
 
         self.row_pause = MinimalMenuRow("暂停监听 Word", parent=self)
         self.row_pause.clicked.connect(self._on_toggle_pause_clicked)
@@ -223,13 +248,17 @@ class TrayFlyoutMenu(QWidget):
             return
         super().keyPressEvent(event)
 
+    @staticmethod
+    def _frame_border_hex(pal: ThemePalette) -> str:
+        return pal.border if pal.dark else "#D4D8E0"
+
     def paintEvent(self, _event) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing, True)
         p.fillRect(self.rect(), QColor(self._pal.bg_card))
         bw = 1.0
         half = bw / 2.0
-        bd_col = QColor(self._pal.border if self._pal.dark else "#D4D8E0")
+        bd_col = QColor(self._frame_border_hex(self._pal))
         pen = QPen(bd_col, bw)
         pen.setJoinStyle(Qt.RoundJoin)
         p.setPen(pen)
@@ -257,6 +286,16 @@ class TrayFlyoutMenu(QWidget):
             return DARK_PALETTE
         return get_skin_palette("mono_light")
 
+    def set_update_available(self, version: str) -> None:
+        clean = (version or "").strip().lstrip("vV")
+        self._available_update_version = clean
+        if clean:
+            self.row_settings.set_shortcut_hint(f"v{clean}")
+            self.row_settings.set_badge_dot(True)
+        else:
+            self.row_settings.set_shortcut_hint("")
+            self.row_settings.set_badge_dot(False)
+
     def apply_config(self, config: WordTeXConfig, paused: bool | None = None) -> None:
         self.config = config
         if paused is not None:
@@ -268,12 +307,15 @@ class TrayFlyoutMenu(QWidget):
         self.setStyleSheet(
             f"TrayFlyoutMenu {{ background-color: {pal.bg_card}; font-family: {UI_FONT_CSS}; }}"
         )
+        self._pause_separator.setStyleSheet(
+            f"background-color: {pal.divider}; border: none; margin: 0px 8px;"
+        )
 
         for row in self._rows:
             row.set_palette(pal)
         self.row_summon.set_shortcut_hint(format_hotkey_display(config.edit_hotkey, spaced=False))
 
-        apply_win11_window_frame(self, dark=pal.dark, small_corners=False, border_hex=pal.border)
+        apply_win11_window_frame(self, dark=pal.dark, small_corners=False, border_hex=self._frame_border_hex(pal))
         self.update()
 
     def popup_at_cursor(self, global_pos: QPoint) -> None:
@@ -297,6 +339,6 @@ class TrayFlyoutMenu(QWidget):
             self.move(global_pos)
 
         self.show()
-        apply_win11_window_frame(self, dark=self._pal.dark, small_corners=False, border_hex=self._pal.border)
+        apply_win11_window_frame(self, dark=self._pal.dark, small_corners=False, border_hex=self._frame_border_hex(self._pal))
         self.raise_()
         self.activateWindow()

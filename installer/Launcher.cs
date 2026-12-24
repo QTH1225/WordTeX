@@ -6,6 +6,7 @@ using System.Reflection;
 using System.Text;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
+using Microsoft.Win32;
 
 [assembly: AssemblyTitle("WordTeX")]
 [assembly: AssemblyDescription("WordTeX — TeX your Word")]
@@ -41,7 +42,8 @@ namespace WordTeXLauncher
                 MessageBox.Show(
                     "未检测到可用的 Python 3.10+ 运行环境（pythonw.exe）。\n\n" +
                     "请执行以下任一操作：\n" +
-                    "1. 下载并安装免环境的 WordTeX Standalone 独立版安装包（推荐）；\n" +
+                    "1. 下载免 Python 的 Setup.exe 并安装（推荐）：\n" +
+                    "    https://github.com/QTH1225/WordTeX/releases/latest\n" +
                     "2. 或安装 Python 3.12（勾选 Add to PATH）后重新运行 WordTeX 安装程序。",
                     "WordTeX 运行环境提示",
                     MessageBoxButtons.OK,
@@ -77,7 +79,7 @@ namespace WordTeXLauncher
                             "当前 Python：" + pythonw + "\n" +
                             diag + "\n\n" +
                             "解决方法：\n" +
-                            "• 推荐改用免环境的 WordTeX Standalone 独立版安装包；\n" +
+                            "• 推荐改用免 Python 的 Setup.exe：https://github.com/QTH1225/WordTeX/releases/latest\n" +
                             "• 或在该环境中执行：pip install -r requirements.txt",
                             "WordTeX 启动失败",
                             MessageBoxButtons.OK,
@@ -148,7 +150,7 @@ namespace WordTeXLauncher
                     if (!p.WaitForExit(6000))
                     {
                         try { p.Kill(); } catch { }
-                        return "依赖检测超时，请查看 config\\wordtex.log。";
+                        return "依赖检测超时，请查看 " + Path.Combine(ResolveConfigDir(appDir), "wordtex.log") + "。";
                     }
                     p.WaitForExit();
                     if (p.ExitCode != 0)
@@ -162,22 +164,90 @@ namespace WordTeXLauncher
             }
             catch { }
 
-            return "依赖包检查正常，但程序启动后退出（退出码 " + exitCode + "），请查看 config\\wordtex.log 获取详细堆栈。";
+            return "依赖包检查正常，但程序启动后退出（退出码 " + exitCode + "），请查看 " +
+                Path.Combine(ResolveConfigDir(appDir), "wordtex.log") + " 获取详细堆栈。";
+        }
+
+        private static string ResolveConfigDir(string appDir)
+        {
+            string envDir = Environment.GetEnvironmentVariable("WORDTEX_CONFIG_DIR");
+            if (!string.IsNullOrWhiteSpace(envDir))
+                return envDir.Trim();
+            string ptrPath = Path.Combine(appDir, "data_location.json");
+            if (File.Exists(ptrPath))
+            {
+                try
+                {
+                    var ser = new JavaScriptSerializer();
+                    var dict = ser.Deserialize<Dictionary<string, object>>(File.ReadAllText(ptrPath, Encoding.UTF8));
+                    if (dict != null && dict.ContainsKey("data_dir"))
+                    {
+                        string target = Convert.ToString(dict["data_dir"]);
+                        if (!string.IsNullOrWhiteSpace(target))
+                        {
+                            target = target.Trim();
+                            return Path.IsPathRooted(target) ? target : Path.GetFullPath(Path.Combine(appDir, target));
+                        }
+                    }
+                }
+                catch { }
+            }
+            return Path.Combine(appDir, "config");
         }
 
         private static void WriteLaunchLog(string appDir, string pythonw, int exitCode, string detail)
         {
+            string line = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") +
+                " [ERROR] Launcher: pythonw=" + pythonw + " exit=" + exitCode +
+                Environment.NewLine + detail + Environment.NewLine + Environment.NewLine;
+            string defaultCfg = Path.Combine(appDir, "config");
+            string cfgDir = ResolveConfigDir(appDir);
+            bool isCustom = true;
+            bool cfgUsable = false;
             try
             {
-                string cfgDir = Path.Combine(appDir, "config");
-                Directory.CreateDirectory(cfgDir);
-                string logPath = Path.Combine(cfgDir, "wordtex_launch.log");
-                string line = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") +
-                    " [ERROR] Launcher: pythonw=" + pythonw + " exit=" + exitCode +
-                    Environment.NewLine + detail + Environment.NewLine + Environment.NewLine;
-                File.AppendAllText(logPath, line, new UTF8Encoding(false));
+                string fullCfg = Path.GetFullPath(cfgDir).TrimEnd('\\');
+                string fullDefault = Path.GetFullPath(defaultCfg).TrimEnd('\\');
+                isCustom = !string.Equals(fullCfg, fullDefault, StringComparison.OrdinalIgnoreCase);
+                cfgUsable = !isCustom || Directory.Exists(cfgDir);
             }
             catch { }
+
+            var targets = new List<string>();
+            if (cfgUsable)
+                targets.Add(cfgDir);
+            string localState = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "WordTeX");
+            if (!string.IsNullOrWhiteSpace(localState))
+                targets.Add(localState);
+
+            foreach (string dir in targets)
+            {
+                try
+                {
+                    Directory.CreateDirectory(dir);
+                    string logPath = Path.Combine(dir, "wordtex_launch.log");
+                    File.AppendAllText(logPath, line, new UTF8Encoding(false));
+                    return;
+                }
+                catch { }
+            }
+        }
+
+        private static int ParsePython3Minor(string folderName)
+        {
+            if (string.IsNullOrEmpty(folderName)
+                || !folderName.StartsWith("Python3", StringComparison.OrdinalIgnoreCase))
+                return -1;
+            int idx = "Python3".Length;
+            int end = idx;
+            while (end < folderName.Length && folderName[end] >= '0' && folderName[end] <= '9')
+                end++;
+            int minor;
+            if (end > idx && int.TryParse(folderName.Substring(idx, end - idx), out minor))
+                return minor;
+            return -1;
         }
 
         private static bool IsStoreStub(string exePath)
@@ -232,21 +302,58 @@ namespace WordTeXLauncher
             {
                 try
                 {
+                    var pyDirs = new List<Tuple<int, string>>();
                     foreach (string sub in Directory.GetDirectories(localPrograms, "Python3*"))
                     {
+                        int minor = ParsePython3Minor(Path.GetFileName(sub));
+                        if (minor < 10) continue;
                         string p = Path.Combine(sub, "pythonw.exe");
-                        if (File.Exists(p) && !IsStoreStub(p)) candidates.Add(p);
+                        if (File.Exists(p) && !IsStoreStub(p)) pyDirs.Add(Tuple.Create(minor, p));
                     }
+                    pyDirs.Sort((a, b) => b.Item1.CompareTo(a.Item1));
+                    foreach (var item in pyDirs) candidates.Add(item.Item2);
                 }
                 catch { }
             }
 
-            foreach (string drive in new[] { "C:\\", "D:\\", "E:\\" })
+            // Registered interpreters, including Anaconda (PEP 514). Fixed folders such as C:\Anaconda3 are not
+            // searched: any user of the PC could create them and put a program there.
+            foreach (var hive in new[] { RegistryHive.CurrentUser, RegistryHive.LocalMachine })
             {
-                foreach (string rel in new[] { "Anaconda3", "Miniconda3", "ProgramData\\anaconda3", "ProgramData\\miniconda3" })
+                foreach (var view in new[] { RegistryView.Registry64, RegistryView.Registry32 })
                 {
-                    string p = Path.Combine(drive, rel, "pythonw.exe");
-                    if (File.Exists(p) && !IsStoreStub(p)) candidates.Add(p);
+                    try
+                    {
+                        using (var baseKey = RegistryKey.OpenBaseKey(hive, view))
+                        using (var root = baseKey.OpenSubKey(@"Software\Python"))
+                        {
+                            if (root == null) continue;
+                            foreach (string company in root.GetSubKeyNames())
+                            {
+                                try
+                                {
+                                    using (var tags = root.OpenSubKey(company))
+                                    {
+                                        if (tags == null) continue;
+                                        foreach (string tag in tags.GetSubKeyNames())
+                                        {
+                                            try
+                                            {
+                                                using (var path = tags.OpenSubKey(tag + @"\InstallPath"))
+                                                {
+                                                    string dir = path == null ? "" : Convert.ToString(path.GetValue("")).Trim();
+                                                    if (dir.Length > 0) candidates.Add(Path.Combine(dir, "pythonw.exe"));
+                                                }
+                                            }
+                                            catch { }
+                                        }
+                                    }
+                                }
+                                catch { }
+                            }
+                        }
+                    }
+                    catch { }
                 }
             }
 

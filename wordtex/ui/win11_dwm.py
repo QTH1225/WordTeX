@@ -66,6 +66,11 @@ try:
     _u32.GetWindowThreadProcessId.restype = wintypes.DWORD
     _k32.GetCurrentThreadId.argtypes = []
     _k32.GetCurrentThreadId.restype = wintypes.DWORD
+    # Without these types the pseudo handle (-1) is truncated to 32 bits and the calls below fail
+    _k32.GetCurrentProcess.argtypes = []
+    _k32.GetCurrentProcess.restype = wintypes.HANDLE
+    _k32.SetProcessWorkingSetSize.argtypes = [wintypes.HANDLE, ctypes.c_size_t, ctypes.c_size_t]
+    _k32.SetProcessWorkingSetSize.restype = wintypes.BOOL
     _u32.AttachThreadInput.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.BOOL]
     _u32.AttachThreadInput.restype = wintypes.BOOL
     _u32.AllowSetForegroundWindow.argtypes = [wintypes.DWORD]
@@ -120,20 +125,19 @@ except Exception:
     _set_class_long_ptr = None
 
 
-def trim_process_working_set() -> None:
-    """Gently trim unused OS working-set pages while WordTeX sits idle in the system tray."""
+def trim_process_working_set() -> bool:
+    """Gently trim unused OS working-set pages while WordTeX sits idle in the system tray.
+    Returns whether Windows accepted the request."""
     if sys.platform != "win32" or _k32 is None:
-        return
+        return False
     try:
         import gc
         gc.collect()
-        hproc = ctypes.windll.kernel32.GetCurrentProcess()
-        try:
-            ctypes.windll.psapi.EmptyWorkingSet(hproc)
-        except Exception:
-            ctypes.windll.kernel32.SetProcessWorkingSetSize(hproc, ctypes.c_size_t(-1), ctypes.c_size_t(-1))
+        # `(SIZE_T)-1` twice asks Windows to empty the working set (same effect as `EmptyWorkingSet`)
+        everything = ctypes.c_size_t(-1)
+        return bool(_k32.SetProcessWorkingSetSize(_k32.GetCurrentProcess(), everything, everything))
     except Exception:
-        pass
+        return False
 
 
 def apply_toolwindow_exstyle(hwnd: int) -> None:
@@ -418,7 +422,7 @@ SKIN_PRESETS: List[ThemePalette] = [
         divider="#EAEAEA",
         text_primary="#111111",
         text_secondary="#404040",
-        text_muted="#737373",
+        text_muted="#6E6E6E",
         accent="#111111",
         accent_hover="#2B2B2B",
         accent_fg="#FFFFFF",
@@ -449,7 +453,7 @@ SKIN_PRESETS: List[ThemePalette] = [
         divider="#E6DED0",
         text_primary="#261E18",
         text_secondary="#4F4238",
-        text_muted="#7D6E61",
+        text_muted="#736559",
         accent="#3A2E25",
         accent_hover="#4F4034",
         accent_fg="#FDFBF7",
@@ -480,7 +484,7 @@ SKIN_PRESETS: List[ThemePalette] = [
         divider="#E2E8F0",
         text_primary="#0F213E",
         text_secondary="#334A6E",
-        text_muted="#647899",
+        text_muted="#5B6F8F",
         accent="#162F59",
         accent_hover="#20427A",
         accent_fg="#FFFFFF",
@@ -511,7 +515,7 @@ SKIN_PRESETS: List[ThemePalette] = [
         divider="#DDE7E1",
         text_primary="#112A1F",
         text_secondary="#355244",
-        text_muted="#637D70",
+        text_muted="#587265",
         accent="#1B4332",
         accent_hover="#265C45",
         accent_fg="#FFFFFF",
@@ -573,7 +577,7 @@ SKIN_PRESETS: List[ThemePalette] = [
         divider="#E2E8F0",
         text_primary="#0F172A",
         text_secondary="#334155",
-        text_muted="#64748B",
+        text_muted="#5C6C82",
         accent="#334155",
         accent_hover="#475569",
         accent_fg="#FFFFFF",
@@ -604,7 +608,7 @@ SKIN_PRESETS: List[ThemePalette] = [
         divider="#292929",
         text_primary="#F2F2F2",
         text_secondary="#BDBDBD",
-        text_muted="#808080",
+        text_muted="#848484",
         accent="#F2F2F2",
         accent_hover="#DADADA",
         accent_fg="#111111",
@@ -635,7 +639,7 @@ SKIN_PRESETS: List[ThemePalette] = [
         divider="#2A313E",
         text_primary="#E6EDF3",
         text_secondary="#B1BAC4",
-        text_muted="#7D8590",
+        text_muted="#828A96",
         accent="#88AEF2",
         accent_hover="#A3C2F7",
         accent_fg="#0F172A",
@@ -668,17 +672,7 @@ def get_skin_palette(theme_setting: str) -> ThemePalette:
     return SKIN_MAP[normalize_skin_id(theme_setting)]
 
 
-def resolve_is_dark(theme_setting: str) -> bool:
-    return get_skin_palette(theme_setting).dark
-
-
-def get_palette(dark_or_skin: bool | str) -> ThemePalette:
-    if isinstance(dark_or_skin, str):
-        return get_skin_palette(dark_or_skin)
-    return DARK_PALETTE if dark_or_skin else LIGHT_PALETTE
-
-
-UI_FONT_CSS = '"Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif'
+UI_FONT_CSS = '"Segoe UI", "Segoe UI Variable Text", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif'
 CODE_FONT_CSS = '"Cascadia Code", "JetBrains Mono", "Consolas", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", monospace'
 
 _FONT_FALLBACK_STATE: Dict[str, bool] = {"configured": False}
@@ -712,7 +706,7 @@ def configure_font_fallbacks() -> None:
 
         ui_chain = [
             fam
-            for fam in ("Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei")
+            for fam in ("Segoe UI", "Segoe UI Variable Text", "Microsoft YaHei UI", "Microsoft YaHei")
             if fam in installed
         ]
         if "Microsoft YaHei UI" not in ui_chain:
@@ -745,7 +739,7 @@ def make_ui_font(pixel_size: int = 13, weight: int = QFont.Normal) -> QFont:
         f.setFamilies(chain)
     f.setPixelSize(pixel_size)
     f.setWeight(weight)
-    f.setHintingPreference(QFont.PreferFullHinting)
+    f.setHintingPreference(QFont.PreferVerticalHinting)
     f.setStyleStrategy(QFont.PreferAntialias | QFont.PreferQuality)
     return f
 
@@ -759,6 +753,6 @@ def make_code_font(pixel_size: int = 14, bold: bool = False) -> QFont:
         f.setFamilies(chain)
     f.setPixelSize(pixel_size)
     f.setWeight(QFont.DemiBold if bold else QFont.Normal)
-    f.setHintingPreference(QFont.PreferFullHinting)
+    f.setHintingPreference(QFont.PreferVerticalHinting)
     f.setStyleStrategy(QFont.PreferAntialias | QFont.PreferQuality)
     return f

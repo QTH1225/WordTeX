@@ -1,13 +1,12 @@
-"""Compact skin-aware LaTeX autocomplete list embedded inside the unified WordTeXPopup
-(plus backward-compatible standalone wrapper)."""
+"""Compact skin-aware LaTeX autocomplete list embedded inside the unified WordTeXPopup."""
 
 from __future__ import annotations
 
 import re
 from typing import List, Optional
 
-from PyQt5.QtCore import QModelIndex, QPoint, QRect, QRectF, QSize, Qt, pyqtSignal
-from PyQt5.QtGui import QColor, QFont, QFontMetrics, QGuiApplication, QPainter, QPen, QStandardItem, QStandardItemModel
+from PyQt5.QtCore import QModelIndex, QRect, QRectF, QSize, Qt, pyqtSignal
+from PyQt5.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen, QStandardItem, QStandardItemModel
 from PyQt5.QtWidgets import (
     QAbstractItemView,
     QListView,
@@ -18,13 +17,12 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
+from wordtex.i18n import DEFAULT_LANGUAGE, concise_completion_detail
 from wordtex.latex_catalog import CompletionItem
 from wordtex.ui.win11_dwm import (
     LIGHT_PALETTE,
     UI_FONT_CSS,
     ThemePalette,
-    apply_win11_window_frame,
-    get_palette,
     make_code_font,
     make_ui_font,
 )
@@ -39,14 +37,9 @@ def _pretty_snippet_hint(snippet: str) -> str:
     return re.sub(r"\$\d+", "□", s)
 
 
-def _concise_detail(detail: str) -> str:
-    """Keep Chinese label concise in the compact 436px unified card."""
-    text = (detail or "").strip()
-    # If bilingual like `定积分/不定积分 Integral`, keep the concise Chinese lead when space is tight
-    m = re.match(r"^([^\x00-\x7F0-9A-Za-z]*[\u4e00-\u9fff][^\sA-Za-z]{0,14})\s+[A-Z][A-Za-z\s/-]+$", text)
-    if m:
-        return m.group(1).strip()
-    return text
+def _concise_detail(detail: str, lang: str = DEFAULT_LANGUAGE, action_kind: str = "") -> str:
+    """Keep the right-hand completion label concise in the compact 460px unified card."""
+    return concise_completion_detail(detail, lang=lang, action_kind=action_kind)
 
 
 class CompletionItemDelegate(QStyledItemDelegate):
@@ -55,6 +48,7 @@ class CompletionItemDelegate(QStyledItemDelegate):
     def __init__(self, parent: QWidget | None = None, palette: ThemePalette | None = None) -> None:
         super().__init__(parent)
         self.pal: ThemePalette = palette or LIGHT_PALETTE
+        self._lang: str = DEFAULT_LANGUAGE
         self.code_font = make_code_font(12, bold=False)
         self.code_font_bold = make_code_font(13, bold=False)
         self.ui_font = make_ui_font(11, QFont.Normal)
@@ -68,11 +62,47 @@ class CompletionItemDelegate(QStyledItemDelegate):
     def set_palette(self, pal: ThemePalette) -> None:
         self.pal = pal
 
-    def set_dark(self, dark: bool) -> None:
-        self.pal = get_palette(dark)
+    def set_lang(self, lang: str) -> None:
+        self._lang = lang
 
     def sizeHint(self, option: QStyleOptionViewItem, index: QModelIndex) -> QSize:
         return QSize(410, COMPACT_ROW_H)
+
+    @staticmethod
+    def _compute_row_layout(
+        item: CompletionItem,
+        rect: QRect,
+        is_selected: bool,
+        lang: str,
+        fm_bold: QFontMetrics,
+        fm_ui: QFontMetrics,
+    ) -> tuple[QRect, str, QRect, str, QRect, Optional[QRectF], int]:
+        """Compute non-overlapping symbol, elided trigger, description, Tab keycap, and hint cursor."""
+        sym_rect = QRect(rect.left() + 5, rect.top(), 32, rect.height())
+        trig_left = sym_rect.right() + 6
+
+        right_edge = rect.right() - 8
+        kbd_rect: Optional[QRectF] = None
+        if is_selected:
+            kbd_w = 28
+            kbd_h = 16
+            kbd_rect = QRectF(right_edge - kbd_w, rect.top() + (rect.height() - kbd_h) / 2.0, kbd_w, kbd_h)
+            right_edge -= kbd_w + 7
+
+        base_max_desc_w = 188 if item.action_kind == "xref" else 138
+        max_desc_w = max(40, min(base_max_desc_w, right_edge - trig_left - 40))
+        short_desc = _concise_detail(item.detail, lang=lang, action_kind=item.action_kind)
+        elided_desc = fm_ui.elidedText(short_desc, Qt.ElideRight, max_desc_w)
+        desc_w = fm_ui.horizontalAdvance(elided_desc)
+        desc_rect = QRect(right_edge - desc_w, rect.top(), desc_w + 2, rect.height())
+
+        # Clamp and elide trigger so long custom macro names never paint over the description
+        trig_max_w = max(24, desc_rect.left() - trig_left - 6)
+        elided_trig = fm_bold.elidedText(item.trigger, Qt.ElideRight, trig_max_w)
+        trig_draw_w = min(fm_bold.horizontalAdvance(elided_trig) + 4, trig_max_w)
+        trig_rect = QRect(trig_left, rect.top(), trig_draw_w, rect.height())
+        x_cursor = trig_left + trig_draw_w + 4
+        return sym_rect, elided_trig, trig_rect, elided_desc, desc_rect, kbd_rect, x_cursor
 
     def paint(self, painter: QPainter, option: QStyleOptionViewItem, index: QModelIndex) -> None:
         item: Optional[CompletionItem] = index.data(ROLE_COMPLETION_ITEM)
@@ -100,50 +130,42 @@ class CompletionItemDelegate(QStyledItemDelegate):
         fg_main = QColor(pal.fg_selected if is_selected else pal.text_primary)
         fg_sub = QColor(pal.fg_selected_muted if is_selected else pal.text_muted)
 
+        fm_bold = QFontMetrics(self.code_font_bold)
+        fm_ui = QFontMetrics(self.ui_font)
+        sym_rect, elided_trig, trig_rect, elided_desc, desc_rect, kbd_rect, x_cursor = self._compute_row_layout(
+            item, rect, is_selected, self._lang, fm_bold, fm_ui
+        )
+
         # 1. Left minimalist math symbol (no boxy background clutter)
-        sym_rect = QRect(rect.left() + 5, rect.top(), 32, rect.height())
         painter.setPen(fg_main if is_selected else QColor(pal.text_secondary))
         is_cjk_sym = any("\u4e00" <= c <= "\u9fff" for c in item.symbol)
         painter.setFont(self.ui_font if is_cjk_sym else self.sym_font)
         painter.drawText(sym_rect, Qt.AlignCenter, item.symbol[:4])
 
-        # 2. Command trigger (`\frac`)
-        x_cursor = sym_rect.right() + 6
+        # 2. Command trigger (`\frac`), elided strictly before `desc_rect.left()`
         painter.setFont(self.code_font_bold)
         painter.setPen(fg_main)
-        fm_bold = QFontMetrics(self.code_font_bold)
-        trig_w = fm_bold.horizontalAdvance(item.trigger)
-        trig_rect = QRect(x_cursor, rect.top(), trig_w + 4, rect.height())
-        painter.drawText(trig_rect, Qt.AlignVCenter | Qt.AlignLeft, item.trigger)
-        x_cursor += trig_w + 8
+        painter.drawText(trig_rect, Qt.AlignVCenter | Qt.AlignLeft, elided_trig)
 
         # 3. Rightmost `Tab` keycap on active row + concise description
-        right_edge = rect.right() - 8
-        if is_selected:
+        if kbd_rect is not None:
             painter.setFont(self.kbd_font)
-            kbd_w = 28
-            kbd_h = 16
-            kbd_rect = QRectF(right_edge - kbd_w, rect.top() + (rect.height() - kbd_h) / 2.0, kbd_w, kbd_h)
             kbd_pen = QPen(fg_sub, 1.0)
             painter.setPen(kbd_pen)
             painter.setBrush(Qt.NoBrush)
             painter.drawRoundedRect(kbd_rect, 3.0, 3.0)
             painter.setPen(fg_main)
             painter.drawText(kbd_rect, Qt.AlignCenter, "Tab")
-            right_edge -= kbd_w + 7
 
         painter.setFont(self.ui_font)
-        fm_ui = QFontMetrics(self.ui_font)
-        max_desc_w = 188 if item.action_kind == "xref" else 128
-        short_desc = item.detail if item.action_kind == "xref" else _concise_detail(item.detail)
-        elided_desc = fm_ui.elidedText(short_desc, Qt.ElideRight, max_desc_w)
-        desc_w = fm_ui.horizontalAdvance(elided_desc)
-        desc_rect = QRect(right_edge - desc_w, rect.top(), desc_w + 2, rect.height())
         painter.setPen(fg_sub)
         painter.drawText(desc_rect, Qt.AlignVCenter | Qt.AlignRight, elided_desc)
 
         # 4. Middle snippet signature hint (omitted for `xref` items so formula summary has full room)
-        hint = "" if item.action_kind == "xref" else _pretty_snippet_hint(item.snippet)
+        if item.action_kind in ("fav", "draft"):
+            hint = item.snippet  # a user formula: `$1` in it is plain text
+        else:
+            hint = "" if item.action_kind == "xref" else _pretty_snippet_hint(item.snippet)
         if hint and hint != item.trigger and x_cursor < desc_rect.left() - 10:
             avail = desc_rect.left() - x_cursor - 8
             painter.setFont(self.code_font)
@@ -226,6 +248,10 @@ class EmbeddedCompletionList(QWidget):
         )
         self.list_view.viewport().update()
 
+    def set_lang(self, lang: str) -> None:
+        self.delegate.set_lang(lang)
+        self.list_view.viewport().update()
+
     def set_items(self, items: List[CompletionItem]) -> None:
         self._items = items
         self.model.clear()
@@ -275,50 +301,3 @@ class EmbeddedCompletionList(QWidget):
             item = index.data(ROLE_COMPLETION_ITEM)
             if item is not None:
                 self.item_chosen.emit(item)
-
-
-class VSCodeCompletionPopup(EmbeddedCompletionList):
-    """Backward-compatible standalone alias preserving legacy test/import surface."""
-
-    escape_pressed = pyqtSignal()
-
-    def __init__(self, parent: QWidget | None = None, dark: bool = False) -> None:
-        super().__init__(parent, palette=get_palette(dark))
-        if parent is None:
-            self.setWindowFlags(
-                Qt.Tool
-                | Qt.FramelessWindowHint
-                | Qt.WindowStaysOnTopHint
-                | Qt.WindowDoesNotAcceptFocus
-            )
-
-    def apply_theme(self, dark: bool = False) -> None:
-        pal = get_palette(dark)
-        self.apply_palette(pal)
-        if self.isWindow():
-            apply_win11_window_frame(self, dark=pal.dark, small_corners=False, border_hex=pal.border)
-
-    def set_items(  # type: ignore[override]
-        self,
-        items: List[CompletionItem],
-        anchor_x: int | QPoint = 0,
-        parent_rect: Optional[QRect] = None,
-    ) -> None:
-        super().set_items(items)
-        if self.isWindow() and items:
-            self.reposition(anchor_x, parent_rect)
-
-    def reposition(self, anchor_x: int | QPoint, parent_rect: Optional[QRect] = None) -> None:
-        if not self._items or not self.isWindow():
-            return
-        ax = anchor_x.x() if isinstance(anchor_x, QPoint) else int(anchor_x)
-        prect = parent_rect or QRect(ax, 0, 48, 36)
-        h = self.height()
-        w = 436
-        screen = QGuiApplication.screenAt(prect.center()) or QGuiApplication.primaryScreen()
-        if screen is not None:
-            avail = screen.availableGeometry()
-            x = min(max(avail.left() + 6, ax), avail.right() - w - 6)
-            y = prect.bottom() + 6 if prect.bottom() + 6 + h <= avail.bottom() - 6 else max(avail.top() + 6, prect.top() - h - 6)
-            self.setFixedWidth(w)
-            self.move(x, y)

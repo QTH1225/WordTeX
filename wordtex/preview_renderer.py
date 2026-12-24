@@ -7,11 +7,12 @@ fallback for CJK `\\text{中文}`). Saves ~60+ MB of idle/active RAM compared to
 
 from __future__ import annotations
 
+import contextvars
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Callable, Dict, List, Optional, Tuple
 
-from PyQt5.QtCore import QObject, QPointF, Qt, QTimer, pyqtSignal
+from PyQt5.QtCore import QObject, QPointF, QRectF, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import (
     QColor,
     QFont,
@@ -24,19 +25,7 @@ from PyQt5.QtGui import (
     QPixmap,
 )
 
-from wordtex.latex_catalog import build_catalog, suggest_closest_command
-
-# Valid delimiter tokens after \left or \right
-_DELIM_TOKEN = (
-    r"(?:\\\{|\\\}|\\\||\\langle(?![A-Za-z])|\\rangle(?![A-Za-z])"
-    r"|\\lfloor(?![A-Za-z])|\\rfloor(?![A-Za-z])|\\lceil(?![A-Za-z])|\\rceil(?![A-Za-z])"
-    r"|\\vert(?![A-Za-z])|\\Vert(?![A-Za-z])|\\backslash(?![A-Za-z])"
-    r"|\\uparrow(?![A-Za-z])|\\Uparrow(?![A-Za-z])|\\downarrow(?![A-Za-z])"
-    r"|\\Downarrow(?![A-Za-z])|\\updownarrow(?![A-Za-z])|\\Updownarrow(?![A-Za-z])"
-    r"|[\(\)\[\]\|\./])"
-)
-_VALID_DELIM_PREFIX_RE = re.compile(rf"^\s*{_DELIM_TOKEN}")
-_STRUCTURAL_STOP_CMDS = frozenset({r"\end", r"\right", r"\begin", r"\left", r"\hline", r"\cline"})
+# `wordtex.omml_engine` (lxml + latex2mathml, ~140 ms) is imported lazily on the first rendered formula
 
 _NARY_GLYPHS = frozenset({
     "∫", "∬", "∭", "⨌", "∮", "∯", "∰",
@@ -76,96 +65,6 @@ def _strip_outer_math_delims(latex: str) -> str:
     return s
 
 
-def _extract_braced_arg(s: str, pos: int) -> Optional[Tuple[str, int]]:
-    n = len(s)
-    i = pos
-    while i < n and s[i].isspace():
-        i += 1
-    if i >= n or s[i] != "{":
-        return None
-    depth = 1
-    start = i + 1
-    j = start
-    while j < n and depth > 0:
-        if s[j] == "\\" and j + 1 < n:
-            j += 2
-            continue
-        if s[j] == "{":
-            depth += 1
-        elif s[j] == "}":
-            depth -= 1
-            if depth == 0:
-                return s[start:j], j + 1
-        j += 1
-    return s[start:], n
-
-
-def _extract_bracket_arg(s: str, pos: int) -> Optional[Tuple[str, int]]:
-    n = len(s)
-    i = pos
-    while i < n and s[i].isspace():
-        i += 1
-    if i >= n or s[i] != "[":
-        return None
-    depth = 1
-    start = i + 1
-    j = start
-    while j < n and depth > 0:
-        if s[j] == "\\" and j + 1 < n:
-            j += 2
-            continue
-        if s[j] == "[":
-            depth += 1
-        elif s[j] == "]":
-            depth -= 1
-            if depth == 0:
-                return s[start:j], j + 1
-        j += 1
-    return s[start:], n
-
-
-def _read_single_tex_arg(s: str, pos: int, require_space_before_letter: bool = False) -> Tuple[str, int]:
-    n = len(s)
-    i = pos
-    while i < n and s[i].isspace():
-        i += 1
-    had_space = i > pos
-    if i >= n:
-        return "□", n
-
-    if s[i] == "{":
-        res = _extract_braced_arg(s, i)
-        if res is not None:
-            inner, nxt = res
-            return (inner if inner.strip() else "□"), nxt
-
-    if s[i] == "\\" and i + 1 < n:
-        if s[i + 1].isalpha():
-            j = i + 1
-            while j < n and s[j].isalpha():
-                j += 1
-            cmd = s[i:j]
-            if cmd in _STRUCTURAL_STOP_CMDS:
-                return "□", pos
-            if cmd in (
-                r"\mathrm", r"\mathbf", r"\mathit", r"\mathsf", r"\mathtt",
-                r"\mathcal", r"\mathbb", r"\mathfrak", r"\mathscr",
-                r"\boldsymbol", r"\bm", r"\text", r"\mbox", r"\hbox",
-            ):
-                sub = _extract_braced_arg(s, j)
-                if sub is not None:
-                    return f"{cmd}{{{sub[0]}}}", sub[1]
-            return cmd, j
-        if s[i + 1] == "\\":
-            return "□", pos
-        return s[i : i + 2], i + 2
-
-    ch = s[i]
-    if ch.isdigit() or ch == "□" or (ch.isalpha() and (had_space or not require_space_before_letter)):
-        return ch, i + 1
-    return "□", pos
-
-
 def _auto_close_environments(s: str) -> str:
     token_re = re.compile(r"\\(begin|end)\{([A-Za-z*□]+)\}")
     stack: List[str] = []
@@ -187,6 +86,8 @@ def _auto_close_environments(s: str) -> str:
 
 
 def _sanitize_and_balance_delimiters(s: str) -> str:
+    from wordtex.omml_engine import _DELIM_AFTER_LR_RE
+
     lr_re = re.compile(r"\\(left|right)(?![A-Za-z])")
     out: List[str] = []
     i = 0
@@ -198,7 +99,7 @@ def _sanitize_and_balance_delimiters(s: str) -> str:
             break
         out.append(s[i : m.end()])
         rest = s[m.end() :]
-        if not _VALID_DELIM_PREFIX_RE.match(rest):
+        if not _DELIM_AFTER_LR_RE.match(rest):
             out.append(".")
         i = m.end()
     s = "".join(out)
@@ -212,54 +113,30 @@ def _sanitize_and_balance_delimiters(s: str) -> str:
     return s
 
 
-def _normalize_incomplete_constructs(s: str) -> str:
-    cmd_re = re.compile(r"\\(dfrac|tfrac|cfrac|frac|dbinom|tbinom|binom|sqrt|SI|qty)(?![A-Za-z])")
-    out: List[str] = []
-    i = 0
-    n = len(s)
-    while i < n:
-        m = cmd_re.search(s, i)
-        if not m:
-            out.append(s[i:])
-            break
-        out.append(s[i : m.start()])
-        cmd_word = m.group(1)
-        full_cmd = "\\" + cmd_word
-        cur = m.end()
-
-        if cmd_word == "sqrt":
-            opt = _extract_bracket_arg(s, cur)
-            opt_str = ""
-            if opt is not None:
-                opt_inner = _normalize_incomplete_constructs(opt[0]) or "□"
-                opt_str = f"[{opt_inner}]"
-                cur = opt[1]
-            arg1, cur = _read_single_tex_arg(s, cur, require_space_before_letter=(opt is None))
-            arg1_norm = _normalize_incomplete_constructs(arg1) or "□"
-            out.append(f"{full_cmd}{opt_str}{{{arg1_norm}}}")
-            i = cur
-        else:
-            arg1, cur1 = _read_single_tex_arg(s, cur, require_space_before_letter=True)
-            arg2, cur2 = _read_single_tex_arg(s, cur1, require_space_before_letter=False)
-            arg1_norm = _normalize_incomplete_constructs(arg1) or "□"
-            arg2_norm = _normalize_incomplete_constructs(arg2) or "□"
-            out.append(f"{full_cmd}{{{arg1_norm}}}{{{arg2_norm}}}")
-            i = cur2
-    return "".join(out)
-
-
-def heal_incomplete_latex(latex: str) -> str:
+def heal_incomplete_latex(latex: str, snippet_placeholders: bool = True) -> str:
     """Auto-heal partially typed LaTeX (like `\\frac{}{}` or `\\frac{a+1}{`) so live
-    preview renders smooth visual placeholders (`□`) instead of flashing syntax errors."""
+    preview renders smooth visual placeholders (`□`) instead of flashing syntax errors.
+
+    Pass `snippet_placeholders=False` for a formula instead of a completion snippet: there `$1` is not a
+    placeholder but the start of inline math (`\\text{if $1<x$}`)."""
+    from wordtex.omml_engine import ROW_BREAK, normalize_tex_args
+
     s = _strip_outer_math_delims(latex).strip()
     if not s or s == "\\":
         return ""
 
-    s = re.sub(r"\$\{\d+:([^{}]*)\}", r"\1", s)
-    s = re.sub(r"\$0(?![0-9])", "", s)
-    s = re.sub(r"\$[1-9]\d*", "□", s)
+    # Snippet placeholders (`$1`, `${1:cc}`, `$0`), but never an escaped `\$1`
+    if snippet_placeholders:
+        s = re.sub(
+            r"(\\.)|\$\{\d+:([^{}]*)\}|\$(?:0(?![0-9])|([1-9]\d*))",
+            lambda m: m.group(1) or m.group(2) or ("□" if m.group(3) else ""),
+            s,
+            flags=re.DOTALL,
+        )
+    # `\\` is hidden from the steps below, so `a\\frac` is a row break followed by letters
+    s = re.sub(r"\\\\", ROW_BREAK, s)
 
-    if s.endswith("\\") and not s.endswith(r"\\"):
+    if s.endswith("\\"):
         s = s[:-1].strip()
     if not s:
         return ""
@@ -284,6 +161,8 @@ def heal_incomplete_latex(latex: str) -> str:
             if depth > 0:
                 depth -= 1
                 balanced_chars.append("}")
+            else:
+                balanced_chars.append(" ")  # dropped stray brace must not glue `\perp}x` into `\perpx`
         else:
             balanced_chars.append(s[i])
         i += 1
@@ -295,58 +174,14 @@ def heal_incomplete_latex(latex: str) -> str:
             s += "}" * depth
 
     s = _auto_close_environments(s)
-    s = _normalize_incomplete_constructs(s)
+    s = normalize_tex_args(s, "□")
     s = re.sub(
-        r"\\(overrightarrow|overleftarrow|widehat|widetilde|overline|underline|overbrace|underbrace|hat|bar|vec|tilde|dot|ddot|acute|grave|breve|check|text|mbox|mathrm|mathbf|mathcal|mathbb|mathfrak|mathscr|operatorname|unit|num|ce)(?![A-Za-z])\s*$",
+        r"\\(overrightarrow|overleftarrow|widehat|widetilde|overline|underline|overbrace|underbrace|hat|bar|vec|tilde|dot|ddot|acute|grave|breve|check|text|mbox|mathrm|mathbf|mathcal|mathbb|mathfrak|mathscr|boldsymbol|bm|boxed|cancel|bcancel|xcancel|xrightarrow|xleftarrow|operatorname|unit|num|ce)(?![A-Za-z])\s*$",
         r"\\\1{□}",
         s,
     )
     s = _sanitize_and_balance_delimiters(s)
-    return s
-
-
-def format_friendly_preview_error(
-    raw_latex: str,
-    exc_text: str,
-    macros: Dict[str, str] | None = None,
-) -> str:
-    """Translate unknown commands or syntax issues into concise Chinese diagnostics
-    with `difflib` typo suggestions (e.g. `未知命令 \\frax，是否指 \\frac？`)."""
-    msg = (exc_text or "").strip()
-    catalog = build_catalog(macros)
-
-    m_unk = re.search(r"Unknown\s+(?:symbol|accent|function|command)?\s*:?\s*(\\[A-Za-z]+)", msg, re.IGNORECASE)
-    if m_unk:
-        bad_cmd = m_unk.group(1)
-        suggestion = suggest_closest_command(bad_cmd, catalog)
-        if suggestion and suggestion != bad_cmd:
-            return f"未知命令 {bad_cmd}，是否指 {suggestion}？"
-        return f"未知 LaTeX 命令：{bad_cmd}"
-
-    known_triggers = {it.trigger for it in catalog}
-    known_extras = {
-        r"\left", r"\right", r"\begin", r"\end", r"\hline", r"\cline",
-        r"\limits", r"\nolimits", r"\displaystyle", r"\textstyle",
-        r"\scriptstyle", r"\scriptscriptstyle", r"\not", r"\cfrac",
-        r"\dfrac", r"\tfrac", r"\dbinom", r"\tbinom", r"\hbox", r"\textrm",
-        r"\big", r"\Big", r"\bigg", r"\Bigg", r"\bigl", r"\bigr", r"\Bigl", r"\Bigr",
-        r"\biggl", r"\biggr", r"\Biggl", r"\Biggr", r"\lvert", r"\rvert", r"\lVert", r"\rVert",
-    }
-    for cmd in re.findall(r"\\[A-Za-z]+", raw_latex or ""):
-        if cmd not in known_triggers and cmd not in known_extras and not (macros and cmd in macros):
-            suggestion = suggest_closest_command(cmd, catalog)
-            if suggestion and suggestion != cmd:
-                return f"未知命令 {cmd}，是否指 {suggestion}？"
-            return f"未知 LaTeX 命令：{cmd}"
-
-    low = msg.lower()
-    if "double superscript" in low or "double subscript" in low or re.search(r"[\^_]\s*[A-Za-z0-9]\s*[\^_]", raw_latex or ""):
-        return "上下标连续重叠，请加花括号如 x^{a^b}"
-    if "brace" in low or "expected '}'" in low or "expected '{'" in low:
-        return "花括号未闭合或缺少参数"
-    if "environment" in low:
-        return "矩阵或公式环境结构待完善"
-    return "公式结构待完善，请检查参数或括号"
+    return re.sub(ROW_BREAK, lambda _m: r"\\", s)
 
 
 # =============================================================================
@@ -354,30 +189,62 @@ def format_friendly_preview_error(
 # =============================================================================
 
 _PREVIEW_MATH_CHAIN_BOX: List[Optional[List[str]]] = [None]
+_PREVIEW_INSTALLED_FAMILIES_BOX: List[Optional[set]] = [None]
+_PREFERRED_MATH_FONT: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar(
+    "wordtex_preferred_math_font", default=None
+)
+
+
+def invalidate_preview_font_cache() -> None:
+    """Clear the cached math font fallback chain after a new OpenType Math font is installed."""
+    _PREVIEW_MATH_CHAIN_BOX[0] = None
+    _PREVIEW_INSTALLED_FAMILIES_BOX[0] = None
+
+
+_MATH_FONT_ALIASES: Dict[str, Tuple[str, ...]] = {
+    "New Computer Modern Math": ("New Computer Modern Math", "NewComputerModernMath"),
+}
+
+
+def _resolve_installed_family(name: str, installed: set) -> Optional[str]:
+    for alias in _MATH_FONT_ALIASES.get(name, (name,)):
+        if alias in installed:
+            return alias
+    return None
 
 
 def _get_preview_font_chain() -> List[str]:
     cached = _PREVIEW_MATH_CHAIN_BOX[0]
-    if cached is not None:
-        return cached
-    try:
-        installed = set(QFontDatabase().families())
-    except Exception:
-        installed = set()
-    chain: List[str] = []
-    for cand in (
-        "Latin Modern Math",
-        "New Computer Modern Math",
-        "STIX Two Math",
-        "Cambria Math",
-        "Segoe UI Symbol",
-        "Microsoft YaHei UI",
-    ):
-        if cand in installed or cand in ("Cambria Math", "Microsoft YaHei UI"):
-            if cand not in chain:
-                chain.append(cand)
-    _PREVIEW_MATH_CHAIN_BOX[0] = chain
-    return chain
+    installed = _PREVIEW_INSTALLED_FAMILIES_BOX[0]
+    if cached is None or installed is None:
+        try:
+            installed = set(QFontDatabase().families())
+        except Exception:
+            installed = set()
+        _PREVIEW_INSTALLED_FAMILIES_BOX[0] = installed
+        if cached is None:
+            chain: List[str] = []
+            for cand in (
+                "Latin Modern Math",
+                "New Computer Modern Math",
+                "STIX Two Math",
+                "Cambria Math",
+                "Segoe UI Symbol",
+                "Microsoft YaHei UI",
+            ):
+                resolved = _resolve_installed_family(cand, installed)
+                if resolved:
+                    if resolved not in chain:
+                        chain.append(resolved)
+                elif cand in ("Cambria Math", "Microsoft YaHei UI") and cand not in chain:
+                    chain.append(cand)
+            cached = chain
+            _PREVIEW_MATH_CHAIN_BOX[0] = cached
+    override = (_PREFERRED_MATH_FONT.get() or "").strip()
+    if override:
+        resolved_override = _resolve_installed_family(override, installed) or override
+        return [resolved_override, *[fam for fam in cached if fam != resolved_override]]
+    return cached
 
 
 def _make_math_qfont(px_size: float, bold: bool = False, cjk_prefer: bool = False) -> QFont:
@@ -578,20 +445,12 @@ def _measure_glyph_box(text: str, px_size: float, color: QColor, bold: bool = Fa
 
 
 def _normalize_delim_token(token: Optional[str]) -> Optional[str]:
-    if not token:
-        return None
-    t = token.strip()
+    from wordtex.omml_engine import _DELIM_MO_ESCAPES
+
+    t = (token or "").strip()
     if not t or t == ".":
         return None
-    if t in ("‖", "\u2016", r"\|", r"\Vert"):
-        return "‖"
-    if t in ("|", r"\vert"):
-        return "|"
-    if t in ("{", r"\{"):
-        return "{"
-    if t in ("}", r"\}"):
-        return "}"
-    return t
+    return _DELIM_MO_ESCAPES.get(t, t)
 
 
 def _draw_stretchy_delimiter(
@@ -681,6 +540,50 @@ def _draw_stretchy_delimiter(
     elif delim in ("⟩", r"\rangle"):
         painter.drawLine(QPointF(x + pad, y_top), QPointF(x + w - pad, mid))
         painter.drawLine(QPointF(x + w - pad, mid), QPointF(x + pad, y_bot))
+    elif delim in ("⟦", r"\llbracket"):
+        inner = min(x + w - pad - stroke, x + pad + max(stroke * 1.6, w * 0.32))
+        painter.drawLine(QPointF(x + w - pad, y_top), QPointF(x + pad, y_top))
+        painter.drawLine(QPointF(x + pad, y_top), QPointF(x + pad, y_bot))
+        painter.drawLine(QPointF(inner, y_top), QPointF(inner, y_bot))
+        painter.drawLine(QPointF(x + pad, y_bot), QPointF(x + w - pad, y_bot))
+    elif delim in ("⟧", r"\rrbracket"):
+        inner = max(x + pad + stroke, x + w - pad - max(stroke * 1.6, w * 0.32))
+        painter.drawLine(QPointF(x + pad, y_top), QPointF(x + w - pad, y_top))
+        painter.drawLine(QPointF(x + w - pad, y_top), QPointF(x + w - pad, y_bot))
+        painter.drawLine(QPointF(inner, y_top), QPointF(inner, y_bot))
+        painter.drawLine(QPointF(x + w - pad, y_bot), QPointF(x + pad, y_bot))
+    elif delim in ("⟮", r"\lgroup"):
+        path = QPainterPath()
+        cr = min(w * 0.85, height * 0.18)
+        path.moveTo(x + w - pad, y_top)
+        path.quadTo(x + pad, y_top, x + pad, y_top + cr)
+        path.lineTo(x + pad, y_bot - cr)
+        path.quadTo(x + pad, y_bot, x + w - pad, y_bot)
+        painter.drawPath(path)
+    elif delim in ("⟯", r"\rgroup"):
+        path = QPainterPath()
+        cr = min(w * 0.85, height * 0.18)
+        path.moveTo(x + pad, y_top)
+        path.quadTo(x + w - pad, y_top, x + w - pad, y_top + cr)
+        path.lineTo(x + w - pad, y_bot - cr)
+        path.quadTo(x + w - pad, y_bot, x + pad, y_bot)
+        painter.drawPath(path)
+    elif delim in ("⌜", r"\ulcorner"):
+        leg = min(height * 0.35, max(w * 1.2, stroke * 3.0))
+        painter.drawLine(QPointF(x + w - pad, y_top), QPointF(x + pad, y_top))
+        painter.drawLine(QPointF(x + pad, y_top), QPointF(x + pad, y_top + leg))
+    elif delim in ("⌝", r"\urcorner"):
+        leg = min(height * 0.35, max(w * 1.2, stroke * 3.0))
+        painter.drawLine(QPointF(x + pad, y_top), QPointF(x + w - pad, y_top))
+        painter.drawLine(QPointF(x + w - pad, y_top), QPointF(x + w - pad, y_top + leg))
+    elif delim in ("⌞", r"\llcorner"):
+        leg = min(height * 0.35, max(w * 1.2, stroke * 3.0))
+        painter.drawLine(QPointF(x + pad, y_bot - leg), QPointF(x + pad, y_bot))
+        painter.drawLine(QPointF(x + pad, y_bot), QPointF(x + w - pad, y_bot))
+    elif delim in ("⌟", r"\lrcorner"):
+        leg = min(height * 0.35, max(w * 1.2, stroke * 3.0))
+        painter.drawLine(QPointF(x + w - pad, y_bot - leg), QPointF(x + w - pad, y_bot))
+        painter.drawLine(QPointF(x + w - pad, y_bot), QPointF(x + pad, y_bot))
     elif delim == "/":
         painter.drawLine(QPointF(x + pad, y_bot), QPointF(x + w - pad, y_top))
     elif delim in ("\\", r"\backslash"):
@@ -778,6 +681,14 @@ def _draw_horizontal_accent(
         ah = min(height * 0.55, max(2.6, width * 0.22))
         painter.drawLine(QPointF(x0 + ah, mid_y - ah * 0.72), QPointF(x0, mid_y))
         painter.drawLine(QPointF(x0 + ah, mid_y + ah * 0.72), QPointF(x0, mid_y))
+    elif op_txt in ("↔", "⟷"):
+        x0, x1 = x + 0.8, x + width - 0.8
+        painter.drawLine(QPointF(x0, mid_y), QPointF(x1, mid_y))
+        ah = min(height * 0.55, max(2.6, width * 0.22))
+        painter.drawLine(QPointF(x0 + ah, mid_y - ah * 0.72), QPointF(x0, mid_y))
+        painter.drawLine(QPointF(x0 + ah, mid_y + ah * 0.72), QPointF(x0, mid_y))
+        painter.drawLine(QPointF(x1 - ah, mid_y - ah * 0.72), QPointF(x1, mid_y))
+        painter.drawLine(QPointF(x1 - ah, mid_y + ah * 0.72), QPointF(x1, mid_y))
     elif op_txt in ("⏞", "\ufe37"):
         path = QPainterPath()
         cr = min(height * 0.45, width * 0.16)
@@ -824,8 +735,13 @@ class _MathMLTypesetter:
 
     def layout(self, el, scale: float = 1.0) -> _MathBox:
         ln = self._local(el)
-        if ln in ("math", "mrow", "mstyle", "mpadded", "menclose"):
+        if ln in ("math", "mrow", "mstyle", "mpadded"):
             return self._layout_row(list(el), scale)
+        if ln == "menclose":
+            return self._layout_menclose(el, scale)
+        if ln == "mphantom":
+            hidden = self._layout_row(list(el), scale)
+            return replace(hidden, draw=lambda _p, _x, _y: None)
         if ln == "semantics":
             kids = list(el)
             return self.layout(kids[0], scale) if kids else _empty_box(0.0)
@@ -851,7 +767,8 @@ class _MathMLTypesetter:
                 return _empty_box(0.0)
             if raw.strip() == "":
                 return _empty_box(len(raw) * self._px(scale) * 0.30)
-            return _measure_glyph_box(raw, self._px(scale), self.color, bold=False, kind="ord")
+            mapped, is_bold = _apply_mathvariant(raw, el.get("mathvariant") or "")
+            return _measure_glyph_box(mapped, self._px(scale), self.color, bold=is_bold, kind="ord")
         if ln == "mo":
             return self._layout_mo(el, scale)
         if ln == "mfrac":
@@ -1057,6 +974,36 @@ class _MathMLTypesetter:
             is_integral=(len(boxes) == 1 and first.is_integral),
             kind=(first.kind if len(boxes) == 1 else "ord"),
         )
+
+    def _layout_menclose(self, el, scale: float) -> _MathBox:
+        """`\\boxed`, `\\cancel`, `\\bcancel`, `\\xcancel`, `\\sout`, `\\fbox`."""
+        inner = self._layout_row(list(el), scale)
+        notation = (el.get("notation") or "").split()
+        px = self._px(scale)
+        is_box = "box" in notation
+        pad = px * (0.22 if is_box else 0.04)
+        w = inner.width + 2.0 * pad
+        asc = inner.ascent + pad
+        desc = inner.descent + pad
+
+        def _paint(p: QPainter, x: float, y: float) -> None:
+            inner.draw(p, x + pad, y)
+            pen = QPen(self.color, max(1.15, px * 0.068))
+            pen.setJoinStyle(Qt.MiterJoin)
+            p.setPen(pen)
+            p.setBrush(Qt.NoBrush)
+            left, right, top, bottom = x + 1.0, x + w - 1.0, y - asc + 1.0, y + desc - 1.0
+            if is_box:
+                p.drawRect(QRectF(left, top, right - left, bottom - top))
+            if "updiagonalstrike" in notation:
+                p.drawLine(QPointF(left, bottom), QPointF(right, top))
+            if "downdiagonalstrike" in notation:
+                p.drawLine(QPointF(left, top), QPointF(right, bottom))
+            if "horizontalstrike" in notation:
+                mid = y - self._axis(scale)
+                p.drawLine(QPointF(left, mid), QPointF(right, mid))
+
+        return _MathBox(width=w, ascent=asc, descent=desc, draw=_paint, kind="ord")
 
     def _layout_mfrac(self, el, scale: float) -> _MathBox:
         ch = list(el)
@@ -1295,9 +1242,9 @@ class _MathMLTypesetter:
     def _layout_mtable(self, el, scale: float) -> _MathBox:
         px = self._px(scale)
         cell_scale = max(0.68, scale * 0.90)
+        # `columnlines` / `rowlines` (`{c|c}`, `\\hline`) are not drawn: a Word matrix has no rules, so the
+        # inserted formula would not show them either
         col_align_tokens = (el.get("columnalign") or "").split()
-        col_line_tokens = (el.get("columnlines") or "").split()
-        row_line_tokens = (el.get("rowlines") or "").split()
 
         rows: List[List[Tuple[_MathBox, str]]] = []
         max_cols = 1
@@ -1335,13 +1282,10 @@ class _MathMLTypesetter:
 
         col_x = [0.0] * max_cols
         cx = pad_x
-        vlines_x: List[float] = []
         for c_i in range(max_cols):
             col_x[c_i] = cx
             cx += col_w[c_i]
             if c_i < max_cols - 1:
-                if c_i < len(col_line_tokens) and col_line_tokens[c_i] == "solid":
-                    vlines_x.append(cx + col_gap * 0.5)
                 cx += col_gap
         tot_w = cx + pad_x
 
@@ -1350,12 +1294,10 @@ class _MathMLTypesetter:
         axis = self._axis(scale)
         asc = tot_h * 0.5 + axis
         desc = max(0.0, tot_h - asc)
-        stroke = max(1.0, px * 0.055)
 
         def _paint_table(p: QPainter, x: float, y: float) -> None:
             y_top = y - asc
             cy = y_top + pad_y
-            hlines_y: List[float] = []
             for r_i, r in enumerate(rows):
                 y_base = cy + row_asc[r_i]
                 for c_i, (b, al) in enumerate(r):
@@ -1369,34 +1311,9 @@ class _MathMLTypesetter:
                     b.draw(p, x + dx, y_base)
                 cy += row_heights[r_i]
                 if r_i < len(rows) - 1:
-                    if r_i < len(row_line_tokens) and row_line_tokens[r_i] == "solid":
-                        hlines_y.append(cy + row_gap * 0.5)
                     cy += row_gap
 
-            if vlines_x or hlines_y:
-                rpen = QPen(self.color, stroke)
-                rpen.setCapStyle(Qt.FlatCap)
-                p.setPen(rpen)
-                for vx in vlines_x:
-                    p.drawLine(QPointF(x + vx, y_top + 2.0), QPointF(x + vx, y_top + tot_h - 2.0))
-                for hy in hlines_y:
-                    p.drawLine(QPointF(x + 2.0, hy), QPointF(x + tot_w - 2.0, hy))
-
         return _MathBox(width=tot_w, ascent=asc, descent=desc, draw=_paint_table, kind="ord")
-
-
-def _latex_to_normalized_mathml(healed_latex: str, macros: Dict[str, str] | None = None):
-    """Convert healed LaTeX into a post-processed MathML element tree using `OMMLEngine`'s
-    symbol & operator normalizer (without loading Office XSLT)."""
-    import latex2mathml.converter as l2m
-    import lxml.etree as ET
-    from wordtex.omml_engine import OMMLEngine
-
-    clean_tex, upright_tokens = OMMLEngine.normalize_latex(healed_latex, macros=macros)
-    mml_str = l2m.convert(clean_tex, display="block")
-    mml_root = ET.fromstring(mml_str.encode("utf-8"))
-    OMMLEngine._postprocess_mathml(mml_root, upright_tokens, display_style=True)
-    return mml_root
 
 
 def render_latex_preview_image(
@@ -1404,32 +1321,33 @@ def render_latex_preview_image(
     fg_hex: str = "#e6edf3",
     macros: Dict[str, str] | None = None,
     dpr: float = 1.5,
+    preferred_font: Optional[str] = None,
+    base_px: float = 19.5,
+    display_style: bool = True,
 ) -> Tuple[Optional[QImage], Optional[str]]:
     """Render arbitrary LaTeX (including matrices, cases, aligned equations, CJK `\\text{}`,
     and incomplete expressions) into a 1:1 physical-DPI `QImage` with zero matplotlib/numpy."""
-    from wordtex.omml_engine import OMMLEngine
+    from wordtex.omml_engine import _MSG_INCOMPLETE, _MSG_TOO_DEEP, LatexSyntaxError, OMMLEngine
 
-    expanded = OMMLEngine.expand_macros(latex, macros)
-    healed = heal_incomplete_latex(expanded)
-    if not healed:
-        return None, None
-
+    token = _PREFERRED_MATH_FONT.set(preferred_font.strip() if preferred_font else None)
     try:
-        mml_root = _latex_to_normalized_mathml(healed, macros=None)
-        # If latex2mathml left a raw `\unknown` command inside `<mi>` / `<mo>`, report friendly typo hint
-        has_backslash_cmd = r"\backslash" in expanded
-        for el in mml_root.iter():
-            txt = (el.text or "").strip()
-            if txt.startswith("\\") and len(txt) > 1 and txt[1].isalpha():
-                if txt == r"\backslash" and has_backslash_cmd:
-                    el.text = "\\"
-                    continue
-                return None, format_friendly_preview_error(latex, f"Unknown symbol: {txt}", macros=macros)
+        # Callers only pass formulas: the editor expands snippets before their text gets here
+        healed = heal_incomplete_latex(OMMLEngine.expand_macros(latex, macros), snippet_placeholders=False)
+        if not healed:
+            return None, None
+        eff_display_style = bool(display_style or re.search(r"\\displaystyle(?![A-Za-z])", healed))
+        # Same parser, normalizer and error messages as insertion (without loading Office XSLT)
+        mml_root = OMMLEngine.latex_to_mathml(
+            healed,
+            known_macros=macros,
+            display=eff_display_style,
+            display_style=eff_display_style,
+        )
 
         eff_dpr = max(1.0, float(dpr))
-        base_px = 19.5 * eff_dpr
+        eff_px = max(10.0, float(base_px)) * eff_dpr
         qcol = QColor(fg_hex)
-        ts = _MathMLTypesetter(base_px=base_px, color=qcol)
+        ts = _MathMLTypesetter(base_px=eff_px, color=qcol)
         box = ts.layout(mml_root, scale=1.0)
 
         pad_x = max(6, int(round(7 * eff_dpr)))
@@ -1445,8 +1363,14 @@ def render_latex_preview_image(
         box.draw(painter, float(pad_x), float(pad_y) + box.ascent)
         painter.end()
         return canvas, None
-    except Exception as exc:
-        return None, format_friendly_preview_error(latex, str(exc), macros=macros)
+    except LatexSyntaxError as exc:
+        return None, str(exc)
+    except RecursionError:
+        return None, _MSG_TOO_DEEP
+    except Exception:
+        return None, _MSG_INCOMPLETE
+    finally:
+        _PREFERRED_MATH_FONT.reset(token)
 
 
 class LivePreviewController(QObject):
@@ -1460,17 +1384,30 @@ class LivePreviewController(QObject):
         self._fg_hex = "#111111"
         self._macros: Dict[str, str] = {}
         self._dpr: float = 1.5
+        self._preferred_font: Optional[str] = None
+        self._display_style: bool = True
 
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.setInterval(debounce_ms)
         self._timer.timeout.connect(self._dispatch)
 
-    def schedule(self, latex: str, fg_hex: str, macros: Dict[str, str], dpr: float = 1.5) -> None:
+    def schedule(
+        self,
+        latex: str,
+        fg_hex: str,
+        macros: Dict[str, str],
+        dpr: float = 1.5,
+        *,
+        preferred_font: Optional[str] = None,
+        display_style: bool = True,
+    ) -> None:
         self._pending_latex = latex
         self._fg_hex = fg_hex
         self._macros = dict(macros)
         self._dpr = max(1.0, float(dpr))
+        self._preferred_font = preferred_font
+        self._display_style = bool(display_style)
         if not latex.strip() or latex.strip() == "\\":
             self._timer.stop()
             self.preview_ready.emit(None, None)
@@ -1483,6 +1420,8 @@ class LivePreviewController(QObject):
             fg_hex=self._fg_hex,
             macros=self._macros,
             dpr=self._dpr,
+            preferred_font=self._preferred_font,
+            display_style=self._display_style,
         )
         if img is not None:
             pix = QPixmap.fromImage(img)
