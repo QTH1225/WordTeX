@@ -12,13 +12,12 @@ from PyQt5.QtCore import QObject, QTimer, QUrl, pyqtSignal
 from PyQt5.QtGui import QDesktopServices
 from PyQt5.QtWidgets import QMessageBox
 
-from wordtex import __version__
+from wordtex import __version__, updater
 from wordtex.i18n import btn_text, localize_updater_message
 from wordtex.logger import get_logger
 from wordtex.updater import (
     GITHUB_RELEASES_URL,
     UpdateCheckResult,
-    check_latest_release,
     download_update_installer,
     format_bytes_human,
     is_installer_intact,
@@ -159,7 +158,7 @@ class UpdateControllerMixin:
         self._set_update_status_role("muted")
         self.lbl_update_status.setText(self._tr("about.status_checking"))
 
-        check = self._on_check_update_cb or (lambda: check_latest_release(current_version=__version__))
+        check = self._on_check_update_cb or (lambda: updater.check_latest_release(current_version=__version__))
         signals = self._update_signals
 
         def _worker() -> None:
