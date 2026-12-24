@@ -176,7 +176,7 @@ def heal_incomplete_latex(latex: str, snippet_placeholders: bool = True) -> str:
     s = _auto_close_environments(s)
     s = normalize_tex_args(s, "□")
     s = re.sub(
-        r"\\(overrightarrow|overleftarrow|widehat|widetilde|overline|underline|overbrace|underbrace|hat|bar|vec|tilde|dot|ddot|acute|grave|breve|check|text|mbox|mathrm|mathbf|mathcal|mathbb|mathfrak|mathscr|operatorname|unit|num|ce)(?![A-Za-z])\s*$",
+        r"\\(overrightarrow|overleftarrow|widehat|widetilde|overline|underline|overbrace|underbrace|hat|bar|vec|tilde|dot|ddot|acute|grave|breve|check|text|mbox|mathrm|mathbf|mathcal|mathbb|mathfrak|mathscr|boldsymbol|bm|boxed|cancel|bcancel|xcancel|xrightarrow|xleftarrow|operatorname|unit|num|ce)(?![A-Za-z])\s*$",
         r"\\\1{□}",
         s,
     )
@@ -189,6 +189,7 @@ def heal_incomplete_latex(latex: str, snippet_placeholders: bool = True) -> str:
 # =============================================================================
 
 _PREVIEW_MATH_CHAIN_BOX: List[Optional[List[str]]] = [None]
+_PREVIEW_INSTALLED_FAMILIES_BOX: List[Optional[set]] = [None]
 _PREFERRED_MATH_FONT: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar(
     "wordtex_preferred_math_font", default=None
 )
@@ -197,6 +198,7 @@ _PREFERRED_MATH_FONT: contextvars.ContextVar[Optional[str]] = contextvars.Contex
 def invalidate_preview_font_cache() -> None:
     """Clear the cached math font fallback chain after a new OpenType Math font is installed."""
     _PREVIEW_MATH_CHAIN_BOX[0] = None
+    _PREVIEW_INSTALLED_FAMILIES_BOX[0] = None
 
 
 _MATH_FONT_ALIASES: Dict[str, Tuple[str, ...]] = {
@@ -213,28 +215,31 @@ def _resolve_installed_family(name: str, installed: set) -> Optional[str]:
 
 def _get_preview_font_chain() -> List[str]:
     cached = _PREVIEW_MATH_CHAIN_BOX[0]
-    try:
-        installed = set(QFontDatabase().families())
-    except Exception:
-        installed = set()
-    if cached is None:
-        chain: List[str] = []
-        for cand in (
-            "Latin Modern Math",
-            "New Computer Modern Math",
-            "STIX Two Math",
-            "Cambria Math",
-            "Segoe UI Symbol",
-            "Microsoft YaHei UI",
-        ):
-            resolved = _resolve_installed_family(cand, installed)
-            if resolved:
-                if resolved not in chain:
-                    chain.append(resolved)
-            elif cand in ("Cambria Math", "Microsoft YaHei UI") and cand not in chain:
-                chain.append(cand)
-        cached = chain
-        _PREVIEW_MATH_CHAIN_BOX[0] = cached
+    installed = _PREVIEW_INSTALLED_FAMILIES_BOX[0]
+    if cached is None or installed is None:
+        try:
+            installed = set(QFontDatabase().families())
+        except Exception:
+            installed = set()
+        _PREVIEW_INSTALLED_FAMILIES_BOX[0] = installed
+        if cached is None:
+            chain: List[str] = []
+            for cand in (
+                "Latin Modern Math",
+                "New Computer Modern Math",
+                "STIX Two Math",
+                "Cambria Math",
+                "Segoe UI Symbol",
+                "Microsoft YaHei UI",
+            ):
+                resolved = _resolve_installed_family(cand, installed)
+                if resolved:
+                    if resolved not in chain:
+                        chain.append(resolved)
+                elif cand in ("Cambria Math", "Microsoft YaHei UI") and cand not in chain:
+                    chain.append(cand)
+            cached = chain
+            _PREVIEW_MATH_CHAIN_BOX[0] = cached
     override = (_PREFERRED_MATH_FONT.get() or "").strip()
     if override:
         resolved_override = _resolve_installed_family(override, installed) or override
@@ -1318,6 +1323,7 @@ def render_latex_preview_image(
     dpr: float = 1.5,
     preferred_font: Optional[str] = None,
     base_px: float = 19.5,
+    display_style: bool = True,
 ) -> Tuple[Optional[QImage], Optional[str]]:
     """Render arbitrary LaTeX (including matrices, cases, aligned equations, CJK `\\text{}`,
     and incomplete expressions) into a 1:1 physical-DPI `QImage` with zero matplotlib/numpy."""
@@ -1329,8 +1335,14 @@ def render_latex_preview_image(
         healed = heal_incomplete_latex(OMMLEngine.expand_macros(latex, macros), snippet_placeholders=False)
         if not healed:
             return None, None
+        eff_display_style = bool(display_style or re.search(r"\\displaystyle(?![A-Za-z])", healed))
         # Same parser, normalizer and error messages as insertion (without loading Office XSLT)
-        mml_root = OMMLEngine.latex_to_mathml(healed, known_macros=macros)
+        mml_root = OMMLEngine.latex_to_mathml(
+            healed,
+            known_macros=macros,
+            display=eff_display_style,
+            display_style=eff_display_style,
+        )
 
         eff_dpr = max(1.0, float(dpr))
         eff_px = max(10.0, float(base_px)) * eff_dpr
@@ -1372,17 +1384,30 @@ class LivePreviewController(QObject):
         self._fg_hex = "#111111"
         self._macros: Dict[str, str] = {}
         self._dpr: float = 1.5
+        self._preferred_font: Optional[str] = None
+        self._display_style: bool = True
 
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.setInterval(debounce_ms)
         self._timer.timeout.connect(self._dispatch)
 
-    def schedule(self, latex: str, fg_hex: str, macros: Dict[str, str], dpr: float = 1.5) -> None:
+    def schedule(
+        self,
+        latex: str,
+        fg_hex: str,
+        macros: Dict[str, str],
+        dpr: float = 1.5,
+        *,
+        preferred_font: Optional[str] = None,
+        display_style: bool = True,
+    ) -> None:
         self._pending_latex = latex
         self._fg_hex = fg_hex
         self._macros = dict(macros)
         self._dpr = max(1.0, float(dpr))
+        self._preferred_font = preferred_font
+        self._display_style = bool(display_style)
         if not latex.strip() or latex.strip() == "\\":
             self._timer.stop()
             self.preview_ready.emit(None, None)
@@ -1395,6 +1420,8 @@ class LivePreviewController(QObject):
             fg_hex=self._fg_hex,
             macros=self._macros,
             dpr=self._dpr,
+            preferred_font=self._preferred_font,
+            display_style=self._display_style,
         )
         if img is not None:
             pix = QPixmap.fromImage(img)

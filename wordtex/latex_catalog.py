@@ -47,8 +47,14 @@ BUILTIN_ITEMS: List[CompletionItem] = [
     CompletionItem(r"\overset", r"\overset{$1}{$2}$0", "ᵃ𝑥", "上方堆叠标注 Overset", "结构", 83),
     CompletionItem(r"\underset", r"\underset{$1}{$2}$0", "ₓ𝑎", "下方堆叠标注 Underset", "结构", 83),
     CompletionItem(r"\binom", r"\binom{$1}{$2}$0", "(ⁿₖ)", "二项式系数 Binomial", "结构", 86),
-    CompletionItem(r"\pfrac", r"\frac{\partial $1}{\partial $2}$0", "∂𝑦/∂", "偏导分式 Partial Derivative", "微积分", 94),
-    CompletionItem(r"\dfrac_d", r"\frac{\mathrm{d} $1}{\mathrm{d} $2}$0", "d𝑦/d", "常导分式 Derivative", "微积分", 91),
+    CompletionItem(r"\overleftrightarrow", r"\overleftrightarrow{$1}$0", "𝐴𝐵↔", "长双向箭头 Over Left-Right Arrow", "结构", 83),
+    CompletionItem(r"\boxed", r"\boxed{$1}$0", "□", "公式加框 Boxed Formula", "结构", 88),
+    CompletionItem(r"\cancel", r"\cancel{$1}$0", "⁄𝑥", "斜线消去 Cancel", "结构", 85),
+    CompletionItem(r"\bcancel", r"\bcancel{$1}$0", "╲𝑥", "反斜线消去 Back Cancel", "结构", 80),
+    CompletionItem(r"\xcancel", r"\xcancel{$1}$0", "✕", "交叉消去 Cross Cancel", "结构", 80),
+    CompletionItem(r"\substack", r"\substack{$1 \\ $2}$0", "ᵃ⁄ᵦ", "多行上下标 Substack", "结构", 84),
+    CompletionItem(r"\pfrac", r"\frac{\partial $1}{\partial $2}$0", "∂𝑦/∂𝑥", "偏导分式 Partial Derivative", "微积分", 94),
+    CompletionItem(r"\dfrac_d", r"\frac{\mathrm{d} $1}{\mathrm{d} $2}$0", "d𝑦/d𝑥", "常导分式 Derivative", "微积分", 91),
 
     # =========================================================================
     # 2. Big Operators (大型运算符)
@@ -63,6 +69,10 @@ BUILTIN_ITEMS: List[CompletionItem] = [
     CompletionItem(r"\iint", r"\iint_{$1} $0", "∬", "二重积分 Double Integral", "大型算子", 88),
     CompletionItem(r"\iiint", r"\iiint_{$1} $0", "∭", "三重积分 Triple Integral", "大型算子", 85),
     CompletionItem(r"\iiiint", r"\iiiint_{$1} $0", "⨌", "四重积分 Quadruple Integral", "大型算子", 78),
+    CompletionItem(r"\oiint", r"\oiint_{$1} $0", "∯", "闭曲面积分 Surface Integral", "大型算子", 82),
+    CompletionItem(r"\oiiint", r"\oiiint_{$1} $0", "∰", "闭体积分 Volume Integral", "大型算子", 78),
+    CompletionItem(r"\limits", r"\sum\limits_{$1}^{$2} $0", "∑ₐᵇ", "上下正中限 Limits", "大型算子", 79),
+    CompletionItem(r"\nolimits", r"\sum\nolimits_{$1}^{$2} $0", "∑ᵃᵇ", "侧边上下限 Nolimits", "大型算子", 79),
     CompletionItem(r"\bigcap", r"\bigcap_{$1}^{$2} $0", "⋂", "大交集 Big Intersection", "大型算子", 87),
     CompletionItem(r"\bigcup", r"\bigcup_{$1}^{$2} $0", "⋃", "大并集 Big Union", "大型算子", 87),
     CompletionItem(r"\bigsqcup", r"\bigsqcup_{$1}^{$2} $0", "⨆", "大方并集 Big Square Union", "大型算子", 75),
@@ -85,6 +95,12 @@ BUILTIN_ITEMS: List[CompletionItem] = [
     CompletionItem(r"\matrix", r"\begin{matrix} $1 & $2 \\ $3 & $4 \end{matrix}$0", "⋯", "无括号矩阵 Plain Matrix", "矩阵/环境", 85),
     CompletionItem(r"\cases", r"\begin{cases} $1, & $2 \\ $3, & $4 \end{cases}$0", "{=", "分段函数 Piecewise Cases", "矩阵/环境", 96),
     CompletionItem(r"\aligned", r"\begin{aligned} $1 &= $2 \\ $3 &= $4 \end{aligned}$0", "≡", "多行等号对齐 Aligned Equations", "矩阵/环境", 94),
+    CompletionItem(r"\smallmatrix", r"\begin{smallmatrix} $1 & $2 \\ $3 & $4 \end{smallmatrix}$0", "⋯", "行内小型矩阵 Small Matrix", "矩阵/环境", 84),
+    CompletionItem(r"\pmatrix*", r"\begin{pmatrix*}[${1:r}] $2 & $3 \\ $4 & $5 \end{pmatrix*}$0", "(⋯)", "可对齐圆括号矩阵 Aligned pmatrix*", "矩阵/环境", 80),
+    CompletionItem(r"\bmatrix*", r"\begin{bmatrix*}[${1:r}] $2 & $3 \\ $4 & $5 \end{bmatrix*}$0", "[⋯]", "可对齐方括号矩阵 Aligned bmatrix*", "矩阵/环境", 81),
+    CompletionItem(r"\vmatrix*", r"\begin{vmatrix*}[${1:r}] $2 & $3 \\ $4 & $5 \end{vmatrix*}$0", "|⋯|", "可对齐行列式 Aligned vmatrix*", "矩阵/环境", 79),
+    CompletionItem(r"\rcases", r"\begin{rcases} $1, & $2 \\ $3, & $4 \end{rcases}$0", "=}", "右花括号分段 Right Cases", "矩阵/环境", 82),
+    CompletionItem(r"\dcases", r"\begin{dcases} $1, & $2 \\ $3, & $4 \end{dcases}$0", "{=", "展示尺寸分段函数 Display Cases", "矩阵/环境", 82),
     CompletionItem(r"\begin", r"\begin{${1:matrix}} $2 \end{${1:matrix}}$0", "env", "通用环境 Begin/End Environment", "矩阵/环境", 90),
 
     # =========================================================================
@@ -99,7 +115,18 @@ BUILTIN_ITEMS: List[CompletionItem] = [
     CompletionItem(r"\left", r"\left", "left", "左自适应定界符 Left Delimiter", "括号", 85),
     CompletionItem(r"\right", r"\right", "rght", "右自适应定界符 Right Delimiter", "括号", 82),
     CompletionItem(r"\vert", r"\vert", "|", "单竖线定界符 Vertical Bar", "括号", 80),
+    CompletionItem(r"\lvert", r"\lvert", "|", "左单竖线 Left Vertical Bar", "括号", 78),
+    CompletionItem(r"\rvert", r"\rvert", "|", "右单竖线 Right Vertical Bar", "括号", 78),
     CompletionItem(r"\Vert", r"\Vert", "‖", "双竖线定界符 Double Vertical Bar", "括号", 80),
+    CompletionItem(r"\lVert", r"\lVert", "‖", "左双竖线 Left Double Bar", "括号", 78),
+    CompletionItem(r"\rVert", r"\rVert", "‖", "右双竖线 Right Double Bar", "括号", 78),
+    CompletionItem(r"\llbracket", r"\llbracket", "⟦", "左双线方括号 Left Double Bracket", "括号", 79),
+    CompletionItem(r"\rrbracket", r"\rrbracket", "⟧", "右双线方括号 Right Double Bracket", "括号", 79),
+    CompletionItem(r"\middle", r"\left( $1 \middle| $2 \right)$0", "∣", "中间自适应定界符 Middle Delimiter", "括号", 79),
+    CompletionItem(r"\bigl", r"\bigl( $1 \bigr)$0", "(", "大号左定界符 Big Left Delimiter", "括号", 76),
+    CompletionItem(r"\bigr", r"\bigl( $1 \bigr)$0", ")", "大号右定界符 Big Right Delimiter", "括号", 75),
+    CompletionItem(r"\Bigl", r"\Bigl( $1 \Bigr)$0", "(", "特大左定界符 Bigl Delimiter", "括号", 75),
+    CompletionItem(r"\Bigr", r"\Bigl( $1 \Bigr)$0", ")", "特大右定界符 Bigr Delimiter", "括号", 74),
     CompletionItem(r"\|", r"\|", "‖", "双竖线范数符 Double Bar", "括号", 81),
     CompletionItem(r"\{", r"\{", "{", "左花括号 Left Curly Brace", "括号", 82),
     CompletionItem(r"\}", r"\}", "}", "右花括号 Right Curly Brace", "括号", 82),
@@ -130,6 +157,8 @@ BUILTIN_ITEMS: List[CompletionItem] = [
     CompletionItem(r"\tilde", r"\tilde{$1}$0", "𝑥̃", "波浪号 Tilde", "修饰", 93),
     CompletionItem(r"\dot", r"\dot{$1}$0", "𝑥̇", "一阶导单点 Dot", "修饰", 92),
     CompletionItem(r"\ddot", r"\ddot{$1}$0", "𝑥̈", "二阶导双点 Double Dot", "修饰", 91),
+    CompletionItem(r"\dddot", r"\dddot{$1}$0", "𝑥⃛", "三阶导三点 Triple Dot", "修饰", 83),
+    CompletionItem(r"\mathring", r"\mathring{$1}$0", "𝑥̊", "顶圆环 Math Ring", "修饰", 80),
     CompletionItem(r"\acute", r"\acute{$1}$0", "𝑥́", "锐音符 Acute Accent", "修饰", 80),
     CompletionItem(r"\grave", r"\grave{$1}$0", "𝑥̀", "抑音符 Grave Accent", "修饰", 79),
     CompletionItem(r"\breve", r"\breve{$1}$0", "𝑥̆", "短音符 Breve Accent", "修饰", 79),
@@ -139,6 +168,11 @@ BUILTIN_ITEMS: List[CompletionItem] = [
     # 6. Fonts, Styles & Text Boxes (字体样式与文本框)
     # =========================================================================
     CompletionItem(r"\text", r"\text{$1}$0", "Abc", "正文字体文本 Text in Math", "字体", 96),
+    CompletionItem(r"\textbf", r"\textbf{$1}$0", "B", "粗体文本 Bold Text", "字体", 86),
+    CompletionItem(r"\textit", r"\textit{$1}$0", "I", "斜体文本 Italic Text", "字体", 84),
+    CompletionItem(r"\textsf", r"\textsf{$1}$0", "sf", "无衬线文本 Sans Text", "字体", 79),
+    CompletionItem(r"\texttt", r"\texttt{$1}$0", "tt", "等宽文本 Monospace Text", "字体", 79),
+    CompletionItem(r"\emph", r"\emph{$1}$0", "em", "强调斜体 Emphasized Text", "字体", 80),
     CompletionItem(r"\mbox", r"\mbox{$1}$0", "mbox", "水平文本框 Text Box (mbox)", "字体", 89),
     CompletionItem(r"\mathrm", r"\mathrm{$1}$0", "rm", "直立体 Roman (如 d, e, i)", "字体", 95),
     CompletionItem(r"\mathbf", r"\mathbf{$1}$0", "𝐁", "粗体矩阵/向量 Bold", "字体", 95),
@@ -152,6 +186,7 @@ BUILTIN_ITEMS: List[CompletionItem] = [
     CompletionItem(r"\bm", r"\boldsymbol{$1}$0", "𝜷", "粗斜体符号 Bold Symbol (bm)", "字体", 94),
     CompletionItem(r"\boldsymbol", r"\boldsymbol{$1}$0", "𝜷", "粗斜体符号 Boldsymbol", "字体", 91),
     CompletionItem(r"\operatorname", r"\operatorname{$1}$0", "op", "自定义算子名 Operator Name", "字体", 89),
+    CompletionItem(r"\operatorname*", r"\operatorname*{$1}_{$2} $0", "op*", "带上下限自定义算子 Operator Name*", "字体", 86),
     CompletionItem(r"\displaystyle", r"{\displaystyle $1}$0", "disp", "行间展示尺寸 Display Style", "字体", 84),
     CompletionItem(r"\textstyle", r"{\textstyle $1}$0", "txt", "行内紧凑尺寸 Text Style", "字体", 78),
 
@@ -244,6 +279,8 @@ BUILTIN_ITEMS: List[CompletionItem] = [
     CompletionItem(r"\gcd", r"\gcd", "gcd", "最大公约数 GCD", "函数", 80),
     CompletionItem(r"\hom", r"\hom", "hom", "态射集 Homomorphism", "函数", 78),
     CompletionItem(r"\ker", r"\ker", "ker", "核空间 Kernel", "函数", 82),
+    CompletionItem(r"\bmod", r"\bmod", "mod", "二元取模算子 Binary Modulo", "函数", 82),
+    CompletionItem(r"\pmod", r"\pmod{$1}$0", "(mod)", "括号取模 Parenthesized Modulo", "函数", 83),
     CompletionItem(r"\Pr", r"\Pr", "Pr", "概率算子 Probability", "函数", 82),
 
     # =========================================================================
@@ -559,6 +596,10 @@ BUILTIN_ITEMS: List[CompletionItem] = [
     CompletionItem(r"\complement", r"\complement", "∁", "集合补集符号 Complement", "杂项/逻辑", 77),
     CompletionItem(r"\cdots", r"\cdots", "⋯", "居中省略号 Centered Dots", "杂项/逻辑", 94),
     CompletionItem(r"\ldots", r"\ldots", "…", "底部省略号 Lower Dots", "杂项/逻辑", 92),
+    CompletionItem(r"\dots", r"\dots", "…", "自动省略号 Dots", "杂项/逻辑", 91),
+    CompletionItem(r"\dotsb", r"\dotsb", "⋯", "二元运算省略号 Dots Binary", "杂项/逻辑", 79),
+    CompletionItem(r"\dotsc", r"\dotsc", "…", "逗号后省略号 Dots Comma", "杂项/逻辑", 79),
+    CompletionItem(r"\dotsm", r"\dotsm", "⋯", "乘法省略号 Dots Multiplication", "杂项/逻辑", 79),
     CompletionItem(r"\vdots", r"\vdots", "⋮", "竖向省略号 Vertical Dots", "杂项/逻辑", 88),
     CompletionItem(r"\ddots", r"\ddots", "⋱", "对角省略号 Diagonal Dots", "杂项/逻辑", 88),
     CompletionItem(r"\Re", r"\Re", "ℜ", "复数实部 Real Part", "杂项/逻辑", 85),
@@ -728,10 +769,11 @@ def _usage_boost(trigger: str, usage_counts: Optional[Dict[str, int]]) -> int:
     return min(45, int(round(math.log2(1 + cnt) * 10)))
 
 
-_DYN_MATRIX_RE = re.compile(r"^(b|p|v|V|B)?mat(?:rix)?([1-8])(?:[xX\*])?([1-8])$")
+_DYN_MATRIX_RE = re.compile(r"^(b|p|v|V|B|s)?mat(?:rix)?([1-8])(?:[xX\*])?([1-8])$")
+_DYN_SQ_MATRIX_RE = re.compile(r"^(b|p|v|V|B|s)?mat(?:rix)?([1-8])$")
 _DYN_CASES_RE = re.compile(r"^cases([2-8])$")
 _DYN_ALIGN_RE = re.compile(r"^align(?:ed)?([2-8])$")
-_DYN_IDEN_RE = re.compile(r"^iden([2-8])$")
+_DYN_IDEN_RE = re.compile(r"^(b|p|B)?iden([2-8])$")
 
 _DYN_MATRIX_META = {
     "": ("matrix", "⋯", "无括号矩阵"),
@@ -740,20 +782,23 @@ _DYN_MATRIX_META = {
     "v": ("vmatrix", "|⋯|", "行列式"),
     "V": ("Vmatrix", "‖⋯‖", "范数矩阵"),
     "B": ("Bmatrix", "{⋯}", "花括号矩阵"),
+    "s": ("smallmatrix", "⋯", "小型矩阵"),
 }
 
 
 def synthesize_dynamic_completions(needle: str) -> List[CompletionItem]:
     """Synthesize on-the-fly dynamic dimension snippets such as `\\bmat34` -> 3×4 bmatrix,
-    `\\pmat23` -> 2×3 pmatrix, `\\vmat33` -> 3×3 determinant, `\\cases3`, or `\\aligned3`."""
+    `\\bmat3` -> 3×3 bmatrix, `\\smat23` -> 2×3 smallmatrix, `\\biden3`, `\\cases3`, or `\\aligned3`."""
     if not needle:
         return []
 
     m_mat = _DYN_MATRIX_RE.match(needle)
-    if m_mat:
-        prefix = m_mat.group(1) or ""
-        rows = int(m_mat.group(2))
-        cols = int(m_mat.group(3))
+    m_sq = None if m_mat else _DYN_SQ_MATRIX_RE.match(needle)
+    if m_mat or m_sq:
+        match = m_mat or m_sq
+        prefix = match.group(1) or ""
+        rows = int(match.group(2))
+        cols = int(match.group(3)) if m_mat else rows
         env_name, sym, label = _DYN_MATRIX_META[prefix]
         idx = 1
         row_strs: List[str] = []
@@ -818,7 +863,9 @@ def synthesize_dynamic_completions(needle: str) -> List[CompletionItem]:
 
     m_iden = _DYN_IDEN_RE.match(needle)
     if m_iden:
-        size = int(m_iden.group(1))
+        prefix = m_iden.group(1) or "p"
+        env_name = _DYN_MATRIX_META[prefix][0]
+        size = int(m_iden.group(2))
         rows_txt = [
             " & ".join("1" if r == c else "0" for c in range(size))
             for r in range(size)
@@ -827,9 +874,9 @@ def synthesize_dynamic_completions(needle: str) -> List[CompletionItem]:
         return [
             CompletionItem(
                 trigger="\\" + needle,
-                snippet=rf"\begin{{pmatrix}} {body} \end{{pmatrix}}$0",
+                snippet=rf"\begin{{{env_name}}} {body} \end{{{env_name}}}$0",
                 symbol=f"I{size}",
-                detail=f"{size}×{size} 单位矩阵 (identity 快捷生成)",
+                detail=f"{size}×{size} 单位矩阵 ({env_name} identity 快捷生成)",
                 category="动态矩阵",
                 priority=107,
             )
