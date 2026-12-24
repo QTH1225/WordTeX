@@ -535,6 +535,50 @@ def _draw_stretchy_delimiter(
     elif delim in ("⟩", r"\rangle"):
         painter.drawLine(QPointF(x + pad, y_top), QPointF(x + w - pad, mid))
         painter.drawLine(QPointF(x + w - pad, mid), QPointF(x + pad, y_bot))
+    elif delim in ("⟦", r"\llbracket"):
+        inner = min(x + w - pad - stroke, x + pad + max(stroke * 1.6, w * 0.32))
+        painter.drawLine(QPointF(x + w - pad, y_top), QPointF(x + pad, y_top))
+        painter.drawLine(QPointF(x + pad, y_top), QPointF(x + pad, y_bot))
+        painter.drawLine(QPointF(inner, y_top), QPointF(inner, y_bot))
+        painter.drawLine(QPointF(x + pad, y_bot), QPointF(x + w - pad, y_bot))
+    elif delim in ("⟧", r"\rrbracket"):
+        inner = max(x + pad + stroke, x + w - pad - max(stroke * 1.6, w * 0.32))
+        painter.drawLine(QPointF(x + pad, y_top), QPointF(x + w - pad, y_top))
+        painter.drawLine(QPointF(x + w - pad, y_top), QPointF(x + w - pad, y_bot))
+        painter.drawLine(QPointF(inner, y_top), QPointF(inner, y_bot))
+        painter.drawLine(QPointF(x + w - pad, y_bot), QPointF(x + pad, y_bot))
+    elif delim in ("⟮", r"\lgroup"):
+        path = QPainterPath()
+        cr = min(w * 0.85, height * 0.18)
+        path.moveTo(x + w - pad, y_top)
+        path.quadTo(x + pad, y_top, x + pad, y_top + cr)
+        path.lineTo(x + pad, y_bot - cr)
+        path.quadTo(x + pad, y_bot, x + w - pad, y_bot)
+        painter.drawPath(path)
+    elif delim in ("⟯", r"\rgroup"):
+        path = QPainterPath()
+        cr = min(w * 0.85, height * 0.18)
+        path.moveTo(x + pad, y_top)
+        path.quadTo(x + w - pad, y_top, x + w - pad, y_top + cr)
+        path.lineTo(x + w - pad, y_bot - cr)
+        path.quadTo(x + w - pad, y_bot, x + pad, y_bot)
+        painter.drawPath(path)
+    elif delim in ("⌜", r"\ulcorner"):
+        leg = min(height * 0.35, max(w * 1.2, stroke * 3.0))
+        painter.drawLine(QPointF(x + w - pad, y_top), QPointF(x + pad, y_top))
+        painter.drawLine(QPointF(x + pad, y_top), QPointF(x + pad, y_top + leg))
+    elif delim in ("⌝", r"\urcorner"):
+        leg = min(height * 0.35, max(w * 1.2, stroke * 3.0))
+        painter.drawLine(QPointF(x + pad, y_top), QPointF(x + w - pad, y_top))
+        painter.drawLine(QPointF(x + w - pad, y_top), QPointF(x + w - pad, y_top + leg))
+    elif delim in ("⌞", r"\llcorner"):
+        leg = min(height * 0.35, max(w * 1.2, stroke * 3.0))
+        painter.drawLine(QPointF(x + pad, y_bot - leg), QPointF(x + pad, y_bot))
+        painter.drawLine(QPointF(x + pad, y_bot), QPointF(x + w - pad, y_bot))
+    elif delim in ("⌟", r"\lrcorner"):
+        leg = min(height * 0.35, max(w * 1.2, stroke * 3.0))
+        painter.drawLine(QPointF(x + w - pad, y_bot - leg), QPointF(x + w - pad, y_bot))
+        painter.drawLine(QPointF(x + w - pad, y_bot), QPointF(x + pad, y_bot))
     elif delim == "/":
         painter.drawLine(QPointF(x + pad, y_bot), QPointF(x + w - pad, y_top))
     elif delim in ("\\", r"\backslash"):
@@ -632,6 +676,14 @@ def _draw_horizontal_accent(
         ah = min(height * 0.55, max(2.6, width * 0.22))
         painter.drawLine(QPointF(x0 + ah, mid_y - ah * 0.72), QPointF(x0, mid_y))
         painter.drawLine(QPointF(x0 + ah, mid_y + ah * 0.72), QPointF(x0, mid_y))
+    elif op_txt in ("↔", "⟷"):
+        x0, x1 = x + 0.8, x + width - 0.8
+        painter.drawLine(QPointF(x0, mid_y), QPointF(x1, mid_y))
+        ah = min(height * 0.55, max(2.6, width * 0.22))
+        painter.drawLine(QPointF(x0 + ah, mid_y - ah * 0.72), QPointF(x0, mid_y))
+        painter.drawLine(QPointF(x0 + ah, mid_y + ah * 0.72), QPointF(x0, mid_y))
+        painter.drawLine(QPointF(x1 - ah, mid_y - ah * 0.72), QPointF(x1, mid_y))
+        painter.drawLine(QPointF(x1 - ah, mid_y + ah * 0.72), QPointF(x1, mid_y))
     elif op_txt in ("⏞", "\ufe37"):
         path = QPainterPath()
         cr = min(height * 0.45, width * 0.16)

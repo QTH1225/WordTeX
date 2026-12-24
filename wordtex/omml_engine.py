@@ -238,27 +238,29 @@ _ACCENT_MO_MAP = {
 }
 
 # Positive-width spacing accent glyphs in CFF OpenType math fonts (Latin Modern Math, STIX Two Math, etc.)
-# that avoid Word's single-char CFF zero-width combining accent clipping bug
+# that avoid Word's single-char CFF zero-width combining accent clipping bug. Includes spacing variants
+# emitted by `mml2omml_fallback` so `builtin_python` mode receives the same CFF fixes as `office_xsl`.
 _POSITIVE_WIDTH_ACCENT_MAP = {
-    "\u0302": "\u02c6",  # \hat
-    "\u0303": "\u02dc",  # \tilde
-    "\u0306": "\u02d8",  # \breve
-    "\u030c": "\u02c7",  # \check
-    "\u030a": "\u02da",  # \mathring
+    "\u0302": "\u02c6", "^": "\u02c6", "\u02c6": "\u02c6",  # \hat
+    "\u0303": "\u02dc", "~": "\u02dc", "\u02dc": "\u02dc",  # \tilde
+    "\u0306": "\u02d8", "\u02d8": "\u02d8",                 # \breve
+    "\u030c": "\u02c7", "\u02c7": "\u02c7",                 # \check
+    "\u030a": "\u02da", "\u02da": "\u02da",                 # \mathring
 }
 
 # Combining marks best shaped via OpenType GPOS mark attachment on single-char runs in CFF math fonts
+# (maps spacing variants emitted by `mml2omml_fallback` back to their combining marks).
 _GPOS_SINGLE_CHAR_ACCENTS = {
-    "\u20d7",  # \vec
-    "\u20d6",  # \overleftarrow
-    "\u20d1",  # \rightharpoonup
-    "\u0307",  # \dot
-    "\u0308",  # \ddot
-    "\u20db",  # \dddot
-    "\u20dc",  # \ddddot
-    "\u0300",  # \grave
-    "\u0301",  # \acute
-    "\u030b",  # \H / double acute
+    "\u20d7": "\u20d7", "\u2192": "\u20d7", "\u27f6": "\u20d7",  # \vec
+    "\u20d6": "\u20d6", "\u2190": "\u20d6",                      # \overleftarrow
+    "\u20d1": "\u20d1",                                          # \rightharpoonup
+    "\u0307": "\u0307", ".": "\u0307", "\u02d9": "\u0307",       # \dot
+    "\u0308": "\u0308", "\u00a8": "\u0308",                      # \ddot
+    "\u20db": "\u20db",                                          # \dddot
+    "\u20dc": "\u20dc",                                          # \ddddot
+    "\u0300": "\u0300", "`": "\u0300",                           # \grave
+    "\u0301": "\u0301", "\u00b4": "\u0301",                      # \acute
+    "\u030b": "\u030b", "\u02dd": "\u030b",                      # \H / double acute
 }
 
 # OMML structural elements and their corresponding control-property child element (first child of parent;
@@ -798,10 +800,19 @@ class OMMLEngine:
         pieces: list[str] = []
         pending_power = ""
         after_unit = False
+        cmd_re = re.compile(r"\\([A-Za-z]+)\s*")
         last = 0
-        for m in re.finditer(r"\\([A-Za-z]+)\s*", u):
+        while True:
+            m = cmd_re.search(u, last)
+            if m is None:
+                break
             literal = u[last : m.start()]
             last = m.end()
+            if pending_power and literal.strip():
+                lit_m = re.match(r"^(\s*[A-Za-z]+)", literal)
+                if lit_m:
+                    literal = lit_m.group(1) + pending_power + literal[lit_m.end() :]
+                    pending_power = ""
             pieces.append(literal)
             after_unit = after_unit and not literal.strip()
             name = m.group(1)
@@ -822,13 +833,26 @@ class OMMLEngine:
             elif name == "per":
                 pieces.append("/")
                 after_unit = False
+            elif name in ("mathrm", "text", "mathbf"):
+                grp = extract_group(u, last)
+                if grp is not None:
+                    pieces.append(rf"\{name}{{{grp[0]}}}")
+                    last = grp[1]
+                    if pending_power:
+                        pieces.append(pending_power)
+                        pending_power = ""
+                else:
+                    pieces.append(m.group(0))
+                after_unit = False
             else:
                 pieces.append(m.group(0))
                 after_unit = False
         # `\square m`: the power belongs to the literal unit that follows
         tail = u[last:]
         if pending_power:
-            tail = re.sub(r"^[A-Za-z]*", lambda m: m.group(0) + pending_power, tail, count=1)
+            tail_m = re.match(r"^(\s*[A-Za-z]+)", tail)
+            if tail_m:
+                tail = tail_m.group(1) + pending_power + tail[tail_m.end() :]
         u = "".join([*pieces, tail])
 
         # Inter-unit dot separator (`N.m`, `kg.m.s^{-2}`, `Pa.s`) -> `\cdot`
@@ -2008,6 +2032,7 @@ class OMMLEngine:
                     if movable != "false" and (
                         (norm_base in _MOVABLE_LIMIT_OPS and lname != "msup")
                         or norm_base in _SIDE_LIMIT_NARY_CHARS
+                        or norm_base in ("∑", "∏")
                         or movable == "true"
                     ):
                         stacked = {"msub": "munder", "msup": "mover", "msubsup": "munderover"}[lname]
@@ -2296,8 +2321,9 @@ class OMMLEngine:
     @classmethod
     def _fill_empty_omml_operands(cls, omml_root: ET._Element) -> None:
         """Prevent Word from rendering dotted placeholder squares (`⬚`) when an operator
-        such as `\\sum_{1}^{2}`, `\\int_0^1`, or `\\lim_{x\\to 0}` stands alone without a trailing operand."""
-        for tag_name in ("nary", "limLow", "limUpp"):
+        such as `\\sum_{1}^{2}`, `\\int_0^1`, or `\\lim_{x\\to 0}` stands alone without a trailing operand,
+        or when a script such as `\\unit{\\celsius}` / `\\unit{\\degree}` has an empty base."""
+        for tag_name in ("nary", "limLow", "limUpp", "sSup", "sSub", "sSubSup"):
             for node in omml_root.iter(f"{{{M_NS}}}{tag_name}"):
                 if tag_name == "nary":
                     nary_pr = node.find(f"{{{M_NS}}}naryPr")
@@ -2463,7 +2489,7 @@ class OMMLEngine:
                 parent = parent_map.get(acc)
                 if parent is not None:
                     idx = list(parent).index(acc)
-                    mt.text = base_txt + chr_val
+                    mt.text = base_txt + _GPOS_SINGLE_CHAR_ACCENTS[chr_val]
                     parent.remove(acc)
                     parent.insert(idx, mr)
 
@@ -2534,14 +2560,17 @@ class OMMLEngine:
           `<m:eqArr>` (`U+2061`) strut that WPS expands as full blank vertical lines.
         """
         script_containers = {"sub", "sup", "lim", "deg", "num", "den"}
-        parent_map = {child: parent for parent in omml_root.iter() for child in parent}
 
         def _is_top_display_level(node: ET._Element) -> bool:
-            cur = parent_map.get(node)
+            if node is omml_root:
+                return True
+            cur = node.getparent()
             while cur is not None:
                 if ET.QName(cur).localname in script_containers:
                     return False
-                cur = parent_map.get(cur)
+                if cur is omml_root:
+                    break
+                cur = cur.getparent()
             return True
 
         scaled_nodes: Set[ET._Element] = set()
@@ -2556,6 +2585,8 @@ class OMMLEngine:
             nary_pr = nary.find(f"{{{M_NS}}}naryPr")
             chr_el = nary_pr.find(f"{{{M_NS}}}chr") if nary_pr is not None else None
             chr_val = chr_el.get(f"{{{M_NS}}}val", "∫") if chr_el is not None else "∫"
+            lim_loc_el = nary_pr.find(f"{{{M_NS}}}limLoc") if nary_pr is not None else None
+            is_sub_sup = lim_loc_el is not None and lim_loc_el.get(f"{{{M_NS}}}val") == "subSup"
             sub_hide_el = nary_pr.find(f"{{{M_NS}}}subHide") if nary_pr is not None else None
             sup_hide_el = nary_pr.find(f"{{{M_NS}}}supHide") if nary_pr is not None else None
 
@@ -2565,15 +2596,18 @@ class OMMLEngine:
             if e_el is None:
                 e_el = ET.SubElement(nary, f"{{{M_NS}}}e")
 
-            if chr_val in _INTEGRAL_CHARS:
-                tall_integral_narys.add(nary)
+            if chr_val in _INTEGRAL_CHARS or is_sub_sup:
+                if chr_val in _INTEGRAL_CHARS:
+                    tall_integral_narys.add(nary)
+                else:
+                    tall_sum_narys.add(nary)
                 if cls._is_omml_arg_empty(e_el):
                     e_el.append(cls._make_invisible_operand_run())
                 if not strip_nary_height_strut:
                     e_el.append(cls._make_invisible_display_height_strut(rows=3))
                 continue
 
-            parent = parent_map.get(nary)
+            parent = nary.getparent()
             if parent is None:
                 continue
 
@@ -2651,7 +2685,6 @@ class OMMLEngine:
                     parent.insert(insert_idx, ch)
                     insert_idx += 1
 
-        parent_map = {child: parent for parent in omml_root.iter() for child in parent}
         for f_el in omml_root.iter(f"{{{M_NS}}}f"):
             if _is_top_display_level(f_el):
                 num_el = f_el.find(f"{{{M_NS}}}num")
@@ -2678,19 +2711,22 @@ class OMMLEngine:
         if axmath_display_style is not None:
             display_math_style = bool(axmath_display_style)
 
-        has_explicit_displaystyle = bool(re.search(r"\\displaystyle(?![A-Za-z])", latex or ""))
+        cleaned_in = re.sub(rf"[\u200b\u200a\u2060-\u2064\ufeff{ROW_BREAK}]", "", latex or "")
+        expanded_latex = self.expand_macros(self.strip_delimiters(cleaned_in), macros)
+        has_explicit_displaystyle = bool(re.search(r"\\displaystyle(?![A-Za-z])", expanded_latex))
         effective_display_style = bool(display_math_style or has_explicit_displaystyle)
         tag_dfrac = (not display) and (not effective_display_style) and bool(
-            re.search(r"\\dfrac(?![A-Za-z])", latex or "")
+            re.search(r"\\dfrac(?![A-Za-z])", expanded_latex)
         )
 
         use_display_style = display or effective_display_style
         mml_root = self.latex_to_mathml(
-            latex,
-            macros,
+            expanded_latex,
+            None,
             display=display,
             display_style=use_display_style,
             tag_explicit_dfrac=tag_dfrac,
+            known_macros=macros,
         )
         self._fences_to_mfenced(mml_root)
 

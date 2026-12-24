@@ -413,7 +413,12 @@ def _convert_node(node: ET._Element) -> List[ET._Element]:
             return []
         mv = node.get("mathvariant")
         if mv is None:
-            mv = "normal" if len(txt.strip()) > 1 else "italic"
+            stripped = txt.strip()
+            is_upper_greek = (
+                len(stripped) == 1
+                and ((0x0391 <= ord(stripped) <= 0x03A9 and ord(stripped) != 0x03A2) or stripped in ("\u03d2", "\u03f4"))
+            )
+            mv = "normal" if (len(stripped) > 1 or is_upper_greek) else "italic"
         return [_make_run(txt, mathvariant=mv)]
 
     if ln == "mn":
