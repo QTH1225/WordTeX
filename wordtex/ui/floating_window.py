@@ -204,6 +204,7 @@ class WordTeXPopup(QWidget):
         self.preview_lbl.setObjectName("PreviewLabel")
         self.preview_lbl.setFont(make_ui_font(11))
         self.preview_lbl.setAlignment(Qt.AlignCenter)
+        self.preview_lbl.setWordWrap(True)
         prev_v.addWidget(self.preview_lbl)
         self.preview_zone.hide()
 
@@ -1040,7 +1041,10 @@ class WordTeXPopup(QWidget):
                     chosen = self.completion_list.current_item()
                     if chosen is not None:
                         token, _, _ = self.editor.get_active_backslash_token()
-                        if not chosen.action_kind and token == chosen.trigger and chosen.snippet == chosen.trigger:
+                        if not chosen.action_kind and token == chosen.trigger and (
+                            chosen.snippet == chosen.trigger
+                            or chosen.trigger in self._BARE_VALID_OPERATORS
+                        ):
                             self._set_completion_visible([])
                             self._sync_card_height_and_position()
                             return False
@@ -1272,10 +1276,14 @@ class WordTeXPopup(QWidget):
                     self._set_preview_visible(False)
             else:
                 self.preview_lbl.setPixmap(QPixmap())
-                self.preview_lbl.setMinimumHeight(20)
-                self.preview_zone.setMinimumHeight(34)
                 msg_txt = localize_preview_error(err, self._lang)
                 self.preview_lbl.setText(msg_txt)
+                avail_w = max(120, self.width() - 28)
+                fm = QFontMetrics(self.preview_lbl.font())
+                wrapped_h = fm.boundingRect(0, 0, avail_w, 400, Qt.AlignCenter | Qt.TextWordWrap, msg_txt).height()
+                lbl_h = max(20, wrapped_h + 2)
+                self.preview_lbl.setMinimumHeight(lbl_h)
+                self.preview_zone.setMinimumHeight(max(34, lbl_h + 14))
                 self._set_preview_visible(True)
         else:
             self._set_preview_visible(False)

@@ -52,6 +52,7 @@ class MinimalMenuRow(QPushButton):
         self.setFocusPolicy(Qt.NoFocus)
         self.setFixedHeight(35)
         self.setFlat(True)
+        self.setAccessibleName(title)
 
     def set_palette(self, pal: ThemePalette) -> None:
         self._pal = pal
@@ -59,6 +60,7 @@ class MinimalMenuRow(QPushButton):
 
     def set_title(self, title: str) -> None:
         self.row_title = title
+        self.setAccessibleName(title)
         self.update()
 
     def set_shortcut_hint(self, hint: str) -> None:
@@ -238,13 +240,17 @@ class TrayFlyoutMenu(QWidget):
             return
         super().keyPressEvent(event)
 
+    @staticmethod
+    def _frame_border_hex(pal: ThemePalette) -> str:
+        return pal.border if pal.dark else "#D4D8E0"
+
     def paintEvent(self, _event) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing, True)
         p.fillRect(self.rect(), QColor(self._pal.bg_card))
         bw = 1.0
         half = bw / 2.0
-        bd_col = QColor(self._pal.border if self._pal.dark else "#D4D8E0")
+        bd_col = QColor(self._frame_border_hex(self._pal))
         pen = QPen(bd_col, bw)
         pen.setJoinStyle(Qt.RoundJoin)
         p.setPen(pen)
@@ -298,7 +304,7 @@ class TrayFlyoutMenu(QWidget):
             row.set_palette(pal)
         self.row_summon.set_shortcut_hint(format_hotkey_display(config.edit_hotkey, spaced=False))
 
-        apply_win11_window_frame(self, dark=pal.dark, small_corners=False, border_hex=pal.border)
+        apply_win11_window_frame(self, dark=pal.dark, small_corners=False, border_hex=self._frame_border_hex(pal))
         self.update()
 
     def popup_at_cursor(self, global_pos: QPoint) -> None:
@@ -322,6 +328,6 @@ class TrayFlyoutMenu(QWidget):
             self.move(global_pos)
 
         self.show()
-        apply_win11_window_frame(self, dark=self._pal.dark, small_corners=False, border_hex=self._pal.border)
+        apply_win11_window_frame(self, dark=self._pal.dark, small_corners=False, border_hex=self._frame_border_hex(self._pal))
         self.raise_()
         self.activateWindow()

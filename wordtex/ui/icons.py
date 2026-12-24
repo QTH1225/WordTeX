@@ -175,19 +175,28 @@ class FluentToggleSwitch(QAbstractButton):
     def paintEvent(self, _event) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing, True)
-        rect = QRectF(0.75, 0.75, self.width() - 1.5, self.height() - 1.5)
+        rect = QRectF(1.5, 1.5, self.width() - 3.0, self.height() - 3.0)
+        radius = rect.height() / 2.0
+
+        if self.hasFocus():
+            focus_col = QColor(self._accent)
+            focus_col.setAlpha(185)
+            p.setPen(QPen(focus_col, 1.4))
+            p.setBrush(Qt.NoBrush)
+            focus_rect = QRectF(0.7, 0.7, self.width() - 1.4, self.height() - 1.4)
+            p.drawRoundedRect(focus_rect, focus_rect.height() / 2.0, focus_rect.height() / 2.0)
 
         if self.isChecked():
             p.setPen(Qt.NoPen)
             p.setBrush(QColor(self._accent))
-            p.drawRoundedRect(rect, 9.25, 9.25)
+            p.drawRoundedRect(rect, radius, radius)
             knob_col = QColor(self._knob_on)
         else:
             off_bg = QColor("#1C1C1C") if self._dark else QColor("#F3F4F6")
             off_bd = QColor("#525252") if self._dark else QColor("#C4C9D4")
             p.setPen(QPen(off_bd, 1.2))
             p.setBrush(off_bg)
-            p.drawRoundedRect(rect, 9.25, 9.25)
+            p.drawRoundedRect(rect, radius, radius)
             knob_col = QColor("#8A8A8A") if self._dark else QColor("#8B93A1")
 
         travel = self.width() - 20.0

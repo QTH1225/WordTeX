@@ -414,21 +414,21 @@ class _PendingInputGate:
         if not self._handled:
             self._late_until = time.monotonic() + LATE_TRIGGER_LOCK_S
         try:
-            dropped = 0
+            if not replay:
+                dropped = len(self._events)
+                self._events = []
+                if dropped:
+                    _log.info("Discarded %d held key events after the user switched windows", dropped)
+                return
             # Keys arriving while a batch is being injected are queued and sent in the next round
             while True:
                 batch, self._events = self._events, []
-                if not replay:
-                    dropped += len(batch)
-                    batch = []
                 out = self._with_modifier_changes(batch)
                 if out and _send_key_events(out) != len(out):
                     _log.warning("SendInput rejected part of the held keystrokes")
                     break
                 if not self._events:
                     break
-            if dropped:
-                _log.info("Discarded %d held key events after the user switched windows", dropped)
         finally:
             self.abort()
 

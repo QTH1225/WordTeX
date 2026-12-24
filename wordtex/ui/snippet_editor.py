@@ -100,7 +100,7 @@ def parse_snippet_template(snippet: str) -> Tuple[str, List[TabStopAnchor]]:
     stops: List[TabStopAnchor] = []
     i = 0
     while i < len(snippet):
-        if snippet[i] == "$" and i + 1 < len(snippet):
+        if snippet[i] == "$" and not _is_char_escaped(snippet, i) and i + 1 < len(snippet):
             if snippet[i + 1].isdigit():
                 j = i + 1
                 while j < len(snippet) and snippet[j].isdigit():
@@ -192,6 +192,11 @@ def find_matched_bracket_pair(txt: str, cursor_pos: int) -> Optional[Tuple[int, 
 _MATRIX_CELL_TOKEN_RE = re.compile(
     r"^(?:[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?|[A-Za-z][A-Za-z0-9_]*)$"
 )
+# Without tab delimiters, require numeric or clear math-variable cells so short equal-word prose
+# like "hello world\nfoo bar" is never wrapped into a matrix on paste.
+_STRICT_MATH_CELL_RE = re.compile(
+    r"^(?:[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?|[A-Za-z]\d*|[A-Za-z][A-Za-z0-9]*_[A-Za-z0-9_]+)$"
+)
 
 
 def format_tabular_clipboard_as_bmatrix(clip_text: str) -> Optional[str]:
@@ -245,6 +250,9 @@ def format_tabular_clipboard_as_bmatrix(clip_text: str) -> Optional[str]:
     # Avoid turning two plain words on two lines into a 2x1 matrix unless numeric or tab-separated
     if expected_cols == 1 and not has_tabs:
         if not all(re.match(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)", r[0]) for r in parsed_rows):
+            return None
+    if not has_tabs:
+        if not all(_STRICT_MATH_CELL_RE.match(c) for r in parsed_rows for c in r):
             return None
 
     row_strs = [" & ".join(r) for r in parsed_rows]
@@ -736,8 +744,8 @@ class SnippetLineEdit(QLineEdit):
         m_ref = _XREF_TOKEN_RE.search(prefix)
         if m_ref:
             return (m_ref.group(0), m_ref.start(), cpos)
-        m = re.search(r"(?<!\\)(\\[A-Za-z0-9_@:()\[\]{}|]*)$", prefix)
-        if m:
+        m = re.search(r"(\\[A-Za-z0-9_@:()\[\]{}|]*)$", prefix)
+        if m and not _is_char_escaped(prefix, m.start(1)):
             token = m.group(1)
             if any(ch in token[1:] for ch in "()[]{}|") and not (
                 token.startswith(r"\lr") or token.startswith(r"\xrightarrow") or token.startswith(r"\xleftarrow")
@@ -977,6 +985,7 @@ class SnippetLineEdit(QLineEdit):
 
             if (
                 key == Qt.Key_Backspace
+                and not (mods & Qt.ControlModifier)
                 and not is_escaped
                 and 0 < cpos < len(txt)
                 and txt[cpos - 1] == "{"

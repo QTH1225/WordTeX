@@ -184,6 +184,7 @@ def test_old_doc_format_warning_is_shown_after_inserting_and_converting(make_tra
     tray.messages.clear()
     tray.bridge.format_warning = "请另存为 .docx"
     tray.batch_convert_selection_latex()
+    _drain(tray)  # queued behind the active notice started above
     assert len(tray.messages) == 1 and tray.messages[0][1] == "OK\n请另存为 .docx"
 
 

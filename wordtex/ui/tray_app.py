@@ -496,7 +496,7 @@ class WordTeXTrayApp:
             display_math_style=self.config.display_math_style,
         )
         if not ok:
-            self.tray.showMessage("WordTeX 公式插入提示", msg, QSystemTrayIcon.Warning, 3200)
+            self._notify("WordTeX 公式插入提示", msg, QSystemTrayIcon.Warning, 3200)
             return
         warning = self.bridge.take_format_warning()
         if warning:
@@ -505,7 +505,7 @@ class WordTeXTrayApp:
     def on_xref_selected(self, xref_id: object) -> None:
         ok, msg = self.bridge.insert_equation_cross_reference(xref_id)
         if not ok:
-            self.tray.showMessage("WordTeX 交叉引用提示", msg, QSystemTrayIcon.Warning, 3000)
+            self._notify("WordTeX 交叉引用提示", msg, QSystemTrayIcon.Warning, 3000)
 
     def _confirm_whole_document_conversion(self) -> Optional[str]:
         """Ask before converting a whole document. Returns the reason not to go on, or `None`."""
@@ -513,7 +513,7 @@ class WordTeXTrayApp:
         if target is None:
             # Also returned when Word could not be read: never convert a document nobody confirmed
             reason = "未检测到可用的 Word 文档，或 Word 正忙，请稍后重试。"
-            self.tray.showMessage("LaTeX 公式转换提示", reason, QSystemTrayIcon.Warning, 3000)
+            self._notify("LaTeX 公式转换提示", reason, QSystemTrayIcon.Warning, 3000)
             return reason
         doc_name, has_selection = target
         if has_selection:
@@ -546,28 +546,28 @@ class WordTeXTrayApp:
         if warning:
             # One message: a second one would replace the result
             msg, icon, duration_ms = f"{msg}\n{warning}", QSystemTrayIcon.Warning, 8000
-        self.tray.showMessage(title, msg, icon, duration_ms)
+        self._notify(title, msg, icon, duration_ms)
         return ok, msg, count
 
     def export_selection_as_latex(self) -> Tuple[bool, str, int]:
         ok, msg, _text, count = self.bridge.export_selection_to_latex_markdown(copy_to_clipboard=True)
         icon = QSystemTrayIcon.Information if ok else QSystemTrayIcon.Warning
         title = "已复制为 LaTeX / Markdown" if ok else "导出 LaTeX 提示"
-        self.tray.showMessage(title, msg, icon, 2800)
+        self._notify(title, msg, icon, 2800)
         return ok, msg, count
 
     def batch_unify_font(self, math_font: str) -> Tuple[bool, str, int]:
         ok, msg, count = self.bridge.unify_document_math_font(math_font)
         icon = QSystemTrayIcon.Information if ok else QSystemTrayIcon.Warning
         title = "公式字体统一完成" if ok else "公式字体统一提示"
-        self.tray.showMessage(title, msg, icon, 2800)
+        self._notify(title, msg, icon, 2800)
         return ok, msg, count
 
     def refresh_document_fields(self) -> Tuple[bool, str, int]:
         ok, msg, count = self.bridge.update_all_fields()
         icon = QSystemTrayIcon.Information if ok else QSystemTrayIcon.Warning
         title = "编号与交叉引用已刷新" if ok else "刷新编号与引用提示"
-        self.tray.showMessage(title, msg, icon, 2800)
+        self._notify(title, msg, icon, 2800)
         return ok, msg, count
 
     def toggle_pause(self, paused: bool) -> None:
@@ -656,8 +656,9 @@ class WordTeXTrayApp:
             self._flyout.apply_config(cfg, paused=self.hook.paused)
         self.tray.setIcon(self._make_tray_icon(paused=self.hook.paused))
         hotkey_short = format_hotkey_display(cfg.edit_hotkey, spaced=False)
+        state = "已暂停监听" if self.hook.paused else "正在监听"
         self.tray.setToolTip(
-            f"WordTeX v{__version__} — Word LaTeX 公式助手 ({cfg.math_font} · 编辑 {hotkey_short})"
+            f"WordTeX v{__version__} ({state} · {cfg.math_font} · {hotkey_short})"
         )
         if self._update_timer.isActive():
             # The background check may just have been switched on
