@@ -7,8 +7,10 @@ import math
 import os
 import re
 import shutil
+import stat
 import sys
 import time
+import urllib.parse
 import urllib.request
 import uuid
 import winreg
@@ -478,6 +480,53 @@ DOWNLOADABLE_MATH_FONTS: Dict[str, Tuple[str, str, Tuple[str, ...]]] = {
 }
 
 _FONT_MAGIC_HEADERS = (b"OTTO", b"\x00\x01\x00\x00", b"true", b"ttcf")
+_MAX_FONT_BYTES = 32 * 1024 * 1024
+
+
+def _is_https_url(url: str) -> bool:
+    raw = (url or "").strip()
+    if not raw:
+        return False
+    parsed = urllib.parse.urlparse(raw)
+    return parsed.scheme.lower() == "https" and bool(parsed.hostname)
+
+
+class _HttpsOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Check every redirect hop before connecting; rejects non-HTTPS targets."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not _is_https_url(newurl):
+            if fp is not None:
+                fp.close()
+            raise OSError("Redirected to non-HTTPS URL")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _open_https_url(req: urllib.request.Request, timeout: float):
+    opener = urllib.request.build_opener(_HttpsOnlyRedirectHandler())
+    return opener.open(req, timeout=timeout)
+
+
+def _cleanup_stale_font_parts(target_dir: Path, filename: str, exclude: Optional[Path] = None) -> None:
+    """Safely remove leftover `.<filename>.*.part` files from interrupted downloads."""
+    prefix = f".{filename}."
+    try:
+        entries = list(target_dir.iterdir())
+    except OSError:
+        return
+    for entry in entries:
+        try:
+            if exclude is not None and entry == exclude:
+                continue
+            if not (entry.name.startswith(prefix) and entry.name.endswith(".part")):
+                continue
+            if len(entry.name) <= len(prefix) + len(".part"):
+                continue
+            if not stat.S_ISREG(entry.lstat().st_mode):
+                continue
+            entry.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def can_download_math_font(font_name: str) -> bool:
@@ -736,37 +785,53 @@ def download_and_install_math_font(
 
     part_path = target_dir / f".{filename}.{uuid.uuid4().hex[:8]}.part"
     dst = target_dir / filename
+    _cleanup_stale_font_parts(target_dir, filename, exclude=part_path)
     last_err = "No download URL configured"
 
     for url in urls:
-        if not str(url).lower().startswith("https://"):
+        if not _is_https_url(str(url)):
             last_err = "Untrusted non-HTTPS URL"
             continue
         try:
             req = urllib.request.Request(url, headers={"User-Agent": "WordTeX"}, method="GET")
             downloaded = 0
             total = 0
-            with urllib.request.urlopen(req, timeout=timeout) as resp, open(part_path, "wb") as out_f:
-                if not resp.geturl().lower().startswith("https://"):
+            with _open_https_url(req, timeout=timeout) as resp, open(part_path, "wb") as out_f:
+                if not _is_https_url(resp.geturl()):
                     raise OSError("Redirected to non-HTTPS URL")
-                cl = resp.headers.get("Content-Length")
-                if cl and cl.isdigit():
+                cl = (resp.headers.get("Content-Length") or "").strip()
+                if cl and cl.isascii() and cl.isdigit():
                     total = int(cl)
+                    if total > _MAX_FONT_BYTES:
+                        raise OSError(f"Font file too large ({total} B)")
                 while True:
                     chunk = resp.read(32768)
                     if not chunk:
                         break
-                    out_f.write(chunk)
                     downloaded += len(chunk)
+                    if downloaded > _MAX_FONT_BYTES:
+                        raise OSError(f"Font file exceeds maximum size ({_MAX_FONT_BYTES} B)")
+                    out_f.write(chunk)
                     if progress_cb is not None:
                         progress_cb(downloaded, total)
+                if total > 0 and downloaded != total:
+                    raise OSError(f"Incomplete font download ({downloaded}/{total} B)")
+                if getattr(resp, "length", None):
+                    raise OSError("Incomplete font download (connection closed early)")
             if downloaded < 32768:
                 raise OSError(f"File too small ({downloaded} B)")
             with open(part_path, "rb") as check_f:
                 magic = check_f.read(4)
             if magic not in _FONT_MAGIC_HEADERS:
                 raise OSError("Invalid OpenType/TrueType font header")
-            os.replace(str(part_path), str(dst))
+            for delay in (*_IO_RETRY_DELAYS, None):
+                try:
+                    os.replace(str(part_path), str(dst))
+                    break
+                except OSError:
+                    if delay is None:
+                        raise
+                    time.sleep(delay)
             _register_per_user_font_file(dst, reg_value_name, update_registry=update_registry)
             return True, f"已下载并安装 {font_name}（无需重启 Word，立即生效）"
         except Exception as exc:
