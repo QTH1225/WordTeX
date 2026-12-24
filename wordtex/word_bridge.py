@@ -103,14 +103,11 @@ def _is_display_math_body(inner: str, after_stray: bool = False) -> bool:
     """Tell a formula from prose caught between two unrelated `$$` markers.
 
     LaTeX allows no blank line inside display math. A paragraph of Chinese text without any math
-    character is not part of a formula either, and `\\x01` / `\\x02` / `\\x07` are Word objects,
-    notes and table cells that must never be replaced. `after_stray` marks text whose opening `$$`
-    may really be the closing one of the previous pair, so a single line is checked as well."""
-    if re.search(r"[\x01\x02\x07]|\r\s*\r|\n\s*\n", inner):
+    character is not part of a formula either, and `\\x01` / `\\x02` / `\\x07` / `\\x0c` / `\\x0e`
+    are Word objects, notes, table cells and page/column breaks that must never be replaced."""
+    if re.search(r"[\x01\x02\x07\x0c\x0e]|\r\s*\r|\n\s*\n", inner):
         return False
     lines = re.split(r"[\r\n\x0b]+", _TEXT_COMMAND_RE.sub("", inner))
-    if len(lines) == 1 and not after_stray:
-        return True
     return not any(_CJK_RE.search(line) and not re.search(r"[\\=^_&{}<>+]", line) for line in lines)
 
 
@@ -153,25 +150,26 @@ def _locate_latex_math_spans(text: str) -> List[Tuple[int, str, str, str]]:
         while m is not None:
             inner = m.group(1).strip()
             resume = m.end()
-            if inner and not _overlaps(m.start(), m.end()):
-                if _is_display_math_body(inner, after_stray=m.start() == stray_at):
+            if not _overlaps(m.start(), m.end()):
+                has_nested_open = pat is _DISPLAY_BRACKET_RE and bool(re.search(r"(?<!\\)\\\[", m.group(1)))
+                if inner and not has_nested_open and _is_display_math_body(inner, after_stray=m.start() == stray_at):
                     occupied.append((m.start(), m.end()))
                     spans.append((m.start(), m.end(), m.group(0), inner, "display"))
                 elif pat is _DISPLAY_DOLLAR_RE:
-                    # The closing `$$` of a stray pair may open the next real formula
+                    # The closing `$$` of a stray or empty pair may open the next real formula
                     resume = stray_at = m.end() - 2
                 else:
                     resume = m.start() + 2
             m = pat.search(text, resume)
 
-    # 2. Explicit inline math: `\( ... \)`, never across paragraphs
+    # 2. Explicit inline math: `\( ... \)`, never across paragraphs or control breaks
     bracket_re = re.compile(r"\\\((.+?)\\\)", re.DOTALL)
     m = bracket_re.search(text)
     while m is not None:
         inner = m.group(1).strip()
         resume = m.end()
         if inner and not _overlaps(m.start(), m.end()):
-            if re.search(r"[\r\n]|(?<!\\)\\\(", m.group(1)) or _is_inline_prose(inner):
+            if re.search(r"[\r\n\x0b\x0c\x0e]|(?<!\\)\\\(", m.group(1)) or _is_inline_prose(inner):
                 resume = m.start() + 2  # a stray `\(`: the real formula may start further on
             else:
                 occupied.append((m.start(), m.end()))
@@ -181,9 +179,9 @@ def _locate_latex_math_spans(text: str) -> List[Tuple[int, str, str, str]]:
     # 3. Pandoc-safe `$...$` inline math:
     #    - Opening `$` not preceded by `\` or `$`, not followed by whitespace or `$`
     #    - Closing `$` not preceded by whitespace or `\`, not followed by `$` or ASCII digit
-    #    - Cannot cross paragraph breaks (`\r` / `\n`)
+    #    - Cannot cross paragraph breaks (`\r` / `\n`) or line/page/column breaks
     inline_dollar_re = re.compile(
-        r"(?<![\\$])\$(?!\$|\s)([^\r\n$]*?(?<![\\$\s]))\$(?![\d$])"
+        r"(?<![\\$])\$(?!\$|\s)([^\r\n\x0b\x0c\x0e$]*?(?<![\\$\s]))\$(?![\d$])"
     )
     pos, stray_at = 0, -1
     while (m := inline_dollar_re.search(text, pos)) is not None:
@@ -224,6 +222,15 @@ def _story_range(anchor):
     rng = anchor.Duplicate
     rng.WholeStory()
     return rng
+
+
+def _para_body_end(para) -> int:
+    """Return the end offset of `para`'s body, before its `\\r` or table-cell `\\r\\x07` marker.
+
+    Word COM assigns the two-character `\\r\\x07` end-of-cell marker a single range offset unit,
+    so `Range.End - 1` lands immediately before it (trimming 2 would clip the last body char)."""
+    rng = para.Range
+    return max(int(rng.Start), int(rng.End) - 1)
 
 
 def _text_with_hidden(rng, field_codes: bool = False) -> str:
@@ -432,14 +439,18 @@ class _DocEdit:
         try:
             undo = self._app.UndoRecord
             already_open = bool(undo.IsRecordingCustomRecord)
-            undo.StartCustomRecord(self._title)
-            self._undo = undo
-            try:
-                # Looked up now: pywin32 hides a busy error behind `AttributeError` on first use
-                undo._FlagAsMethod("EndCustomRecord")
-            except Exception:
-                pass
-            self._owns_record = not already_open and bool(undo.IsRecordingCustomRecord)
+            if not already_open:
+                undo.StartCustomRecord(self._title)
+                self._undo = undo
+                try:
+                    # Looked up now: pywin32 hides a busy error behind `AttributeError` on first use
+                    undo._FlagAsMethod("EndCustomRecord")
+                except Exception:
+                    pass
+                self._owns_record = bool(undo.IsRecordingCustomRecord)
+            else:
+                self._undo = None
+                self._owns_record = False
         except Exception:
             self._owns_record = False
         try:
@@ -478,7 +489,7 @@ class _DocEdit:
         steps = [self._restore_updating]
         if self._prev_smart_cut_paste is not None:
             steps.insert(0, self._restore_smart_cut_paste)
-        if self._undo is not None:
+        if self._undo is not None and self._owns_record:
             steps.append(self._end_record)
         deadline = time.monotonic() + CLOSE_RETRY_S
         for step in steps:
@@ -521,7 +532,7 @@ class _DocEdit:
         try:
             paras = _sub_range(self._anchor, start, end).Paragraphs
             first = int(paras.Item(1).Range.Start)
-            last = max(first, int(paras.Item(paras.Count).Range.End) - 1)
+            last = max(first, _para_body_end(paras.Item(paras.Count)))
             xml = _sub_range(self._anchor, first, last).WordOpenXML if last > first else ""
             self._backup = (first, int(_story_range(self._anchor).End) - last, xml)
         except Exception:
@@ -759,6 +770,7 @@ class EditSessionContext:
     number_label: str = ""
     # The equation holds content added in Word that could not be read: replacing it would lose that
     has_unread_content: bool = False
+    doc_id: str = ""
 
 
 class NumberedLine(NamedTuple):
@@ -1126,10 +1138,11 @@ class WordBridge:
             if "\t" not in (p_rng.Text or "") or p_rng.OMaths.Count != 1:
                 return None
             om_rng = p_rng.OMaths.Item(1).Range
-            p_start, p_end = int(p_rng.Start), int(p_rng.End)
+            p_start = int(p_rng.Start)
+            p_body_end = _para_body_end(para)
             invisible = re.compile("[\u2060\u2061\u200b\x13\x14\x15]")
             before = invisible.sub("", _sub_range(p_rng, p_start, int(om_rng.Start)).Text or "")
-            tail_rng = _sub_range(p_rng, int(om_rng.End), max(int(om_rng.End), p_end - 1))
+            tail_rng = _sub_range(p_rng, int(om_rng.End), max(int(om_rng.End), p_body_end))
             after = invisible.sub("", tail_rng.Text or "")
             m_num = re.fullmatch(r"\s*\t\s*(\([0-9A-Za-z.\-]+\)|\[[0-9A-Za-z.\-]+\])\s*", after)
             if before.strip() or m_num is None:
@@ -1229,6 +1242,7 @@ class WordBridge:
                     story_type=story_type,
                     source_text=rng.Text or "",
                     number_label=number.label if number is not None else "",
+                    doc_id=self._document_id(doc),
                 )
 
             with _hidden_bookmarks(doc):
@@ -1480,7 +1494,7 @@ class WordBridge:
                     else:
                         # Numbered -> unnumbered display/inline: the line holds only equation and number
                         start = int(para.Range.Start)
-                        body = _sub_range(replace_rng, start, max(start, int(para.Range.End) - 1))
+                        body = _sub_range(replace_rng, start, _para_body_end(para))
                         if _text_with_hidden(body) != (body.Text or ""):
                             raise BridgeError("该行含有隐藏文字，未作替换；请先显示并移走隐藏文字")
                         edit.protect(start, int(body.End))
@@ -1494,7 +1508,7 @@ class WordBridge:
                         eq_para_upd = sel.Paragraphs.Item(1)
                         self._strip_soft_breaks_in_range(eq_para_upd.Range)
                         self._apply_numbered_layout(eq_para_upd, self._compute_active_column_width(eq_para_upd))
-                        end_p = max(int(eq_para_upd.Range.Start), int(eq_para_upd.Range.End) - 1)
+                        end_p = _para_body_end(eq_para_upd)
                         sel.SetRange(end_p, end_p)
                 elif mode == "display":
                     self._insert_display_xml(edit, doc, sel, pkg_xml, raw_latex=raw_clean, reuse_bm=reuse_bm)
@@ -1534,7 +1548,7 @@ class WordBridge:
     def _reedit_range(doc, sel, ctx: EditSessionContext):
         """Return the range of the equation being re-edited, or raise if it is no longer there."""
         moved = BridgeError("原公式的位置或内容已改变，未作替换；请把光标放回公式后重新编辑")
-        if ctx.doc_name != doc.Name:
+        if ctx.doc_name != doc.Name or (ctx.doc_id and ctx.doc_id != WordBridge._document_id(doc)):
             raise BridgeError("当前文档已不是打开公式时的文档，未作替换；请回到原文档重试")
         if ctx.has_unread_content:
             raise BridgeError("该公式含有在 Word 中添加、无法读取的内容，替换会丢失它们，未作替换；请直接在 Word 中修改")
@@ -1623,7 +1637,7 @@ class WordBridge:
         anchor = sel.Range
         para = sel.Paragraphs.Item(1)
         p_start = para.Range.Start
-        p_body_end = max(sel.Range.End, para.Range.End - 1)
+        p_body_end = _para_body_end(para)
         prefix_raw = _text_with_hidden(_sub_range(anchor, p_start, sel.Range.Start), field_codes=True)
         suffix_raw = _text_with_hidden(_sub_range(anchor, sel.Range.End, p_body_end), field_codes=True)
         # Page, column and section breaks, hidden text and index entries are content, so only real
@@ -1799,7 +1813,7 @@ class WordBridge:
 
         # Leave cursor cleanly at the end of the equation paragraph (outside OMath end sentinel,
         # with zero trailing TypeParagraph so no blank line is added below!)
-        end_pos = max(eq_para.Range.Start, eq_para.Range.End - 1)
+        end_pos = _para_body_end(eq_para)
         sel.SetRange(end_pos, end_pos)
         try:
             sel.EndKey(WD_LINE)
@@ -2053,8 +2067,8 @@ class WordBridge:
         WordBridge._strip_soft_breaks_in_range(eq_para.Range)
         WordBridge._apply_numbered_layout(eq_para, col_width)
 
-        # Position cursor right before eq_para's paragraph mark `\r` AND outside OMath end sentinel
-        pos = max(eq_para.Range.Start, eq_para.Range.End - 1)
+        # Position cursor right before eq_para's paragraph mark `\r` (or `\r\x07`) AND outside OMath end sentinel
+        pos = _para_body_end(eq_para)
         sel.SetRange(pos, pos)
         try:
             if sel.OMaths.Count > 0:
@@ -2093,24 +2107,24 @@ class WordBridge:
                 except Exception:
                     pass
                 chap_num = WordBridge._resolve_chapter_number_fallback(doc, eq_para)
-                pos = max(eq_para.Range.Start, eq_para.Range.End - 1)
+                pos = _para_body_end(eq_para)
                 sel.SetRange(pos, pos)
                 sel.TypeText(f"{chap_num}{sep}")
             else:
-                pos = max(eq_para.Range.Start, eq_para.Range.End - 1)
+                pos = _para_body_end(eq_para)
                 sel.SetRange(pos, pos)
                 sel.TypeText(sep)
 
             doc.Fields.Add(sel.Range, WD_FIELD_EMPTY, r"SEQ Equation \* ARABIC \s 1", True)
-            pos = max(eq_para.Range.Start, eq_para.Range.End - 1)
+            pos = _para_body_end(eq_para)
             sel.SetRange(pos, pos)
         else:
             doc.Fields.Add(sel.Range, WD_FIELD_EMPTY, r"SEQ Equation \* ARABIC", True)
-            pos = max(eq_para.Range.Start, eq_para.Range.End - 1)
+            pos = _para_body_end(eq_para)
             sel.SetRange(pos, pos)
 
         sel.TypeText(r_br)
-        end_pos = max(eq_para.Range.Start, eq_para.Range.End - 1)
+        end_pos = _para_body_end(eq_para)
         sel.SetRange(end_pos, end_pos)
 
         # Attach hidden `_WTXREF_<id>` bookmark strictly around `(1-1)` for `\ref` cross-references
@@ -2241,7 +2255,30 @@ class WordBridge:
                 if "错误" in shown or "error" in shown.lower():
                     raise BridgeError("Word 未能解析该引用")
                 end_pos = int(fld.Result.End)
-                sel.SetRange(end_pos, end_pos)
+                # In Word's character stream (`\x13 code \x14 result \x15`), `fld.Result.End`
+                # stops before the closing `\x15`; move past it so typing isn't wiped on F9.
+                moved = False
+                try:
+                    story_end = int(_story_range(sel.Range).End)
+                    if end_pos < story_end:
+                        next_ch = _text_with_hidden(
+                            _sub_range(sel.Range, end_pos, end_pos + 1), field_codes=True
+                        )
+                        if next_ch == "\x15":
+                            end_pos += 1
+                            sel.SetRange(end_pos, end_pos)
+                            moved = True
+                except Exception:
+                    pass
+                if not moved:
+                    try:
+                        fld.Select()
+                        sel.Collapse(WD_COLLAPSE_END)
+                        moved = True
+                    except Exception:
+                        pass
+                if not moved:
+                    sel.SetRange(end_pos, end_pos)
             except Exception as exc:
                 _log.exception("Cross-reference insertion failed")
                 text = edit.failure_text("插入公式引用失败", exc)
@@ -2403,7 +2440,7 @@ class WordBridge:
                     # it was written across several (`$$`, formula and `$$` on separate lines)
                     paras = match_rng.Paragraphs
                     p_start = int(paras.Item(1).Range.Start)
-                    p_body_end = max(m_end, int(paras.Item(paras.Count).Range.End) - 1)
+                    p_body_end = max(m_end, _para_body_end(paras.Item(paras.Count)))
                     before_in_p = _text_with_hidden(
                         _sub_range(anchor, p_start, m_start), field_codes=True
                     ).strip(_BLANK_CHARS)
@@ -2540,7 +2577,7 @@ class WordBridge:
         for p_idx in range(1, paras.Count + 1):
             para = paras.Item(p_idx)
             full_ps = int(para.Range.Start)
-            full_pe = max(full_ps, int(para.Range.End) - 1)
+            full_pe = _para_body_end(para)
             p_s = max(scan_start, full_ps)
             p_e = min(scan_end, full_pe)
             if p_e < p_s:
