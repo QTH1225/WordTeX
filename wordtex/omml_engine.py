@@ -411,6 +411,13 @@ _SI_PREFIXES = {
 _SI_UNITS = {
     "celsius": r"^{\circ}\mathrm{C}", "degreeCelsius": r"^{\circ}\mathrm{C}", "fahrenheit": r"^{\circ}\mathrm{F}",
     "degree": r"^{\circ}", "ohm": r"\Omega", "angstrom": r"\text{Å}", "percent": r"\%",
+    "m": "m", "s": "s", "kg": "kg", "g": "g", "cm": "cm", "mm": "mm", "km": "km",
+    "um": r"\mu\mathrm{m}", "nm": "nm",
+    "Hz": "Hz", "kHz": "kHz", "MHz": "MHz", "GHz": "GHz",
+    "N": "N", "Pa": "Pa", "kPa": "kPa", "MPa": "MPa",
+    "J": "J", "kJ": "kJ", "W": "W", "kW": "kW",
+    "V": "V", "mV": "mV", "A": "A", "mA": "mA",
+    "K": "K", "mol": "mol", "rad": "rad",
     "kilogram": "kg", "gram": "g", "metre": "m", "meter": "m", "second": "s", "ampere": "A", "kelvin": "K",
     "mole": "mol", "candela": "cd", "newton": "N", "pascal": "Pa", "joule": "J", "watt": "W", "volt": "V",
     "hertz": "Hz", "tesla": "T", "weber": "Wb", "farad": "F", "henry": "H", "siemens": "S", "coulomb": "C",
@@ -440,7 +447,7 @@ _LATEX_FUNC_NAMES = frozenset({
     "hom", "ker", "dim", "deg", "arg", "inj lim", "proj lim",
 })
 _DECOMPILED_FUNC_RE = re.compile(
-    r"\\(?:operatorname\{[^{}]*\}|(?:"
+    r"\\(?:operatorname\*?\{[^{}]*\}|(?:"
     + "|".join(sorted((n.replace(" ", "") for n in _LATEX_FUNC_NAMES), key=len, reverse=True))
     + r")(?![A-Za-z]))(?:[_^]\{.*\})?"
 )
@@ -928,7 +935,9 @@ class OMMLEngine:
         # Wrap bare CJK segments in \text{...} if not already inside \text
         if r"\text" not in lbl and re.search(r"[\u4e00-\u9fff]", lbl):
             return re.sub(r"([\u4e00-\u9fff、，·/0-9℃°]+)", r"\\text{\1}", lbl)
-        return OMMLEngine._format_ce_chemistry(lbl)
+        formatted = OMMLEngine._format_ce_chemistry(lbl)
+        # Preserve space after punctuation before \text{...} (ordinary math spaces are dropped)
+        return re.sub(r"([,;:])\s+(?=\\text\{)", r"\1\\,", formatted)
 
     @staticmethod
     def _format_ce_species(tok: str) -> str:
@@ -1192,6 +1201,10 @@ class OMMLEngine:
                 out.append(s[i : m.start()])
                 kind = m.group(1)
                 cur = m.end()
+                if kind in ("SI", "qty", "unit", "num"):
+                    opt = extract_group(s, cur, "[]")
+                    if opt is not None:
+                        cur = opt[1]
                 if kind in ("SI", "qty"):
                     g1 = extract_group(s, cur)
                     if g1 is None:
@@ -1332,17 +1345,36 @@ class OMMLEngine:
 
     @staticmethod
     def _strip_comments(s: str) -> str:
-        """Drop `% ...` comments that end with a line break; an unescaped `%` that would silently swallow
-        the rest of the formula (`50% + x`) is reported instead."""
-
-        def _sub(m: re.Match) -> str:
-            if m.group(0)[0] == "\\":
-                return m.group(0)
-            if m.group(0)[-1] not in "\r\n\v":
-                raise LatexSyntaxError(r"百分号请写成 \%，单独的 % 会注释掉后面的内容")
-            return ""
-
-        return re.sub(r"\\.|%[^\r\n\v]*[\r\n\v]*", _sub, s, flags=re.DOTALL)
+        """Drop `% ...` comments that end with a line break while keeping `%` inside closed
+        `\\text{...}` groups; an unescaped `%` without a line break is reported instead."""
+        token_re = re.compile(_TEXT_CMD_RE.pattern + r"|\\.|%")
+        out: list[str] = []
+        i = 0
+        n = len(s)
+        while i < n:
+            m = token_re.search(s, i)
+            if m is None:
+                out.append(s[i:])
+                break
+            out.append(s[i : m.start()])
+            tok = m.group(0)
+            if tok == "%":
+                nl = re.search(r"[\r\n\v]+", s[m.end() :])
+                if nl is None:
+                    raise LatexSyntaxError(r"百分号请写成 \%，单独的 % 会注释掉后面的内容")
+                i = m.end() + nl.end()
+            elif m.group(1) is not None:
+                grp = extract_group(s, m.end())
+                if grp is not None and grp[1] > 0 and s[grp[1] - 1] == "}":
+                    out.append(s[m.start() : grp[1]])
+                    i = grp[1]
+                else:
+                    out.append(tok)
+                    i = m.end()
+            else:
+                out.append(tok)
+                i = m.end()
+        return "".join(out)
 
     @staticmethod
     def _parse_column_spec(spec: str, depth: int = 0) -> str:
@@ -1379,6 +1411,8 @@ class OMMLEngine:
                 cols = cols * int(args[0]) if size <= _COLUMN_LIMIT else cols
             else:
                 raise LatexSyntaxError(f"数组列格式无效，不支持 {ch}，请使用 l、c、r 和 |")
+            if ch != "*":
+                size += len(cols)
             if size > _COLUMN_LIMIT:
                 raise LatexSyntaxError(f"数组列数过多，最多 {_COLUMN_LIMIT} 列")
             out.append(cols)
@@ -1483,10 +1517,10 @@ class OMMLEngine:
         if len(s) > _FORMULA_LENGTH_LIMIT:
             raise LatexSyntaxError(f"公式过长（展开宏后超过 {_FORMULA_LENGTH_LIMIT} 个字符），请拆分后再插入")
 
-        # Literal text first, so nothing below can misread it as math
+        # Strip comments before extracting literal text so an unclosed `\text{` in a comment is discarded
+        s = OMMLEngine._strip_comments(s)
         upright_tokens: list[str] = []
         s = OMMLEngine._extract_text(s, upright_tokens)
-        s = OMMLEngine._strip_comments(s)
 
         # Hide `\\` (with its optional `[4pt]` spacing) so `a\\text` is never misread as `\text`
         s = _substitute_commands(s, {r"\\": ROW_BREAK})
@@ -2416,12 +2450,11 @@ class OMMLEngine:
                 col_aligns: list[str] = []
                 for mtr in mtable.findall(f"{{{MML_NS}}}mtr"):
                     mtds = mtr.findall(f"{{{MML_NS}}}mtd")
-                    if mtds:
+                    if len(mtds) > len(col_aligns):
                         col_aligns = [
                             (mtd.get("columnalign") or "center").strip().lower()
                             for mtd in mtds
                         ]
-                        break
                 if not col_aligns:
                     continue
                 norm_aligns = [a if a in ("left", "center", "right") else "center" for a in col_aligns]
@@ -3105,7 +3138,7 @@ class OMMLEngine:
             e_s = cls._decompile_omml_node(e).strip() if e is not None else ""
             lim_s = cls._decompile_omml_node(lim).strip() if lim is not None else ""
             if e_s in _LATEX_FUNC_NAMES:  # Word may store the name without an upright style
-                e_s = "\\" + e_s
+                e_s = "\\" + e_s.replace(" ", "")
             if not lim_s:
                 return e_s
             raw_lim = "".join(lim.itertext()).strip()
@@ -3114,6 +3147,8 @@ class OMMLEngine:
                 return rf"\{cmd if cls._visible_length(e) <= 1 else 'wide' + cmd}{{{e_s}}}"
             takes_limits = _DECOMPILED_FUNC_RE.fullmatch(e_s) or re.match(r"\\(?:over|under)brace\{", e_s)
             if takes_limits or (e is not None and next(e.iter(f"{{{M_NS}}}nary"), None) is not None):
+                if e_s.startswith(r"\operatorname{"):
+                    e_s = r"\operatorname*{" + e_s[len(r"\operatorname{") :]
                 return f"{e_s}{'_' if tag == 'limLow' else '^'}{{{lim_s}}}"
             return rf"\{'underset' if tag == 'limLow' else 'overset'}{{{lim_s}}}{{{e_s}}}"
 
@@ -3123,7 +3158,7 @@ class OMMLEngine:
             fn_s = cls._decompile_omml_node(fn).strip() if fn is not None else ""
             e_s = cls._decompile_omml_node(e) if e is not None else ""
             if fn_s in _LATEX_FUNC_NAMES:
-                fn_s = "\\" + fn_s
+                fn_s = "\\" + fn_s.replace(" ", "")
             return f"{fn_s} {e_s}"
 
         # Generic fallback: concatenate child nodes
@@ -3167,8 +3202,10 @@ class OMMLEngine:
         lead, core, trail = re.fullmatch("([\u2009\u2005\u2003]*)(.*?)([\u2009\u2005\u2003]*)", txt, re.DOTALL).groups()
         if is_text or (sty == "p" and scr in (None, "roman")):  # `\mathbb{1}` is upright and double-struck
             name = re.sub("[\u2006\u2009]", " ", core)
-            if name in _LATEX_FUNC_NAMES:
+            if not is_text and name in _LATEX_FUNC_NAMES:
                 body = "\\" + name.replace(" ", "") + " "
+            elif is_text and name in _LATEX_FUNC_NAMES:
+                body = rf"\text{{{core}}}"
             elif name in _NAMED_FUNC_OPS:
                 body = rf"\operatorname{{{name.replace(' ', chr(92) + ',')}}}"
             elif re.fullmatch(r"[A-Za-z]+[A-Za-z0-9]*", core):

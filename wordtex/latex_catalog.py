@@ -85,7 +85,7 @@ BUILTIN_ITEMS: List[CompletionItem] = [
     CompletionItem(r"\matrix", r"\begin{matrix} $1 & $2 \\ $3 & $4 \end{matrix}$0", "⋯", "无括号矩阵 Plain Matrix", "矩阵/环境", 85),
     CompletionItem(r"\cases", r"\begin{cases} $1, & $2 \\ $3, & $4 \end{cases}$0", "{=", "分段函数 Piecewise Cases", "矩阵/环境", 96),
     CompletionItem(r"\aligned", r"\begin{aligned} $1 &= $2 \\ $3 &= $4 \end{aligned}$0", "≡", "多行等号对齐 Aligned Equations", "矩阵/环境", 94),
-    CompletionItem(r"\begin", r"\begin{$1} $2 \end{$1}$0", "env", "通用环境 Begin/End Environment", "矩阵/环境", 90),
+    CompletionItem(r"\begin", r"\begin{${1:matrix}} $2 \end{${1:matrix}}$0", "env", "通用环境 Begin/End Environment", "矩阵/环境", 90),
 
     # =========================================================================
     # 4. Delimiters (定界符与自适应括号)
@@ -908,6 +908,24 @@ def search_completions(
     return merged[:limit]
 
 
+_VALID_ALIAS_TRIGGERS = frozenset({r"\bm", r"\displaystyle", r"\textstyle"})
+
+
+def _is_suggestible_command(item: CompletionItem) -> bool:
+    """Exclude snippet-only triggers (e.g. `\\pu`, `\\bf`, `\\rm`, `\\norm`) from typo hints."""
+    trig = item.trigger
+    if not re.fullmatch(r"\\[A-Za-z]+", trig):
+        return False
+    if trig in _VALID_ALIAS_TRIGGERS or item.detail.startswith(f"{item.category} → "):
+        return True
+    if item.category == "快捷片段":
+        return False
+    snip = item.snippet.strip()
+    if snip.startswith(r"\begin{"):
+        return False
+    return snip == trig or bool(re.match(re.escape(trig) + r"(?![A-Za-z])", snip))
+
+
 def suggest_closest_command(
     bad_cmd: str,
     catalog: Sequence[CompletionItem] | None = None,
@@ -919,6 +937,6 @@ def suggest_closest_command(
     if not token.startswith("\\"):
         token = "\\" + token
     pool = catalog if catalog is not None else BUILTIN_ITEMS
-    triggers = [it.trigger for it in pool]
+    triggers = [it.trigger for it in pool if _is_suggestible_command(it)]
     matches = difflib.get_close_matches(token, triggers, n=1, cutoff=0.62)
     return matches[0] if matches else None
