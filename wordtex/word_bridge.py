@@ -360,6 +360,64 @@ _OMML_MEANINGFUL_PROPS = {
 }
 
 
+def prune_orphan_wtx_variables(doc) -> int:
+    """Remove `_WTX_*` / `_WTX_*_FP` entries in `doc.Variables` whose bookmark no longer exists.
+
+    Never touches non-`_WTX_` variables or variables whose base bookmark is still present.
+    Returns the count of deleted variables."""
+    removed = 0
+    try:
+        variables = doc.Variables
+    except Exception:
+        return 0
+
+    names: List[str] = []
+    try:
+        cnt = int(variables.Count)
+        for i in range(cnt, 0, -1):
+            try:
+                nm = str(variables.Item(i).Name or "")
+                if nm:
+                    names.append(nm)
+            except Exception:
+                continue
+    except Exception:
+        try:
+            for var in variables:
+                try:
+                    nm = str(var.Name or "")
+                    if nm:
+                        names.append(nm)
+                except Exception:
+                    continue
+        except Exception:
+            return 0
+
+    orphan_names: List[str] = []
+    with _hidden_bookmarks(doc):
+        for nm in names:
+            if not nm.startswith(WTX_BOOKMARK_PREFIX):
+                continue
+            base_bm = (
+                nm[: -len(WTX_FINGERPRINT_SUFFIX)]
+                if nm.endswith(WTX_FINGERPRINT_SUFFIX)
+                else nm
+            )
+            try:
+                if not doc.Bookmarks.Exists(base_bm):
+                    orphan_names.append(nm)
+            except Exception:
+                continue
+
+    for nm in orphan_names:
+        try:
+            variables(nm).Delete()
+            removed += 1
+        except Exception:
+            _log.debug("Could not delete orphan variable %s", nm, exc_info=True)
+    return removed
+
+
 def _is_field_error_text(text: str) -> bool:
     """Return True if a Word field result string looks like a localized Word error message."""
     low = (text or "").lower()
@@ -1525,6 +1583,7 @@ class WordBridge:
             _log.exception("Could not read the cursor position")
             return False, f"无法读取光标位置，文档未作改动: {exc}"
 
+        static_prefix: Optional[str] = None
         with edit:
             try:
                 in_place = False
@@ -1566,7 +1625,7 @@ class WordBridge:
                 elif mode == "display":
                     self._insert_display_xml(edit, doc, sel, pkg_xml, raw_latex=raw_clean, reuse_bm=reuse_bm)
                 elif mode == "numbered":
-                    self._insert_numbered_equation(
+                    static_prefix = self._insert_numbered_equation(
                         edit,
                         doc,
                         sel,
@@ -1586,6 +1645,11 @@ class WordBridge:
         # Focus only after repainting is back on, so Word paints the final equation in one frame
         if target_doc is None:
             self.focus_word_window()
+        if static_prefix:
+            return (
+                True,
+                f"OK（未检测到标题1自动编号，章号前缀“{static_prefix}”为静态文本，后续修改章节标题不会自动更新）",
+            )
         return True, "OK"
 
     @staticmethod
@@ -2130,10 +2194,12 @@ class WordBridge:
         numbering_style: str,
         raw_latex: str = "",
         reuse_bm: Optional[str] = None,
-    ) -> None:
+    ) -> Optional[str]:
         """Insert a publication-style centered equation with right-aligned auto-updating
         numbering (`(1)`, `(1-1)`, `(1.1)`, or `[1]`), adaptive two-column/table tab stops,
-        and a hidden `_WTXREF_*` cross-reference bookmark around the number label."""
+        and a hidden `_WTXREF_*` cross-reference bookmark around the number label.
+
+        Returns the static chapter prefix (e.g. `'2-'`) when `STYLEREF` failed and fell back."""
         WordBridge._prepare_standalone_equation_paragraph(edit, sel)
 
         eq_para = sel.Paragraphs.Item(1)
@@ -2194,6 +2260,7 @@ class WordBridge:
         num_label_start = sel.Range.Start
         sel.TypeText(l_br)
 
+        static_prefix: Optional[str] = None
         if style_norm in ("chapter_hyphen", "chapter_dot", "chapter"):
             sep = "-" if style_norm == "chapter_hyphen" else "."
             f1 = doc.Fields.Add(sel.Range, WD_FIELD_EMPTY, r"STYLEREF 1 \s", True)
@@ -2210,9 +2277,10 @@ class WordBridge:
                 except Exception:
                     pass
                 chap_num = WordBridge._resolve_chapter_number_fallback(doc, eq_para)
+                static_prefix = f"{chap_num}{sep}"
                 pos = _para_body_end(eq_para)
                 sel.SetRange(pos, pos)
-                sel.TypeText(f"{chap_num}{sep}")
+                sel.TypeText(static_prefix)
             else:
                 pos = _para_body_end(eq_para)
                 sel.SetRange(pos, pos)
@@ -2236,6 +2304,7 @@ class WordBridge:
                 WordBridge._add_xref_bookmark(doc, _sub_range(sel.Range, num_label_start, end_pos))
             except Exception:
                 _log.warning("Could not bookmark an equation number", exc_info=True)
+        return static_prefix
 
     @staticmethod
     def _add_xref_bookmark(doc, label_rng) -> str:
