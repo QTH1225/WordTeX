@@ -585,6 +585,22 @@ def list_available_bundled_fonts() -> List[str]:
     return [name for name in BUNDLED_MATH_FONTS if bundled_font_path(name) is not None]
 
 
+def font_preview_specimen_path(font_name: str) -> Optional[Path]:
+    """Locate a bundled 2x alpha-mask PNG specimen for an uninstalled open-source math font."""
+    slug = re.sub(r"[^a-z0-9]+", "-", (font_name or "").strip().lower()).strip("-")
+    if not slug:
+        return None
+    filename = f"{slug}.png"
+    candidates = [
+        WordTeXConfig.app_root() / "wordtex" / "assets" / "font_previews" / filename,
+        Path(__file__).resolve().parent / "assets" / "font_previews" / filename,
+    ]
+    for cand in candidates:
+        if cand.exists() and cand.is_file():
+            return cand
+    return None
+
+
 def ensure_bundled_fonts_loaded_in_qt() -> List[str]:
     """Load bundled `.otf` math fonts into the current Qt process once so live previews
     always render genuine OpenType TeX glyphs without re-parsing `.otf` files."""

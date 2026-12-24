@@ -355,8 +355,10 @@ def test_downloadable_math_fonts_and_ui_button(qapp, tmp_path: Path):
     from wordtex.config import (
         DOWNLOADABLE_MATH_FONTS,
         KNOWN_MATH_FONTS,
+        bundled_font_path,
         can_download_math_font,
         download_and_install_math_font,
+        font_preview_specimen_path,
     )
 
     # Every non-Windows-system font in KNOWN_MATH_FONTS has HTTPS mirrors configured
@@ -366,6 +368,9 @@ def test_downloadable_math_fonts_and_ui_button(qapp, tmp_path: Path):
         assert can_download_math_font(fname), f"Missing download mirrors for {fname}"
         _fn, _reg, urls = DOWNLOADABLE_MATH_FONTS[fname]
         assert len(urls) >= 2 and all(u.startswith("https://") for u in urls)
+        if bundled_font_path(fname) is None:
+            spec = font_preview_specimen_path(fname)
+            assert spec is not None and spec.is_file(), f"Missing specimen preview for {fname}"
 
     # Non-HTTPS URLs are rejected safely without writing any file
     ok_bad, _msg_bad = download_and_install_math_font(
@@ -377,7 +382,7 @@ def test_downloadable_math_fonts_and_ui_button(qapp, tmp_path: Path):
     assert not ok_bad
     assert not list((tmp_path / "fonts").glob("*"))
 
-    # UI shows Download & Install button + Fallback Preview label for an uninstalled font
+    # UI shows Download & Install button + real Specimen Preview for an uninstalled known font
     cfg = WordTeXConfig(language="en_US")
     dlg = SettingsDialog(
         config=cfg,
@@ -392,10 +397,17 @@ def test_downloadable_math_fonts_and_ui_button(qapp, tmp_path: Path):
         dlg._update_font_preview_strip("STIX Two Math")
         assert dlg.btn_install_font.isHidden() is False
         assert dlg.btn_install_font.text() == "Download && Install"
+        assert dlg._fp_tag.text() == "Specimen Preview"
+        assert dlg.font_glyph_sample.pixmap() is not None and not dlg.font_glyph_sample.pixmap().isNull()
+
+        # Unknown custom uninstalled font still falls back cleanly to Fallback Preview
+        dlg.cmb_font.setEditText("FakeUnknownMathXYZ")
+        dlg._update_font_preview_strip("FakeUnknownMathXYZ")
         assert dlg._fp_tag.text() == "Fallback Preview"
 
         # Installed font switches back to Live Glyph Preview + Installed badge
         dlg._installed_math_fonts = {"Cambria Math", "STIX Two Math"}
+        dlg.cmb_font.setEditText("STIX Two Math")
         dlg._update_font_preview_strip("STIX Two Math")
         assert dlg.btn_install_font.isHidden() is True
         assert dlg.font_install_badge.text() == "✓ Installed"

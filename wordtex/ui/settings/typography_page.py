@@ -5,7 +5,7 @@ from __future__ import annotations
 import threading
 
 from PyQt5.QtCore import QObject, Qt, pyqtSignal
-from PyQt5.QtGui import QFont, QPixmap
+from PyQt5.QtGui import QColor, QFont, QImage, QPainter, QPixmap
 from PyQt5.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -24,6 +24,7 @@ from wordtex.config import (
     can_download_math_font,
     detect_installed_math_fonts,
     download_and_install_math_font,
+    font_preview_specimen_path,
     install_bundled_math_font,
 )
 from wordtex.i18n import btn_text, font_size_label
@@ -333,27 +334,55 @@ class TypographyPageMixin:
     def _update_font_preview_strip(self, fname: str) -> None:
         clean_fam = (fname or "Cambria Math").replace('"', "").strip() or "Cambria Math"
         fg_hex = self._pal.text_primary
-        dpr = max(1.0, float(self.devicePixelRatioF() or 1.5))
-        cache_key = (clean_fam, fg_hex, int(round(dpr * 100)))
-        pix = self._font_sample_cache.get(cache_key)
-        if pix is None:
-            try:
-                from wordtex.preview_renderer import render_latex_preview_image
+        is_inst = bool(fname and fname in self._installed_math_fonts)
+        has_bundle = bool(fname and bundled_font_path(fname) is not None)
+        can_dl = bool(fname and can_download_math_font(fname))
+        is_downloading = bool(fname and fname == self._font_downloading_name)
+        specimen_path = None if (is_inst or has_bundle) else font_preview_specimen_path(fname)
 
-                img, err = render_latex_preview_image(
-                    self._GLYPH_PREVIEW_LATEX,
-                    fg_hex=fg_hex,
-                    macros=None,
-                    dpr=dpr,
-                    preferred_font=clean_fam,
-                    base_px=15.0,
-                )
-                if not err and img is not None and not img.isNull():
-                    pix = QPixmap.fromImage(img)
-                    pix.setDevicePixelRatio(dpr)
-                    self._font_sample_cache[cache_key] = pix
-            except Exception:
-                pix = None
+        pix = None
+        showing_specimen = False
+        if specimen_path is not None:
+            spec_key = (clean_fam, fg_hex, "specimen")
+            pix = self._font_sample_cache.get(spec_key)
+            if pix is None:
+                try:
+                    mask = QImage(str(specimen_path))
+                    if not mask.isNull():
+                        tinted = mask.convertToFormat(QImage.Format_ARGB32)
+                        painter = QPainter(tinted)
+                        painter.setCompositionMode(QPainter.CompositionMode_SourceIn)
+                        painter.fillRect(tinted.rect(), QColor(fg_hex))
+                        painter.end()
+                        pix = QPixmap.fromImage(tinted)
+                        pix.setDevicePixelRatio(2.0)
+                        self._font_sample_cache[spec_key] = pix
+                except Exception:
+                    pix = None
+            showing_specimen = pix is not None and not pix.isNull()
+
+        if not showing_specimen:
+            dpr = max(1.0, float(self.devicePixelRatioF() or 1.5))
+            cache_key = (clean_fam, fg_hex, int(round(dpr * 100)))
+            pix = self._font_sample_cache.get(cache_key)
+            if pix is None:
+                try:
+                    from wordtex.preview_renderer import render_latex_preview_image
+
+                    img, err = render_latex_preview_image(
+                        self._GLYPH_PREVIEW_LATEX,
+                        fg_hex=fg_hex,
+                        macros=None,
+                        dpr=dpr,
+                        preferred_font=clean_fam,
+                        base_px=15.0,
+                    )
+                    if not err and img is not None and not img.isNull():
+                        pix = QPixmap.fromImage(img)
+                        pix.setDevicePixelRatio(dpr)
+                        self._font_sample_cache[cache_key] = pix
+                except Exception:
+                    pix = None
 
         sample_font = QFont(clean_fam)
         sample_font.setPixelSize(16)
@@ -374,14 +403,14 @@ class TypographyPageMixin:
             )
             self.font_glyph_sample.setText("∫ f(x) dx = π/2 · ∑ αᵢ = ∂ℒ/∂θ · ∀x ∈ ℝⁿ")
 
-        is_inst = bool(fname and fname in self._installed_math_fonts)
-        has_bundle = bool(fname and bundled_font_path(fname) is not None)
-        can_dl = bool(fname and can_download_math_font(fname))
-        is_downloading = bool(fname and fname == self._font_downloading_name)
+        if is_inst or has_bundle:
+            tag_key = "typo.font_preview_tag"
+        elif showing_specimen:
+            tag_key = "typo.font_preview_specimen_tag"
+        else:
+            tag_key = "typo.font_preview_fallback_tag"
+        self._fp_tag.setText(self._tr(tag_key))
 
-        self._fp_tag.setText(
-            self._tr("typo.font_preview_tag" if is_inst else "typo.font_preview_fallback_tag")
-        )
         if is_inst:
             self.btn_install_font.hide()
             self.font_install_badge.setText(self._tr("typo.font_installed_badge"))
@@ -403,7 +432,8 @@ class TypographyPageMixin:
             self.font_install_badge.hide()
             self.btn_install_font.setEnabled(not self._font_downloading_name)
             self.btn_install_font.setText(btn_text(self._tr("typo.font_download_btn")))
-            self.btn_install_font.setToolTip(self._tr("typo.font_download_tip", font=fname))
+            tip_key = "typo.font_download_specimen_tip" if showing_specimen else "typo.font_download_tip"
+            self.btn_install_font.setToolTip(self._tr(tip_key, font=fname))
             self.btn_install_font.show()
         else:
             self.btn_install_font.hide()
