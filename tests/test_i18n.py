@@ -21,6 +21,7 @@ from wordtex.i18n import (
     localize_diag_rows,
     localize_preview_error,
     localize_updater_message,
+    localize_word_action_message,
     macro_category_label,
     normalize_language,
     tr,
@@ -370,7 +371,9 @@ def test_downloadable_math_fonts_and_ui_button(qapp, tmp_path: Path):
         assert len(urls) >= 2 and all(u.startswith("https://") for u in urls)
         if bundled_font_path(fname) is None:
             spec = font_preview_specimen_path(fname)
-            assert spec is not None and spec.is_file(), f"Missing specimen preview for {fname}"
+            assert spec is not None and spec.is_file() and spec.suffix == ".svg", (
+                f"Missing SVG specimen preview for {fname}"
+            )
 
     # Non-HTTPS URLs are rejected safely without writing any file
     ok_bad, _msg_bad = download_and_install_math_font(
@@ -415,3 +418,33 @@ def test_downloadable_math_fonts_and_ui_button(qapp, tmp_path: Path):
     finally:
         dlg.close()
         dlg.deleteLater()
+
+
+def test_word_action_messages_and_newcm_alias():
+    from wordtex.config import _match_canonical_math_font
+    from wordtex.preview_renderer import _resolve_installed_family
+
+    assert _match_canonical_math_font("NewCMMath-Regular") == "New Computer Modern Math"
+    assert _match_canonical_math_font("NewComputerModernMath") == "New Computer Modern Math"
+    assert _resolve_installed_family("New Computer Modern Math", {"NewComputerModernMath"}) == "NewComputerModernMath"
+    assert _resolve_installed_family("New Computer Modern Math", {"New Computer Modern Math"}) == (
+        "New Computer Modern Math"
+    )
+
+    samples = [
+        "未检测到已打开的 Word / WPS 文档，或无法确认当前窗口对应的文档",
+        "当前选中文本内未检测到待转换的 $...$ 或 $$...$$ 公式文本",
+        "已在全文内将 5 处 LaTeX 文本转换为原生公式，另有 1 处未能转换；此前已转换的 2 处保留",
+        "已将当前光标处的公式复制为 LaTeX 源码",
+        "当前选区内没有可导出的文本或公式内容",
+        "已将文档内容（含 3 个公式）复制为 LaTeX / Markdown 文本",
+        "已将文档中全部 12 个公式统一设置为 STIX Two Math",
+        "已将 4 个公式设置为 Fira Math，另有 1 处未能处理",
+        "已刷新全文 7 个域（编号与交叉引用）",
+        "当前文档中没有需要刷新的域或编号",
+        "无法写入剪贴板（可能被其他程序占用），请重试",
+    ]
+    for msg in samples:
+        en = localize_word_action_message(msg, "en_US")
+        assert en and not _CJK_RE.search(en), f"CJK leaked in word action msg: {msg!r} -> {en!r}"
+        assert localize_word_action_message(msg, "zh_CN") == msg

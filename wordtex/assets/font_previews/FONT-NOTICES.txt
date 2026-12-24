@@ -1,0 +1,39 @@
+Font Specimen Notices (wordtex/assets/font_previews/)
+====================================================
+
+These SVG files are pre-rendered pure-vector formula specimens for previewing
+open-source OpenType Math fonts before the user downloads them from CTAN.
+No font binary (.otf) for these seven fonts is bundled in this repository or
+in the WordTeX installer; clicking "Download & Install" fetches the original
+file directly from CTAN mirrors to the user's per-user Fonts folder.
+
+- fira-math.svg (Fira Math)
+  Copyright (C) 2018-2020 Xiangdong Zeng
+  License: SIL Open Font License 1.1 (http://scripts.sil.org/OFL)
+
+- libertinus-math.svg (Libertinus Math)
+  Copyright (C) 2012-2024 The Libertinus Project Authors
+  License: SIL Open Font License 1.1 (https://openfontlicense.org)
+
+- new-computer-modern-math.svg (New Computer Modern Math / NewComputerModernMath)
+  Copyright (C) 2019-2026 Antonis Tsolomitis
+  License: GUST Font License (http://tug.org/fonts/licenses/GUST-FONT-LICENSE.txt)
+
+- stix-two-math.svg (STIX Two Math)
+  Copyright (C) 2001-2021 The STIX Fonts Project Authors (https://github.com/stipub/stixfonts)
+  License: SIL Open Font License 1.1 (https://scripts.sil.org/OFL)
+
+- tex-gyre-pagella-math.svg (TeX Gyre Pagella Math)
+  Copyright (C) 2012-2014 B. Jackowski, P. Strzelczyk, and P. Pianowski (on behalf of TeX users groups)
+  License: GUST Font License (http://tug.org/fonts/licenses/GUST-FONT-LICENSE.txt)
+
+- tex-gyre-termes-math.svg (TeX Gyre Termes Math)
+  Copyright (C) 2012-2014 B. Jackowski, P. Strzelczyk, and P. Pianowski (on behalf of TeX users groups)
+  License: GUST Font License (http://tug.org/fonts/licenses/GUST-FONT-LICENSE.txt)
+
+- xits-math.svg (XITS Math)
+  Copyright (C) 2001-2011 STI Pub Companies
+  License: STIX Font License (based on SIL Open Font License; http://www.stixfonts.org/user_license.html)
+
+Note: Cambria Math is a proprietary Microsoft Windows/Office system font.
+No specimen, binary, or download link is redistributed for Cambria Math.

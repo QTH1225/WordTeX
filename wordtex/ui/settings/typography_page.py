@@ -27,7 +27,7 @@ from wordtex.config import (
     font_preview_specimen_path,
     install_bundled_math_font,
 )
-from wordtex.i18n import btn_text, font_size_label
+from wordtex.i18n import btn_text, font_size_label, localize_word_action_message
 from wordtex.ui.icons import FluentToggleSwitch
 from wordtex.ui.settings.widgets import FluentComboBox, _make_card, _make_divider, _make_setting_row
 from wordtex.ui.win11_dwm import UI_FONT_CSS, make_ui_font
@@ -547,7 +547,7 @@ class TypographyPageMixin:
         font_name = self._selected_font_name()
         ok, msg, _cnt = self._on_batch_font_cb(font_name)
         self.batch_result_lbl.setStyleSheet(f"color: {self._pal.text_primary};")
-        self.batch_result_lbl.setText(("✓ " if ok else "! ") + msg)
+        self.batch_result_lbl.setText(("✓ " if ok else "! ") + localize_word_action_message(msg, self._lang))
         self.batch_result_lbl.show()
 
     def _on_click_convert_selection(self) -> None:
@@ -555,7 +555,7 @@ class TypographyPageMixin:
             return
         ok, msg, _cnt = self._on_convert_selection_cb()
         self.convert_result_lbl.setStyleSheet(f"color: {self._pal.text_primary};")
-        self.convert_result_lbl.setText(("✓ " if ok else "! ") + msg)
+        self.convert_result_lbl.setText(("✓ " if ok else "! ") + localize_word_action_message(msg, self._lang))
         self.convert_result_lbl.show()
 
     def _on_click_export_selection(self) -> None:
@@ -563,5 +563,5 @@ class TypographyPageMixin:
             return
         ok, msg, _cnt = self._on_export_selection_cb()
         self.export_result_lbl.setStyleSheet(f"color: {self._pal.text_primary};")
-        self.export_result_lbl.setText(("✓ " if ok else "! ") + msg)
+        self.export_result_lbl.setText(("✓ " if ok else "! ") + localize_word_action_message(msg, self._lang))
         self.export_result_lbl.show()

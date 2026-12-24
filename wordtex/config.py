@@ -487,6 +487,7 @@ _FONT_STEM_MAP: Dict[str, str] = {
     "latinmodern-math": "Latin Modern Math",
     "latinmodernmath": "Latin Modern Math",
     "newcmmath": "New Computer Modern Math",
+    "newcomputermodernmath": "New Computer Modern Math",
     "stixtwomath": "STIX Two Math",
     "stix2math": "STIX Two Math",
     "xitsmath": "XITS Math",

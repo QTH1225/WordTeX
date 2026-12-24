@@ -941,3 +941,90 @@ def localize_updater_message(msg: str, lang: str = DEFAULT_LANGUAGE) -> str:
     if text.startswith("网络波动，正在重试下载 "):
         return "Network issue, retrying download: " + text[len("网络波动，正在重试下载 ") :]
     return text
+
+
+_WORD_SCOPE_EN: Dict[str, str] = {
+    "选中文本": "selection",
+    "选区": "selection",
+    "选中": "selection",
+    "文档": "document",
+    "全文": "document",
+}
+
+
+def localize_word_action_message(msg: str, lang: str = DEFAULT_LANGUAGE) -> str:
+    """Translate standard Chinese feedback returned by ``wordtex.word_bridge`` for English UI."""
+    text = (msg or "").strip()
+    if not text or normalize_language(lang) != "en_US":
+        return text
+
+    exact = {
+        "未检测到已打开的 Word / WPS 文档，或无法确认当前窗口对应的文档": (
+            "No active Word / WPS document detected, or the foreground window could not be verified."
+        ),
+        "已将当前光标处的公式复制为 LaTeX 源码": "Copied equation at caret as LaTeX.",
+        "无法写入剪贴板（可能被其他程序占用），请重试": (
+            "Could not write to clipboard (it may be busy). Please try again."
+        ),
+        "当前文档中没有需要刷新的域或编号": "No fields or equation numbers to refresh.",
+        "未找到对应的公式编号书签": "Could not locate the referenced equation bookmark.",
+        "已插入公式交叉引用": "Inserted equation cross-reference.",
+    }
+    if text in exact:
+        return exact[text]
+
+    m_none = re.match(r"^当前(.+?)内未检测到待转换的 \$", text)
+    if m_none:
+        scope = _WORD_SCOPE_EN.get(m_none.group(1), m_none.group(1))
+        return f"No $...$ or $$...$$ LaTeX found in the {scope}."
+
+    m_conv = re.match(r"^已在(.+?)内将 (\d+) 处 LaTeX 文本转换为原生公式(.*)$", text)
+    if m_conv:
+        scope = _WORD_SCOPE_EN.get(m_conv.group(1), m_conv.group(1))
+        count = m_conv.group(2)
+        tail = m_conv.group(3)
+        extra = ""
+        m_fail = re.search(r"(\d+) 处未能(?:转换|处理)", tail)
+        if m_fail:
+            extra += f" ({m_fail.group(1)} could not be converted)"
+        m_kept = re.search(r"此前已转换的 (\d+) 处保留", tail)
+        if m_kept:
+            extra += f" ({m_kept.group(1)} earlier conversion(s) kept)"
+        return f"Converted {count} LaTeX expression(s) in {scope}{extra}."
+
+    m_no_exp = re.match(r"^当前(.+?)内没有可导出的文本或公式内容$", text)
+    if m_no_exp:
+        scope = _WORD_SCOPE_EN.get(m_no_exp.group(1), m_no_exp.group(1))
+        return f"No text or equations to export in the {scope}."
+
+    m_exp = re.match(r"^已将(.+?)内容（含 (\d+) 个公式）复制为 LaTeX / Markdown 文本$", text)
+    if m_exp:
+        scope = _WORD_SCOPE_EN.get(m_exp.group(1), m_exp.group(1))
+        return f"Copied {scope} ({m_exp.group(2)} equation(s)) as LaTeX / Markdown."
+
+    m_unify_ok = re.match(r"^已将文档中全部 (\d+) 个公式统一设置为 (.+)$", text)
+    if m_unify_ok:
+        return f"Updated all {m_unify_ok.group(1)} equation(s) to {m_unify_ok.group(2)}."
+
+    m_unify_part = re.match(r"^已将 (\d+) 个公式设置为 (.+?)，另有 (\d+) 处未能处理$", text)
+    if m_unify_part:
+        return (
+            f"Updated {m_unify_part.group(1)} equation(s) to {m_unify_part.group(2)} "
+            f"({m_unify_part.group(3)} failed)."
+        )
+
+    m_refresh = re.match(r"^已刷新全文 (\d+) 个域", text)
+    if m_refresh:
+        return f"Refreshed {m_refresh.group(1)} field(s) (numbering & cross-references)."
+
+    prefixes = (
+        ("无法读取文档内容，文档未作改动：", "Could not read document (no changes made): "),
+        ("导出 LaTeX 文本失败：", "Failed to export LaTeX: "),
+        ("批量转换失败：", "Batch update failed: "),
+        ("刷新全文域失败：", "Failed to refresh fields: "),
+        ("LaTeX 解析失败: ", "LaTeX parse error: "),
+    )
+    for zh_p, en_p in prefixes:
+        if text.startswith(zh_p):
+            return en_p + text[len(zh_p) :]
+    return text

@@ -199,13 +199,25 @@ def invalidate_preview_font_cache() -> None:
     _PREVIEW_MATH_CHAIN_BOX[0] = None
 
 
+_MATH_FONT_ALIASES: Dict[str, Tuple[str, ...]] = {
+    "New Computer Modern Math": ("New Computer Modern Math", "NewComputerModernMath"),
+}
+
+
+def _resolve_installed_family(name: str, installed: set) -> Optional[str]:
+    for alias in _MATH_FONT_ALIASES.get(name, (name,)):
+        if alias in installed:
+            return alias
+    return None
+
+
 def _get_preview_font_chain() -> List[str]:
     cached = _PREVIEW_MATH_CHAIN_BOX[0]
+    try:
+        installed = set(QFontDatabase().families())
+    except Exception:
+        installed = set()
     if cached is None:
-        try:
-            installed = set(QFontDatabase().families())
-        except Exception:
-            installed = set()
         chain: List[str] = []
         for cand in (
             "Latin Modern Math",
@@ -215,14 +227,18 @@ def _get_preview_font_chain() -> List[str]:
             "Segoe UI Symbol",
             "Microsoft YaHei UI",
         ):
-            if cand in installed or cand in ("Cambria Math", "Microsoft YaHei UI"):
-                if cand not in chain:
-                    chain.append(cand)
+            resolved = _resolve_installed_family(cand, installed)
+            if resolved:
+                if resolved not in chain:
+                    chain.append(resolved)
+            elif cand in ("Cambria Math", "Microsoft YaHei UI") and cand not in chain:
+                chain.append(cand)
         cached = chain
         _PREVIEW_MATH_CHAIN_BOX[0] = cached
     override = (_PREFERRED_MATH_FONT.get() or "").strip()
     if override:
-        return [override, *[fam for fam in cached if fam != override]]
+        resolved_override = _resolve_installed_family(override, installed) or override
+        return [resolved_override, *[fam for fam in cached if fam != resolved_override]]
     return cached
 
 
