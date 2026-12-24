@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import threading
 
-from PyQt5.QtCore import QObject, Qt, pyqtSignal
+from PyQt5.QtCore import QByteArray, QObject, QRectF, Qt, pyqtSignal
 from PyQt5.QtGui import QColor, QFont, QImage, QPainter, QPixmap
 from PyQt5.QtWidgets import (
     QFrame,
@@ -340,29 +340,45 @@ class TypographyPageMixin:
         is_downloading = bool(fname and fname == self._font_downloading_name)
         specimen_path = None if (is_inst or has_bundle) else font_preview_specimen_path(fname)
 
+        dpr = max(1.0, float(self.devicePixelRatioF() or 1.0))
         pix = None
         showing_specimen = False
         if specimen_path is not None:
-            spec_key = (clean_fam, fg_hex, "specimen")
+            spec_key = (clean_fam, fg_hex, int(round(dpr * 100)), "svg")
             pix = self._font_sample_cache.get(spec_key)
             if pix is None:
                 try:
-                    mask = QImage(str(specimen_path))
-                    if not mask.isNull():
-                        tinted = mask.convertToFormat(QImage.Format_ARGB32)
-                        painter = QPainter(tinted)
-                        painter.setCompositionMode(QPainter.CompositionMode_SourceIn)
-                        painter.fillRect(tinted.rect(), QColor(fg_hex))
+                    from PyQt5.QtSvg import QSvgRenderer
+
+                    raw_svg = specimen_path.read_bytes().replace(b"#000000", fg_hex.encode("ascii"))
+                    renderer = QSvgRenderer(QByteArray(raw_svg))
+                    if renderer.isValid():
+                        def_sz = renderer.defaultSize()
+                        def_w = max(1.0, float(def_sz.width()))
+                        def_h = max(1.0, float(def_sz.height()))
+                        max_h = max(24.0, float(self.font_glyph_sample.height() or 38) - 2.0)
+                        fit = min(1.0, max_h / def_h)
+                        log_w = def_w * fit
+                        log_h = def_h * fit
+                        img = QImage(
+                            max(1, int(round(log_w * dpr))),
+                            max(1, int(round(log_h * dpr))),
+                            QImage.Format_ARGB32_Premultiplied,
+                        )
+                        img.fill(Qt.transparent)
+                        painter = QPainter(img)
+                        painter.setRenderHint(QPainter.Antialiasing, True)
+                        painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
+                        renderer.render(painter, QRectF(0.0, 0.0, float(img.width()), float(img.height())))
                         painter.end()
-                        pix = QPixmap.fromImage(tinted)
-                        pix.setDevicePixelRatio(2.0)
+                        pix = QPixmap.fromImage(img)
+                        pix.setDevicePixelRatio(dpr)
                         self._font_sample_cache[spec_key] = pix
                 except Exception:
                     pix = None
             showing_specimen = pix is not None and not pix.isNull()
 
         if not showing_specimen:
-            dpr = max(1.0, float(self.devicePixelRatioF() or 1.5))
             cache_key = (clean_fam, fg_hex, int(round(dpr * 100)))
             pix = self._font_sample_cache.get(cache_key)
             if pix is None:

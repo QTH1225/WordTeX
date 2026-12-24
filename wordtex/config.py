@@ -586,11 +586,11 @@ def list_available_bundled_fonts() -> List[str]:
 
 
 def font_preview_specimen_path(font_name: str) -> Optional[Path]:
-    """Locate a bundled 2x alpha-mask PNG specimen for an uninstalled open-source math font."""
+    """Locate a bundled pure-vector SVG specimen for an uninstalled open-source math font."""
     slug = re.sub(r"[^a-z0-9]+", "-", (font_name or "").strip().lower()).strip("-")
     if not slug:
         return None
-    filename = f"{slug}.png"
+    filename = f"{slug}.svg"
     candidates = [
         WordTeXConfig.app_root() / "wordtex" / "assets" / "font_previews" / filename,
         Path(__file__).resolve().parent / "assets" / "font_previews" / filename,
