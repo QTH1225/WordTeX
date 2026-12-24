@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
+import sys
 from dataclasses import asdict
 from pathlib import Path
 
 import pytest
 
-from wordtex import config
+from wordtex import config, logger
 from wordtex.config import (
     DEFAULT_MACROS,
     ConfigWriteBlockedError,
@@ -18,6 +20,113 @@ from wordtex.config import (
     config_dir_has_data,
     migrate_config_data,
 )
+
+
+# --- Macro import -----------------------------------------------------------------------------
+
+
+def test_macro_import_accepts_a_utf8_bom(tmp_path):
+    pack = tmp_path / "macros.json"
+    pack.write_text(json.dumps({"custom_macros": {r"\zz": "z"}}), encoding="utf-8-sig")
+    assert config.import_macros_bundle_from_path(pack)[0] == {r"\zz": "z"}
+
+
+def test_macro_import_skips_values_that_are_not_text(tmp_path):
+    pack = tmp_path / "macros.json"
+    pack.write_text(
+        json.dumps({r"\a": None, r"\b": ["x"], r"\c": 1, r"\d": {"x": "y"}, r"\ok": " x "}), encoding="utf-8"
+    )
+    merged, cats, count = config.import_macros_bundle_from_path(pack, base_macros={r"\a": "kept"})
+    assert merged == {r"\a": "kept", r"\ok": "x"} and set(cats) == {r"\ok"} and count == 1
+
+
+# --- Diagnostic report ------------------------------------------------------------------------
+
+FAKE_HOME = "C:\\Users\\li.lei"
+
+
+@pytest.fixture
+def report(tmp_path, monkeypatch):
+    """Build a report for user `li.lei` from the given log text."""
+    log = tmp_path / "wordtex.log"
+    monkeypatch.setenv("USERPROFILE", FAKE_HOME)
+    monkeypatch.setenv("USERNAME", "li.lei")
+    monkeypatch.setitem(logger._STATE, "path", log)
+
+    def _build(text, diag=None, **kw):
+        log.write_text(text, encoding="utf-8")
+        return logger.format_diagnostic_report(diag or {}, **kw)
+
+    return _build
+
+
+def test_report_hides_user_folder_and_name(report):
+    text = report(
+        f"Cannot read {FAKE_HOME}\\cfg\\config.json\n"
+        "FileNotFoundError: 'c:\\\\users\\\\LI.LEI\\\\cfg\\\\x.json'\n"
+        "opened C:/Users/li.lei/a.txt and C:\\Users\\LILEI~1\\Temp\\b.txt\n"
+        "owner=li.lei",
+        diag={"rows": [("目录", FAKE_HOME + "\\x", True)]},
+        config_dir=Path(FAKE_HOME) / "cfg",
+    )
+    assert "li.lei" not in text.lower() and "lilei" not in text.lower()
+    assert "Config Dir: %USERPROFILE%\\cfg" in text
+    assert "%USERPROFILE%\\cfg\\config.json" in text and "<用户名>" in text
+
+
+def test_report_hides_formula_commands_but_keeps_the_log_readable(report):
+    text = report(
+        "2026-01-01 10:00:00,000 [INFO] wordtex.word_bridge: Left one formula as text: "
+        "未知命令 \\mysecret，是否指 \\mysec？\n"
+        "wordtex.omml_engine.LatexSyntaxError: 未知环境 secretenv\n"
+        "LatexSyntaxError: \\SI 缺少花括号参数\n"
+        'File "D:\\apps\\wordtex\\config.py", line 5, in load\n'
+        "Removed D:\\apps\\old"
+    )
+    for leaked in ("mysec", "secretenv", "\\SI"):
+        assert leaked not in text
+    assert "[INFO] wordtex.word_bridge: Left one formula as text: 未知命令 <已隐藏>" in text
+    assert 'File "D:\\apps\\wordtex\\config.py", line 5' in text and "D:\\apps\\old" in text
+
+
+# --- Single instance --------------------------------------------------------------------------
+
+_MUTEX_SCRIPT = r"""
+import ctypes, uuid
+import wordtex.__main__ as m
+
+m.MUTEX_NAME = "Local\\WordTeX_Test_" + uuid.uuid4().hex
+first, running = m._acquire_single_instance_mutex()
+assert first and running is False
+assert m._acquire_single_instance_mutex() == (None, True)
+m._kernel32.CloseHandle(first)
+again, running = m._acquire_single_instance_mutex()
+assert again and running is False
+
+
+class Refusing:
+    def CreateMutexW(self, *_args):
+        ctypes.set_last_error(self.error)
+        return None
+
+
+m._kernel32 = Refusing()
+for error, expected in ((5, True), (8, False), (0, False)):
+    m._kernel32.error = error
+    assert m._acquire_single_instance_mutex() == (None, expected), error
+print("OK")
+"""
+
+
+def test_single_instance_detection(isolated_user_dirs):
+    """In its own process with its own mutex name: importing the entry point changes process state."""
+    done = subprocess.run(
+        [sys.executable, "-c", _MUTEX_SCRIPT],
+        cwd=Path(config.__file__).resolve().parents[1],
+        env={**os.environ, "QT_QPA_PLATFORM": "offscreen", "PYTHONDONTWRITEBYTECODE": "1"},
+        capture_output=True, text=True, timeout=60,
+    )
+    assert done.returncode == 0 and done.stdout.strip() == "OK", done.stderr
 
 
 @pytest.fixture

@@ -18,6 +18,8 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("WordTeX 安装、卸载与配置迁移程序")]
 [assembly: AssemblyProduct("WordTeX")]
 [assembly: AssemblyCopyright("Copyright (C) 2026 WordTeX")]
+// Setup.exe usually runs from the downloads folder: never load a DLL lying next to it
+[assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
 
 namespace WordTeXSetup
 {
@@ -64,6 +66,20 @@ namespace WordTeXSetup
         internal const string RegUninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\WordTeX";
         internal const string RegRunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
         internal const string RegFontsKey = @"Software\Microsoft\Windows NT\CurrentVersion\Fonts";
+
+        // By full path: a bare name would first be looked up next to Setup.exe
+        private static readonly string PowerShellExe =
+            Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
+
+        [DllImport("kernel32.dll")]
+        private static extern bool SetDefaultDllDirectories(uint flags);
+
+        /// <summary>The same rule as the assembly attribute, for DLLs that Windows Forms loads by name.</summary>
+        internal static void UseSystemDllsOnly()
+        {
+            try { SetDefaultDllDirectories(0x800); } // LOAD_LIBRARY_SEARCH_SYSTEM32
+            catch (EntryPointNotFoundException) { } // Windows 7 without KB2533623
+        }
 
         [DllImport("gdi32.dll", CharSet = CharSet.Unicode)]
         private static extern int AddFontResourceW(string lpFileName);
@@ -203,41 +219,111 @@ namespace WordTeXSetup
             return "";
         }
 
-        internal static void StopRunningWordTeX(Action<string> log)
+        /// <summary>Stop the WordTeX installed in <paramref name="installDir"/>; other copies keep running.</summary>
+        internal static void StopRunningWordTeX(string installDir, Action<string> log)
         {
             try
             {
-                int selfPid = Process.GetCurrentProcess().Id;
-                foreach (var proc in Process.GetProcesses())
+                foreach (var proc in Process.GetProcessesByName("WordTeX"))
                 {
                     try
                     {
-                        if (proc.Id == selfPid) continue;
-                        string pname = proc.ProcessName ?? "";
-                        if (string.Equals(pname, "WordTeX", StringComparison.OrdinalIgnoreCase))
+                        if (!InstallFiles.IsRunningFrom(installDir, "WordTeX.exe", proc.MainModule.FileName, null)) continue;
+                        log("正在停止后台运行的 WordTeX.exe ...");
+                        proc.Kill();
+                        proc.WaitForExit(2000);
+                    }
+                    catch { }
+                }
+
+                foreach (string line in ListPythonProcesses())
+                {
+                    try
+                    {
+                        string[] f = line.Split(new[] { '\t' }, 4);
+                        if (f.Length < 4 || !InstallFiles.IsRunningFrom(installDir, f[1], f[2], f[3])) continue;
+                        using (var proc = Process.GetProcessById(int.Parse(f[0])))
                         {
-                            log("正在停止后台运行的 WordTeX.exe ...");
                             proc.Kill();
                             proc.WaitForExit(2000);
                         }
                     }
                     catch { }
                 }
-
-                // Also stop python/pythonw running WordTeX.pyw via WMIC / PowerShell CIM query
-                var psi = new ProcessStartInfo
-                {
-                    FileName = "powershell.exe",
-                    Arguments = "-NoProfile -ExecutionPolicy Bypass -Command \"Get-CimInstance Win32_Process | Where-Object { ($_.Name -eq 'python.exe' -or $_.Name -eq 'pythonw.exe') -and $_.CommandLine -like '*WordTeX.pyw*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }\"",
-                    UseShellExecute = false,
-                    CreateNoWindow = true
-                };
-                using (var p = Process.Start(psi))
-                {
-                    if (p != null) p.WaitForExit(15000);
-                }
             }
             catch { }
+        }
+
+        /// <summary>Id, name, path and command line of each python.exe and pythonw.exe, separated by tabs.</summary>
+        private static List<string> ListPythonProcesses()
+        {
+            var lines = new List<string>();
+            var psi = new ProcessStartInfo
+            {
+                FileName = PowerShellExe,
+                Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"" +
+                    "[Console]::OutputEncoding = New-Object Text.UTF8Encoding($false); " +
+                    "Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'python.exe' -or $_.Name -eq 'pythonw.exe' } | ForEach-Object { " +
+                    "(@($_.ProcessId, $_.Name, $_.ExecutablePath, $_.CommandLine) | ForEach-Object { [string]$_ -replace '[\\r\\n\\t]', ' ' }) -join [char]9 }\"",
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                StandardOutputEncoding = Encoding.UTF8
+            };
+            using (var p = Process.Start(psi))
+            {
+                p.OutputDataReceived += (s, e) => { if (e.Data != null) lock (lines) lines.Add(e.Data); };
+                p.BeginOutputReadLine();
+                if (p.WaitForExit(15000)) p.WaitForExit(); // the second call waits for the rest of the output
+                else p.Kill();
+            }
+            lock (lines) return lines.ToList();
+        }
+
+        /// <summary>Whether an install should start with Windows: installing again keeps what the user chose.</summary>
+        internal static bool DefaultAutostart()
+        {
+            try
+            {
+                string dir = GetRecordedInstallDir();
+                if (dir == null || InstallFiles.ClassifyTarget(dir) != InstallTargetKind.ExistingWordTeX) return true;
+                using (var runKey = Registry.CurrentUser.OpenSubKey(RegRunKey))
+                    return runKey != null && Convert.ToString(runKey.GetValue(AppName, "")).Length > 0;
+            }
+            catch { return true; }
+        }
+
+        /// <summary>
+        /// Interpreters registered by python.org, Anaconda and others (PEP 514). Fixed folders such as
+        /// C:\Anaconda3 are not searched: any user of the PC could create them and put a program there.
+        /// </summary>
+        private static IEnumerable<string> RegisteredPythons()
+        {
+            var found = new List<string>();
+            foreach (var hive in new[] { RegistryHive.CurrentUser, RegistryHive.LocalMachine })
+            {
+                foreach (var view in new[] { RegistryView.Registry64, RegistryView.Registry32 })
+                {
+                    try
+                    {
+                        using (var baseKey = RegistryKey.OpenBaseKey(hive, view))
+                        using (var root = baseKey.OpenSubKey(@"Software\Python"))
+                        {
+                            if (root == null) continue;
+                            foreach (string company in root.GetSubKeyNames())
+                                using (var tags = root.OpenSubKey(company))
+                                    foreach (string tag in tags.GetSubKeyNames())
+                                        using (var path = tags.OpenSubKey(tag + @"\InstallPath"))
+                                        {
+                                            string dir = path == null ? "" : Convert.ToString(path.GetValue("")).Trim();
+                                            if (dir.Length > 0) found.Add(Path.Combine(dir, "python.exe"));
+                                        }
+                        }
+                    }
+                    catch { }
+                }
+            }
+            return found;
         }
 
         internal static string FindPythonExe()
@@ -269,14 +355,7 @@ namespace WordTeXSetup
                 catch { }
             }
 
-            foreach (string drive in new[] { "C:\\", "D:\\", "E:\\" })
-            {
-                foreach (string rel in new[] { "Anaconda3", "Miniconda3", "ProgramData\\anaconda3", "ProgramData\\miniconda3" })
-                {
-                    string p = Path.Combine(drive, rel, "python.exe");
-                    if (File.Exists(p)) candidates.Add(p);
-                }
-            }
+            candidates.AddRange(RegisteredPythons().Where(p => File.Exists(p) && p.IndexOf("WindowsApps", StringComparison.OrdinalIgnoreCase) < 0));
 
             var ranked = new List<Tuple<int, string>>();
             foreach (string py in candidates.Distinct(StringComparer.OrdinalIgnoreCase))
@@ -595,9 +674,9 @@ namespace WordTeXSetup
         }
 
         /// <summary>
-        /// Install or upgrade. Everything that can fail for lack of space, a bad package, or a broken
-        /// runtime happens in a staging directory first; the running version is only touched by the
-        /// final switch, which rolls back on error.
+        /// Install or upgrade; the caller holds the directory lock. Everything that can fail for lack of
+        /// space, a bad package, or a broken runtime happens in a staging directory first; the running
+        /// version is only touched by the final switch, which rolls back on error.
         /// </summary>
         internal static void PerformInstall(
             string installDir,
@@ -627,16 +706,18 @@ namespace WordTeXSetup
 
             string stage = Path.Combine(fullInstall, InstallFiles.StageName);
             bool freshDir = !Directory.Exists(fullInstall);
-            bool hadRuntime = Directory.Exists(Path.Combine(fullInstall, "runtime"));
+            bool hadRuntime = true; // only known once an interrupted switch has been undone
             bool switched = false;
             try
             {
                 if (File.Exists(Path.Combine(fullInstall, InstallFiles.JournalName)))
                 {
                     log("检测到上次安装被中断，正在恢复原有版本…");
-                    StopRunningWordTeX(log);
+                    StopRunningWordTeX(fullInstall, log);
                 }
-                InstallFiles.PrepareStage(fullInstall);
+                hadRuntime = InstallFiles.PrepareStage(fullInstall);
+                if (InstallFiles.IsWritableByOthers(fullInstall))
+                    log("提示：这台电脑的其他用户也能修改该安装目录。多人共用电脑时，建议安装到默认位置。");
                 ExtractPayload(manifest, stage, report);
                 log("已释放并校验程序文件共 " + manifest.Files.Count + " 项。");
 
@@ -649,7 +730,10 @@ namespace WordTeXSetup
                     new UTF8Encoding(false));
 
                 report(80, "正在停止旧版后台进程并替换程序文件…");
-                StopRunningWordTeX(log);
+                StopRunningWordTeX(fullInstall, log);
+                // Only one WordTeX runs at a time: the install being replaced would keep the new one from starting
+                if (previousInstall != null && !InstallFiles.SamePath(previousInstall, fullInstall))
+                    StopRunningWordTeX(previousInstall, log);
                 InstallFiles.SwitchToStage(fullInstall, log);
                 switched = true;
             }
@@ -664,6 +748,19 @@ namespace WordTeXSetup
                 }
             }
             Directory.CreateDirectory(configDir);
+
+            // Before the new location is registered: a repeated attempt must still find the previous install
+            if (!string.IsNullOrWhiteSpace(migrateFromDir))
+            {
+                try
+                {
+                    InstallFiles.CarryOverConfig(fullInstall, migrateFromDir.Trim(), previousInstall, keepDataLocation, log);
+                }
+                catch (Exception ex)
+                {
+                    throw new InvalidOperationException("程序文件已就位，但迁移旧配置失败（旧配置未改动），请重试：" + ex.Message, ex);
+                }
+            }
 
             // Silently install bundled OpenType TeX math font (Latin Modern Math) per-user
             report(90, "正在配置 Latin Modern Math 开源数学字体…");
@@ -727,18 +824,6 @@ namespace WordTeXSetup
                 }
             }
 
-            if (!string.IsNullOrWhiteSpace(migrateFromDir))
-            {
-                try
-                {
-                    InstallFiles.CarryOverConfig(fullInstall, migrateFromDir.Trim(), previousInstall, keepDataLocation, log);
-                }
-                catch (Exception ex)
-                {
-                    throw new InvalidOperationException("程序已安装，但迁移旧配置失败（旧配置未改动）：" + ex.Message, ex);
-                }
-            }
-
             report(100, "安装完成！");
             log("安装完成！");
         }
@@ -763,13 +848,16 @@ namespace WordTeXSetup
             return Path.Combine(local, "WordTeX");
         }
 
-        /// <summary>Silent runs have no window, so everything goes to setup.log (replaced on every run).</summary>
-        internal static Action<string> OpenSilentLog(string logPath)
+        /// <summary>
+        /// Silent runs have no window, so everything goes to setup.log. Every run replaces it, except one
+        /// that finds another installer at work: that one may be writing the file.
+        /// </summary>
+        internal static Action<string> OpenSilentLog(string logPath, bool append)
         {
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(logPath));
-                File.WriteAllText(logPath, "", new UTF8Encoding(false));
+                if (!append) File.WriteAllText(logPath, "", new UTF8Encoding(false));
             }
             catch { }
             return line =>
@@ -788,33 +876,53 @@ namespace WordTeXSetup
             string installDir, string migrateFrom, bool shortcuts, bool autostart, bool launch, bool keepDataLocation)
         {
             string logPath = Path.Combine(StateDir(), "setup.log");
-            var log = OpenSilentLog(logPath);
             var manifest = LoadEmbeddedManifest();
             string version = manifest != null && !string.IsNullOrEmpty(manifest.Version) ? manifest.Version : UnknownVersion;
             string target = !string.IsNullOrEmpty(installDir) ? installDir : GetDefaultInstallDir();
             string error = null;
+            bool wasInstalled = false;
+            Action<string> log;
+            IDisposable dirLock;
             try
             {
-                log("静默安装 WordTeX " + version);
-                // Moving to another directory must not look like losing all settings
-                if (string.IsNullOrWhiteSpace(migrateFrom)) migrateFrom = DetectLegacyConfigSource(target);
-                PerformInstall(target, migrateFrom, shortcuts, shortcuts, autostart, log, keepDataLocation);
+                dirLock = InstallFiles.AcquireLock(target, InstallFiles.SilentLockWaitMs);
             }
             catch (Exception ex)
             {
-                error = ex.Message;
-                log("错误：" + ex);
-                Console.Error.WriteLine(ex.Message);
+                // Not started again either: a running WordTeX would get in the way of the other installer
+                try { InstallFiles.WriteUpgradeResult(StateDir(), false, version, ex.Message, logPath); }
+                catch { }
+                int code = ReportBusy(ex);
+                return ex is InstallBusyException ? code : 1; // otherwise the path is invalid
             }
-
-            // The relaunched application reads and deletes this file, so it has to be complete first
-            try
+            using (dirLock)
             {
-                InstallFiles.WriteUpgradeResult(StateDir(), error == null, version, error ?? "升级完成", logPath);
-            }
-            catch (Exception ex) { log("无法写入升级结果：" + ex.Message); }
+                log = OpenSilentLog(logPath, false);
+                try
+                {
+                    log("静默安装 WordTeX " + version);
+                    wasInstalled = InstallFiles.ClassifyTarget(InstallFiles.NormalizeDir(target)) == InstallTargetKind.ExistingWordTeX;
+                    // Moving to another directory must not look like losing all settings
+                    if (string.IsNullOrWhiteSpace(migrateFrom)) migrateFrom = DetectLegacyConfigSource(target);
+                    PerformInstall(target, migrateFrom, shortcuts, shortcuts, autostart, log, keepDataLocation);
+                }
+                catch (Exception ex)
+                {
+                    error = ex.Message;
+                    log("错误：" + ex);
+                    Console.Error.WriteLine(ex.Message);
+                }
 
-            if (launch)
+                // The relaunched application reads and deletes this file, so it has to be complete first
+                try
+                {
+                    InstallFiles.WriteUpgradeResult(StateDir(), error == null, version, error ?? "升级完成", logPath);
+                }
+                catch (Exception ex) { log("无法写入升级结果：" + ex.Message); }
+            }
+
+            // A new copy that failed to take over the configuration would start by writing a default one
+            if (launch && (error == null || wasInstalled))
             {
                 try
                 {
@@ -824,6 +932,14 @@ namespace WordTeXSetup
                 catch (Exception ex) { log("启动 WordTeX 失败：" + ex.Message); }
             }
             return error == null ? 0 : 1;
+        }
+
+        /// <summary>Log that a silent run gave up because the directory is locked; returns its exit code.</summary>
+        internal static int ReportBusy(Exception ex)
+        {
+            OpenSilentLog(Path.Combine(StateDir(), "setup.log"), true)("错误：" + ex.Message);
+            Console.Error.WriteLine(ex.Message);
+            return InstallFiles.ExitBusy;
         }
 
         /// <summary>
@@ -855,29 +971,35 @@ namespace WordTeXSetup
             string installDir,
             bool purgeConfig,
             string backupConfigToDir,
-            Action<string> log)
+            Action<string> log,
+            int lockWaitMs)
         {
             string fullInstall = InstallFiles.NormalizeDir(
                 !string.IsNullOrWhiteSpace(installDir) ? installDir : GetUninstallTarget());
+            using (InstallFiles.AcquireLock(fullInstall, lockWaitMs))
+                UninstallLocked(fullInstall, purgeConfig, backupConfigToDir, log);
+        }
+
+        // Uninstall.exe stays locked for as long as its window is open. By then WordTeX may have been
+        // installed there again, and the file belongs to that copy.
+        internal const string SelfDeleteCommand =
+            "Wait-Process -Id $env:WTX_SELF_PID -ErrorAction SilentlyContinue; " +
+            "for ($i = 0; $i -lt 30 -and (Test-Path -LiteralPath $env:WTX_SELF_EXE); $i++) { " +
+            "Start-Sleep -Milliseconds 500; " +
+            "if (Test-Path -LiteralPath $env:WTX_MANIFEST) { exit }; " +
+            "Remove-Item -LiteralPath $env:WTX_SELF_EXE -Force -ErrorAction SilentlyContinue }; " +
+            "if ((Test-Path -LiteralPath $env:WTX_INSTALL_DIR) -and -not (Get-ChildItem -LiteralPath $env:WTX_INSTALL_DIR -Force -ErrorAction SilentlyContinue)) { Remove-Item -LiteralPath $env:WTX_INSTALL_DIR -Force -ErrorAction SilentlyContinue }";
+
+        private static void UninstallLocked(string fullInstall, bool purgeConfig, string backupConfigToDir, Action<string> log)
+        {
             string recorded = GetRecordedInstallDir();
             bool registered = recorded == null || InstallFiles.SamePath(recorded, fullInstall);
 
             log("正在准备卸载 WordTeX：" + fullInstall);
-            StopRunningWordTeX(log);
+            StopRunningWordTeX(fullInstall, log);
 
-            string activeConfigDir = InstallFiles.ResolveDataDir(fullInstall) ?? Path.Combine(fullInstall, "config");
-            if (!string.IsNullOrWhiteSpace(backupConfigToDir) && Directory.Exists(activeConfigDir))
-            {
-                string destBackup = Path.GetFullPath(backupConfigToDir.Trim());
-                if (InstallFiles.SamePath(destBackup, activeConfigDir))
-                    throw new InvalidOperationException("备份目录不能是当前配置目录本身，请另选一个目录。");
-                Directory.CreateDirectory(destBackup);
-                foreach (string f in Directory.GetFiles(activeConfigDir, "*.json"))
-                {
-                    File.Copy(f, Path.Combine(destBackup, Path.GetFileName(f)), true);
-                }
-                log("已将配置数据备份迁移至：" + destBackup);
-            }
+            if (!string.IsNullOrWhiteSpace(backupConfigToDir))
+                InstallFiles.BackupConfig(fullInstall, backupConfigToDir, log);
 
             // Files first: when something is locked, the "Apps" entry stays so the user can try again
             string selfExe = Path.GetFullPath(Assembly.GetExecutingAssembly().Location);
@@ -907,30 +1029,24 @@ namespace WordTeXSetup
                 Registry.CurrentUser.DeleteSubKeyTree(RegAppKey, false);
             }
 
-            foreach (string name in new[] { "setup.log", "last_upgrade.json" })
-            {
-                try { File.Delete(Path.Combine(StateDir(), name)); } catch { }
-            }
-            InstallFiles.TryRemoveEmptyDir(StateDir());
+            try { InstallFiles.DeleteStateFiles(StateDir()); }
+            catch { }
 
             // Schedule deferred self-delete of Uninstall.exe via PowerShell + env vars so
             // paths with &, %, !, ^, (), spaces, or Chinese characters never break parsing.
             if (deleteSelf)
             {
-                string psCmd =
-                    "for ($i = 0; $i -lt 30 -and (Test-Path -LiteralPath $env:WTX_SELF_EXE); $i++) { " +
-                    "Start-Sleep -Milliseconds 500; " +
-                    "Remove-Item -LiteralPath $env:WTX_SELF_EXE -Force -ErrorAction SilentlyContinue }; " +
-                    "if ((Test-Path -LiteralPath $env:WTX_INSTALL_DIR) -and -not (Get-ChildItem -LiteralPath $env:WTX_INSTALL_DIR -Force -ErrorAction SilentlyContinue)) { Remove-Item -LiteralPath $env:WTX_INSTALL_DIR -Force -ErrorAction SilentlyContinue }";
                 var delPsi = new ProcessStartInfo
                 {
-                    FileName = "powershell.exe",
-                    Arguments = "-NoProfile -NonInteractive -WindowStyle Hidden -Command \"" + psCmd + "\"",
+                    FileName = PowerShellExe,
+                    Arguments = "-NoProfile -NonInteractive -WindowStyle Hidden -Command \"" + SelfDeleteCommand + "\"",
                     WorkingDirectory = Path.GetTempPath(),
                     UseShellExecute = false,
                     CreateNoWindow = true
                 };
+                delPsi.EnvironmentVariables["WTX_SELF_PID"] = Process.GetCurrentProcess().Id.ToString();
                 delPsi.EnvironmentVariables["WTX_SELF_EXE"] = selfExe;
+                delPsi.EnvironmentVariables["WTX_MANIFEST"] = Path.Combine(fullInstall, InstallFiles.ManifestName);
                 delPsi.EnvironmentVariables["WTX_INSTALL_DIR"] = fullInstall;
                 Process.Start(delPsi);
             }
@@ -1449,6 +1565,7 @@ namespace WordTeXSetup
         private bool _customExpanded;
         private bool _logExpanded;
         private bool _installFailed;
+        private bool _working; // files are being changed on a background thread, which ends with the window
         private bool _uninstallPurge;
         private bool _didLaunchNow;
         private bool _wantLaunchAfterInstall = true;
@@ -1550,6 +1667,18 @@ namespace WordTeXSetup
             BuildDonePage();
 
             ShowStep(0);
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            if (_working)
+            {
+                e.Cancel = true;
+                if (e.CloseReason == CloseReason.UserClosing)
+                    MessageBox.Show(this, (_uninstallMode ? "正在卸载" : "正在安装") + "，请等待完成后再关闭窗口。", Text,
+                        MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            base.OnFormClosing(e);
         }
 
         private int S(float dp)
@@ -1668,7 +1797,7 @@ namespace WordTeXSetup
 
                 _chkDesktop = new ModernCheckBox { Text = "创建桌面快捷方式", Checked = true, Palette = _p, BoxPx = S(15), GapPx = S(8), Font = GfxUtil.PxFont(S(12.5f), FontStyle.Regular) };
                 _chkStartMenu = new ModernCheckBox { Text = "创建开始菜单快捷方式", Checked = true, Palette = _p, BoxPx = S(15), GapPx = S(8), Font = GfxUtil.PxFont(S(12.5f), FontStyle.Regular) };
-                _chkAutostart = new ModernCheckBox { Text = "开机自动启动", Checked = true, Palette = _p, BoxPx = S(15), GapPx = S(8), Font = GfxUtil.PxFont(S(12.5f), FontStyle.Regular) };
+                _chkAutostart = new ModernCheckBox { Text = "开机自动启动", Checked = SetupCore.DefaultAutostart(), Palette = _p, BoxPx = S(15), GapPx = S(8), Font = GfxUtil.PxFont(S(12.5f), FontStyle.Regular) };
                 _chkLaunch = new ModernCheckBox { Text = "安装完成后启动", Checked = true, Palette = _p, BoxPx = S(15), GapPx = S(8), Font = GfxUtil.PxFont(S(12.5f), FontStyle.Regular) };
                 _pageMain.Controls.AddRange(new Control[] { _chkDesktop, _chkStartMenu, _chkAutostart, _chkLaunch });
 
@@ -2018,6 +2147,7 @@ namespace WordTeXSetup
             string req = _isStandalone ? "约需 180 MB" : "约需 30 MB";
             string avail = "";
             bool low = false;
+            bool shared = false;
             try
             {
                 string root = Path.GetPathRoot(Path.GetFullPath(raw));
@@ -2029,12 +2159,13 @@ namespace WordTeXSetup
                         double freeGb = di.AvailableFreeSpace / (1024.0 * 1024.0 * 1024.0);
                         low = di.AvailableFreeSpace < 300L * 1024L * 1024L;
                         avail = " · 可用 " + freeGb.ToString("0.0") + " GB";
+                        shared = InstallFiles.IsWritableByOthers(raw);
                     }
                 }
             }
             catch { }
-            _lblSpaceHint.Text = req + avail + " · 配置存放在安装目录 config 中";
-            _lblSpaceHint.ForeColor = low ? _p.Warning : _p.TextMuted;
+            _lblSpaceHint.Text = req + avail + (shared ? " · 注意：本机其他用户也能修改此目录" : " · 配置存放在安装目录 config 中");
+            _lblSpaceHint.ForeColor = low || shared ? _p.Warning : _p.TextMuted;
         }
 
         internal void SetDemoState(int step, bool customExpanded, bool logExpanded, int pct, string status)
@@ -2275,7 +2406,8 @@ namespace WordTeXSetup
                 return;
             }
             string mig = (_txtMigrateDir.ValueText ?? "").Trim();
-            if (mig.Length > 0 && !Directory.Exists(mig) && !File.Exists(mig))
+            bool migOffline = mig.Length > 0 && !Directory.Exists(mig) && !File.Exists(mig);
+            if (migOffline && mig != _autoMigrateDir) // the location of a detected directory is carried over
             {
                 MessageBox.Show(this, "旧配置目录不存在：\n" + mig + "\n\n请重新选择，或清空该项。", "迁移旧配置", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
@@ -2284,7 +2416,8 @@ namespace WordTeXSetup
             {
                 var answer = MessageBox.Show(this,
                     "将安装到新目录：\n" + target + "\n\n" +
-                    (mig.Length > 0 ? "旧配置来源：\n" + mig : "未选择迁移旧配置。") + "\n\n" +
+                    (mig.Length > 0 ? "旧配置来源：\n" + mig : "未选择迁移旧配置。") +
+                    (migOffline ? "\n（当前不可用，将保留它的位置，恢复后即可使用）" : "") + "\n\n" +
                     "原来的版本位于：\n" + previous + "\n\n" +
                     "安装成功后，是否删除旧目录中的程序文件？\n" +
                     "选“否”则原样保留；选“是”也会保留其中的配置和其他文件。",
@@ -2311,21 +2444,28 @@ namespace WordTeXSetup
             ShowStep(1);
             UpdateProgress(2, "正在准备…");
 
+            _working = true;
             try
             {
                 await Task.Run(() =>
                 {
-                    SetupCore.PerformInstall(target, mig, desk, menu, auto, AppendLog, false, UpdateProgress);
+                    using (InstallFiles.AcquireLock(target, 2000))
+                        SetupCore.PerformInstall(target, mig, desk, menu, auto, AppendLog, false, UpdateProgress);
                     if (!removePrevious) return;
                     try
                     {
-                        var left = InstallFiles.RemoveProgramFiles(previous, false, null, AppendLog);
-                        AppendLog(left.Count == 0
-                            ? "已删除旧目录中的程序文件：" + previous
-                            : "旧目录中有 " + left.Count + " 个文件被占用，未能删除：" + previous);
+                        using (InstallFiles.AcquireLock(previous, 2000))
+                        {
+                            SetupCore.StopRunningWordTeX(previous, AppendLog);
+                            var left = InstallFiles.RemoveProgramFiles(previous, false, null, AppendLog);
+                            AppendLog(left.Count == 0
+                                ? "已删除旧目录中的程序文件：" + previous
+                                : "旧目录中有 " + left.Count + " 个文件被占用，未能删除：" + previous);
+                        }
                     }
                     catch (Exception ex) { AppendLog("清理旧目录失败：" + ex.Message); }
                 });
+                _working = false;
                 _doneSub.Text = target;
                 _btnDonePrimary.Text = _wantLaunchAfterInstall ? "立即启动" : "完成";
                 _btnDoneSecondary.Visible = _wantLaunchAfterInstall;
@@ -2333,6 +2473,7 @@ namespace WordTeXSetup
             }
             catch (Exception ex)
             {
+                _working = false;
                 _installFailed = true;
                 _progBar.ErrorState = true;
                 _progBar.Invalidate();
@@ -2362,19 +2503,22 @@ namespace WordTeXSetup
             ShowStep(1);
             UpdateProgress(20, "正在停止进程…");
 
+            _working = true;
             try
             {
                 await Task.Run(() =>
                 {
                     UpdateProgress(55, "正在移除文件…");
-                    SetupCore.PerformUninstall(target, purge, backup, AppendLog);
+                    SetupCore.PerformUninstall(target, purge, backup, AppendLog, 2000);
                     UpdateProgress(100, "卸载完成");
                 });
+                _working = false;
                 _doneSub.Text = purge ? "程序与配置文件均已清除" : "程序已移除，配置文件已保留";
                 ShowStep(2);
             }
             catch (Exception ex)
             {
+                _working = false;
                 _installFailed = true;
                 _progBar.ErrorState = true;
                 _progBar.Invalidate();
@@ -2416,6 +2560,7 @@ namespace WordTeXSetup
         [STAThread]
         private static int Main(string[] args)
         {
+            SetupCore.UseSystemDllsOnly();
             string exeName = Path.GetFileNameWithoutExtension(Assembly.GetExecutingAssembly().Location) ?? "";
             bool isUninstall = exeName.IndexOf("uninstall", StringComparison.OrdinalIgnoreCase) >= 0
                 || args.Any(a => string.Equals(a, "--uninstall", StringComparison.OrdinalIgnoreCase) || string.Equals(a, "/uninstall", StringComparison.OrdinalIgnoreCase));
@@ -2436,10 +2581,15 @@ namespace WordTeXSetup
                 {
                     if (isUninstall)
                     {
-                        SetupCore.PerformUninstall(argInstallDir, purgeConfig, argBackupTo, Console.WriteLine);
+                        SetupCore.PerformUninstall(argInstallDir, purgeConfig, argBackupTo, Console.WriteLine, InstallFiles.SilentLockWaitMs);
                         return 0;
                     }
-                    return SetupCore.RunSilentInstall(argInstallDir, argMigrateFrom, !noShortcuts, !noAutostart, !noLaunch, keepDataLocation);
+                    return SetupCore.RunSilentInstall(argInstallDir, argMigrateFrom, !noShortcuts,
+                        !noAutostart && SetupCore.DefaultAutostart(), !noLaunch, keepDataLocation);
+                }
+                catch (InstallBusyException ex)
+                {
+                    return SetupCore.ReportBusy(ex);
                 }
                 catch (Exception ex)
                 {

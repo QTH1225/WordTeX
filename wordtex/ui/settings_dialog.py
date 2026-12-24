@@ -112,6 +112,7 @@ class SettingsDialog(
         usage_store: Optional[WordTeXUsageStore] = None,
         auto_persist: bool = True,
         on_notify_cb: Optional[Callable[[str, str], None]] = None,
+        on_update_checked_cb: Optional[Callable[[UpdateCheckResult], None]] = None,
     ) -> None:
         super().__init__(parent)
         self._lang: str = normalize_language(getattr(config, "language", DEFAULT_LANGUAGE))
@@ -134,6 +135,7 @@ class SettingsDialog(
         self._on_download_update_cb = on_download_update_cb
         self._on_launch_upgrade_cb = on_launch_upgrade_cb
         self._on_notify_cb = on_notify_cb
+        self._on_update_checked_cb = on_update_checked_cb
         self._dismissed: bool = False  # closed by the user (background downloads keep running)
         # When False, neither `config.json` nor the autostart registry entry is written
         self._auto_persist: bool = auto_persist
@@ -151,7 +153,7 @@ class SettingsDialog(
 
         # In-app update state
         self._update_signals = _UpdateSignals(self)
-        self._update_signals.check_done.connect(self._on_update_check_done)
+        self._update_signals.check_done.connect(self._on_manual_check_done)
         self._update_signals.dl_progress.connect(self._on_update_download_progress)
         self._update_signals.dl_status.connect(self._on_update_status_text)
         self._update_signals.dl_done.connect(self._on_update_download_done)
@@ -435,7 +437,8 @@ class SettingsDialog(
             self._loading_ui = was_loading
 
     def apply_pending_update(self, res: UpdateCheckResult) -> None:
-        if self._update_state in ("downloading", "ready"):
+        # A running manual check brings its own, newer result
+        if self._update_state in ("checking", "downloading", "ready"):
             return
         self._on_update_check_done(res)
 

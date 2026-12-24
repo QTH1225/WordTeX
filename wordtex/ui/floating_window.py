@@ -63,6 +63,7 @@ class WordTeXPopup(QWidget):
     formula_submitted = pyqtSignal(str, str, object)  # (latex, mode, EditSessionContext|None)
     xref_selected = pyqtSignal(object)                # opaque cross-reference id, handed back to `WordBridge` as is
     literal_backslash_triggered = pyqtSignal()
+    literal_dollar_triggered = pyqtSignal()
     popup_cancelled = pyqtSignal()
 
     CARD_WIDTH = 460
@@ -269,6 +270,7 @@ class WordTeXPopup(QWidget):
         self.editor.submit_requested.connect(self._on_editor_submit)
         self.editor.cancel_requested.connect(self.cancel_and_close)
         self.editor.literal_backslash_requested.connect(self._on_literal_backslash)
+        self.editor.literal_dollar_requested.connect(self._on_literal_dollar)
 
     def _populate_layout_in_order(self, above_caret: bool) -> None:
         """Arrange internal widgets so `input_zone` is ALWAYS adjacent to the Word cursor:
@@ -608,6 +610,7 @@ class WordTeXPopup(QWidget):
         opened_via_backslash: bool = False,
         edit_ctx: Optional[EditSessionContext] = None,
         phys_line_h: int = 28,
+        opened_via_dollar: bool = False,
     ) -> None:
         self._edit_ctx = edit_ctx
         self._session_xref_items = None
@@ -618,6 +621,7 @@ class WordTeXPopup(QWidget):
             self.mode_badge.setProperty("reedit", "true")
             initial_text = edit_ctx.original_latex
             opened_via_backslash = False
+            opened_via_dollar = False
         else:
             self.mode_badge.setText("∑")
             self.mode_badge.setFont(make_ui_font(13, QFont.Bold))
@@ -630,6 +634,8 @@ class WordTeXPopup(QWidget):
             self._default_hint_key = "popup.hint_draft"
         elif opened_via_backslash:
             self._default_hint_key = "popup.hint_backslash"
+        elif opened_via_dollar:
+            self._default_hint_key = "popup.hint_dollar"
         else:
             self._default_hint_key = "popup.hint_default"
         self._default_hint_text = self._tr(self._default_hint_key)
@@ -661,6 +667,7 @@ class WordTeXPopup(QWidget):
             initial_text=initial_text,
             opened_via_backslash=opened_via_backslash,
             select_all=(edit_ctx is not None),
+            opened_via_dollar=opened_via_dollar,
         )
         self._sync_card_height_and_position(initial=True)
 
@@ -1036,13 +1043,29 @@ class WordTeXPopup(QWidget):
         super().keyPressEvent(event)
 
     def _build_xref_candidates(self, token: str) -> List[CompletionItem]:
-        """Once `\\ref` or `\\eqref` is fully typed, list the numbered equations of the active document.
+        """Once `\\ref` or `\\eqref` is fully typed, list the numbered equations of the active document;
+        a number after it (`\\ref3`, `\\eqref(1-2)`) narrows the list, exact matches first.
         The document scan runs on the UI thread, so its result is kept for the popup session."""
-        if self._xref_provider_cb is None or token.lower() not in ("\\ref", "\\eqref"):
+        m_ref = re.match(r"\\(?:eq)?ref(?![A-Za-z])", token, re.IGNORECASE)
+        if self._xref_provider_cb is None or m_ref is None:
             return []
-        if self._session_xref_items is not None:
-            return self._session_xref_items
-        self._session_xref_items = []
+        if self._session_xref_items is None:
+            self._session_xref_items = []  # also while scanning: Word calls may deliver more keystrokes
+            self._session_xref_items = self._scan_xref_items()
+        items = self._session_xref_items
+        number = token[m_ref.end() :].lower()
+        wanted = number.strip("()[]")
+        if not wanted:
+            return items
+        labels = [it.trigger.split(" ", 1)[1].strip("()[]").lower() for it in items]
+        exact = [it for it, label in zip(items, labels) if label == wanted]
+        if number.endswith((")", "]")):
+            return exact
+        return exact + [
+            it for it, label in zip(items, labels) if label != wanted and label.startswith(wanted)
+        ]
+
+    def _scan_xref_items(self) -> List[CompletionItem]:
         try:
             entries = self._xref_provider_cb()
         except Exception:
@@ -1065,7 +1088,6 @@ class WordTeXPopup(QWidget):
                     action_payload=xref_id,
                 )
             )
-        self._session_xref_items = items
         return items
 
     def _build_special_candidates(self, token: str) -> List[CompletionItem]:
@@ -1074,9 +1096,12 @@ class WordTeXPopup(QWidget):
         t_low = token.lower()
         items: List[CompletionItem] = []
 
-        # 1. `\fav`: Pinned favorite formulas
+        # 1. `\fav`: Pinned favorite formulas; `\favN` means exactly number N
         if len(t_low) >= 3 and ("\\fav".startswith(t_low) or t_low.startswith("\\fav")):
+            wanted = t_low[len("\\fav") :]
             for idx, fav_tex in enumerate(self.usage_store.pinned_formulas):
+                if wanted and wanted != str(idx + 1):
+                    continue
                 short = fav_tex if len(fav_tex) <= 40 else (fav_tex[:39] + "…")
                 items.append(
                     CompletionItem(
@@ -1143,7 +1168,8 @@ class WordTeXPopup(QWidget):
         special_items = self._build_special_candidates(token)
         usage_map = self.usage_store.command_usage if self.usage_store is not None else None
         matches = search_completions(token, self.catalog, limit=12, usage_counts=usage_map)
-        combined = (special_items + matches)[:12] if special_items else matches
+        # Only catalog matches are capped: every numbered equation and favorite must stay reachable
+        combined = special_items + matches[: max(0, 12 - len(special_items))]
         self._set_completion_visible(combined)
         self._sync_card_height_and_position()
 
@@ -1169,10 +1195,16 @@ class WordTeXPopup(QWidget):
         if self.usage_store is not None and not item.action_kind:
             self.usage_store.record_completion(item.trigger, persist=False)
 
-        self.editor.apply_completion_snippet(start_idx, end_idx, item.snippet)
+        self._insert_completion(item, start_idx, end_idx)
         self._sync_card_height_and_position()
         if self.isVisible():
             self.editor.setFocus(Qt.OtherFocusReason)
+
+    def _insert_completion(self, item: CompletionItem, start_idx: int, end_idx: int) -> None:
+        if item.action_kind in ("fav", "draft"):
+            self.editor.insert_literal_text(start_idx, end_idx, item.snippet)
+        else:
+            self.editor.apply_completion_snippet(start_idx, end_idx, item.snippet)
 
     def _on_text_changed(self, _text: str) -> None:
         # Read the editor: after an instant macro expansion Qt still reports the pre-expansion text
@@ -1260,14 +1292,16 @@ class WordTeXPopup(QWidget):
                     return
                 token, start_idx, end_idx = self.editor.get_active_backslash_token()
                 if token and start_idx >= 0:
-                    has_holes = bool(re.search(r"\$(?:[1-9]|\{[1-9])", chosen.snippet))
+                    has_holes = chosen.action_kind not in ("fav", "draft") and bool(
+                        re.search(r"\$(?:[1-9]|\{[1-9])", chosen.snippet)
+                    )
                     if not has_holes:
                         # Zero-hole command or shorthand (e.g. `\sumi` -> `\sum_{i=1}^{n}`, `\limn`, `\alpha`):
                         # auto-expand into editor and submit immediately in one keystroke!
                         if chosen.snippet != token:
                             if self.usage_store is not None and not chosen.action_kind:
                                 self.usage_store.record_completion(chosen.trigger, persist=False)
-                            self.editor.apply_completion_snippet(start_idx, end_idx, chosen.snippet)
+                            self._insert_completion(chosen, start_idx, end_idx)
                     elif (
                         token != chosen.trigger
                         or chosen.trigger not in self._BARE_VALID_OPERATORS
@@ -1300,10 +1334,17 @@ class WordTeXPopup(QWidget):
         )
 
     def _on_literal_backslash(self) -> None:
+        self._dismiss_for_literal()
+        self.literal_backslash_triggered.emit()
+
+    def _on_literal_dollar(self) -> None:
+        self._dismiss_for_literal()
+        self.literal_dollar_triggered.emit()
+
+    def _dismiss_for_literal(self) -> None:
         self._set_completion_visible([])
         self._edit_ctx = None
         self.hide()
-        self.literal_backslash_triggered.emit()
 
     def cancel_and_close(self) -> None:
         self._capture_unsaved_draft_before_dismiss()

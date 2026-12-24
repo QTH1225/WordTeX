@@ -120,10 +120,22 @@ def test_preview_diag_and_updater_localization():
         r"\SI 缺少花括号参数",
         r"百分号请写成 \%，单独的 % 会注释掉后面的内容",
         "LaTeX 公式内容为空",
+        "数组列格式无效，p 后面缺少花括号参数",
+        "数组列格式 p{...} 中的内容无法插入 Word，请直接写在单元格里",
+        "数组列格式无效，不支持 x，请使用 l、c、r 和 |",
+        "数组列数过多，最多 64 列",
+        "数组列格式缺少右花括号",
+        "公式过长（展开宏后超过 50000 个字符），请拆分后再插入",
+        r"公式内不能定义宏（\newcommand），请在设置的宏页面中添加",
     ]
     for err in errors:
         en = localize_preview_error(err, "en_US")
         assert en and not _CJK_RE.search(en), f"CJK leaked in preview error: {err!r} -> {en!r}"
+    assert "50000" in localize_preview_error("公式过长（展开宏后超过 50000 个字符），请拆分后再插入", "en_US")
+    assert r"\newcommand" in localize_preview_error(
+        r"公式内不能定义宏（\newcommand），请在设置的宏页面中添加", "en_US"
+    )
+    assert "64" in localize_preview_error("数组列数过多，最多 64 列", "en_US")
 
     rows = [
         ("全局键盘监听钩子 (WH_KEYBOARD_LL)", "运行正常（自动保活已开启）", True),
@@ -144,9 +156,18 @@ def test_preview_diag_and_updater_localization():
         "无法连接到 GitHub 服务器，请检查网络连接或系统代理。",
         "正在校验安装包 SHA-256 完整性...",
         "已取消下载更新。",
+        "检查更新失败，请稍后再试。",
+        "服务器返回的内容过大，已停止接收",
+        "连接提前中断，内容不完整",
+        "安装包大小与发布信息不符，已停止下载",
+        "安装包在下载后发生了变化或无法读取，未通过 SHA-256 复核，已取消升级。请重新下载。",
+        "无法获取 SHA-256 校验文件，已中止升级以保障安全：服务器返回的内容过大，已停止接收",
     ):
         en_msg = localize_updater_message(msg, "en_US")
         assert en_msg and not _CJK_RE.search(en_msg), f"CJK leaked in updater msg: {msg!r} -> {en_msg!r}"
+
+    assert "$" in tr("general.trigger_subtitle", "zh_CN") and "$" in tr("general.trigger_subtitle", "en_US")
+    assert "隐藏" in tr("diag.report_copied", "zh_CN") and "redacted" in tr("diag.report_copied", "en_US")
 
 
 def test_settings_dialog_live_language_switch(qapp):
@@ -284,6 +305,16 @@ def test_popup_live_language_switch(qapp):
         assert popup.btn_numbered.text() == "Ctrl+Shift+Enter #"
         assert not _CJK_RE.search(popup.hint_lbl.text())
         assert not _CJK_RE.search(popup.btn_pin.toolTip())
+
+        # Dollar trigger hint localizes cleanly in both languages
+        popup._default_hint_key = "popup.hint_dollar"
+        popup._retranslate_ui()
+        assert popup.hint_lbl.text() == "Tab · $$ Literal · Esc"
+        cfg.language = "zh_CN"
+        popup.apply_config(cfg)
+        assert popup.hint_lbl.text() == "Tab 补全 · $$ 原字 · Esc"
+        cfg.language = "en_US"
+        popup.apply_config(cfg)
 
         # Re-edit badge localizes cleanly
         edit_ctx = EditSessionContext(

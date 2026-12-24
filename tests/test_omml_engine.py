@@ -321,3 +321,266 @@ def test_builtin_python_mml2omml_fallback_works_without_office():
         assert len(list(root.iter(f"{{{M_NS}}}phant"))) == 0
         joined = "".join((mt.text or "") for mt in root.iter(f"{{{M_NS}}}t"))
         assert "\\" not in joined
+
+
+def _omml(use_fallback_only, tex, **kwargs):
+    return OMMLEngine(use_fallback_only=use_fallback_only).latex_to_omml_element(tex, **kwargs)
+
+
+def _math_text(root):
+    from wordtex.omml_engine import M_NS
+
+    text = "".join(mt.text or "" for mt in root.iter(f"{{{M_NS}}}t"))
+    return "".join(ch for ch in text if ch not in "\u2061\u2009")
+
+
+def _count(root, tag):
+    from wordtex.omml_engine import M_NS
+
+    return len(list(root.iter(f"{{{M_NS}}}{tag}")))
+
+
+@pytest.mark.parametrize("use_fallback_only", ENGINE_MODES)
+def test_math_class_commands_keep_their_content(use_fallback_only):
+    for tex, expected in (
+        (r"a\mathrel{=}b", "a=b"),
+        (r"a\mathbin{+}b", "a+b"),
+        (r"\mathop{x}", "x"),
+        (r"\mathord{x}\mathpunct{;}y", "x;y"),
+        (r"a\mathrel{\mathop{:}}=b", "a:=b"),
+        (r"a\mathbin{\frac{1}{2}}b", "a12b"),
+        (r"\mathop{\arg\max}_x f", "argmaxxf"),
+    ):
+        for display in (False, True):
+            assert _math_text(_omml(use_fallback_only, tex, display=display)) == expected, tex
+
+    # The stylesheet turns the two brackets into a native delimiter object
+    fenced = _omml(use_fallback_only, r"\mathopen{(}x\mathclose{)}")
+    assert _math_text(fenced) == "(x)" or (_count(fenced, "d") == 1 and _math_text(fenced) == "x")
+
+    # Only \mathop takes its limits below, and only in display style
+    assert _count(_omml(use_fallback_only, r"\mathop{\arg\max}_x f", display=True), "limLow") == 1
+    assert _count(_omml(use_fallback_only, r"\mathop{\arg\max}_x f"), "sSub") == 1
+    assert _count(_omml(use_fallback_only, r"a \mathrel{R}_x b", display=True), "sSub") == 1
+
+
+def test_chemistry_and_number_shorthand_parsing():
+    ce = OMMLEngine._format_ce_chemistry
+    h2o = r"\mathrm{H}_{2}\mathrm{O}"
+    for tex, expected in {
+        "CuSO4.5H2O": rf"\mathrm{{CuSO}}_{{4}} \cdot 5{h2o}",
+        "KCr(SO4)2*12H2O": rf"\mathrm{{KCr}}(\mathrm{{SO}}_{{4}})_{{2}} \cdot 12{h2o}",
+        "CaSO4.0.5H2O": rf"\mathrm{{CaSO}}_{{4}} \cdot 0.5{h2o}",
+        "0.5O2": r"0.5\mathrm{O}_{2}",
+        "^14C": r"{}^{14}\mathrm{C}",
+        "^227_90Th+": r"{}^{227}_{90}\mathrm{Th}^{+}",
+        "A->B": r"\mathrm{A} \longrightarrow \mathrm{B}",
+        "2H2+O2->2H2O": rf"2\mathrm{{H}}_{{2}}+\mathrm{{O}}_{{2}} \longrightarrow 2{h2o}",
+        "A<=>B": r"\mathrm{A} \rightleftharpoons \mathrm{B}",
+        "A->[x][y]B": r"\mathrm{A} \underset{\mathrm{y}}{\overset{\mathrm{x}}{\longrightarrow}} \mathrm{B}",
+        "A --> B": r"\mathrm{A} \longrightarrow \mathrm{B}",
+        "O^2-->X": r"\mathrm{O}^{2-} \longrightarrow \mathrm{X}",
+        "CH3-CH3": r"\mathrm{CH}_{3}\text{-}\mathrm{CH}_{3}",
+    }.items():
+        assert ce(tex) == expected, tex
+
+    number = OMMLEngine._format_si_number
+    assert number(".5e3") == r".5 \times 10^{3}"
+    assert number("-.5e-3") == r"-.5 \times 10^{-3}"
+    assert number("5.e3") == r"5. \times 10^{3}"
+    assert number(".5") == ".5"
+
+
+@pytest.mark.parametrize("use_fallback_only", ENGINE_MODES)
+def test_chemistry_and_number_shorthand_in_omml(use_fallback_only):
+    for tex, expected in (
+        (r"\ce{CuSO4.5H2O}", "CuSO4·5H2O"),
+        (r"\ce{2H2+O2->2H2O}", "2H2+O2⟶2H2O"),
+        (r"\num{.5e3}", ".5×103"),
+    ):
+        assert _math_text(_omml(use_fallback_only, tex)) == expected
+    isotope = _omml(use_fallback_only, r"\ce{^14C}")
+    assert [_math_text(el) for el in isotope.iter("{*}sup")] == ["14"]
+
+
+def _decompile(body):
+    from wordtex.omml_engine import M_NS, W_NS
+
+    return OMMLEngine.omml_to_latex_fallback(
+        f'<w:p xmlns:m="{M_NS}" xmlns:w="{W_NS}"><m:oMath>{body}</m:oMath></w:p>'
+    )
+
+
+def test_decompiler_skips_tracked_deletions():
+    def run(text):
+        return f"<m:r><m:t>{text}</m:t></m:r>"
+
+    assert _decompile(f"<w:del>{run('OLD')}</w:del><w:ins>{run('NEW')}</w:ins>") == "NEW"
+    assert _decompile(f"<w:moveFrom>{run('a')}</w:moveFrom>{run('b')}<w:moveTo>{run('a')}</w:moveTo>") == "ba"
+    # Nested in a structure, and helpers that measure the visible text must not count it either
+    nested = f'<m:acc><m:accPr/><m:e>{run("x")}<w:del>{run("yz")}</w:del></m:e></m:acc>'
+    assert _decompile(nested) == r"\hat{x}"
+    assert _decompile(f"<w:del>{run('OLD')}</w:del>") is None
+
+
+def test_preview_keeps_inline_math_that_looks_like_a_snippet_stop(monkeypatch):
+    from wordtex import preview_renderer
+
+    for tex in (r"\text{$1<x$}", r"\text{if $0<x$ or $5$}", r"\text{$10$}"):
+        assert preview_renderer.heal_incomplete_latex(tex, snippet_placeholders=False) == tex
+    # Completion snippets keep their placeholders by default
+    assert preview_renderer.heal_incomplete_latex(r"\frac{$1}{${2:x}}$0") == r"\frac{□}{x}"
+
+    # The renderer hands the formula to the parser exactly as insertion does
+    parsed = []
+
+    def spy(latex, **_kwargs):
+        parsed.append(latex)
+        raise ValueError
+
+    monkeypatch.setattr(OMMLEngine, "latex_to_mathml", spy)
+    preview_renderer.render_latex_preview_image(r"\text{$1<x$}")
+    assert parsed == [r"\text{$1<x$}"]
+
+
+@pytest.mark.parametrize("use_fallback_only", ENGINE_MODES)
+def test_decompiler_keeps_fraction_kind_double_struck_and_phantom(use_fallback_only):
+    eng = OMMLEngine(use_fallback_only=use_fallback_only)
+
+    def back(tex):
+        return eng.omml_to_latex_fallback(eng.build_word_openxml(tex, embed_metadata=False))
+
+    for tex, expected in (
+        ("a/b", "a/b"),
+        (r"\frac{a}{b}", r"\frac{a}{b}"),
+        (r"{a \atop b}", r"{a \atop b}"),
+        (r"\left[{a \atop b}\right]", r"\left[ {a \atop b} \right]"),
+        (r"\binom{n}{k}", r"\binom{n}{k}"),
+        (r"\binom{n}{\binom{a}{b}}", r"\binom{n}{\binom{a}{b}}"),
+        (r"\mathbb{1}", r"\mathbb{1}"),
+        (r"\phantom{x}y", r"\phantom{x}y"),
+    ):
+        assert back(tex) == expected, tex
+        assert back(expected) == expected, tex
+    for font in ("mathbb", "mathfrak", "mathsf"):
+        # The built-in converter writes one run per letter
+        assert back(rf"\{font}{{RC}}") in (rf"\{font}{{RC}}", rf"\{font}{{R}}\{font}{{C}}")
+
+
+def test_decompiler_reads_word_linear_fractions_and_phantoms():
+    def run(text):
+        return f"<m:r><m:t>{text}</m:t></m:r>"
+
+    linear = (
+        f'<m:f><m:fPr><m:type m:val="lin"/></m:fPr><m:num>{run("a+b")}</m:num><m:den>{run("c")}</m:den></m:f>'
+    )
+    assert _decompile(linear) == "{a+b}/c"
+
+    def phantom(props):
+        return _decompile(f'<m:phant><m:phantPr>{props}</m:phantPr><m:e>{run("x")}</m:e></m:phant>{run("y")}')
+
+    hidden = '<m:show m:val="0"/>'
+    assert phantom(hidden) == r"\phantom{x}y"
+    assert phantom(hidden + '<m:zeroWid m:val="1"/>') == r"\vphantom{x}y"
+    assert phantom(hidden + "<m:zeroAsc/><m:zeroDesc/>") == r"\hphantom{x}y"
+    assert phantom("<m:zeroAsc/>") == "xy"  # a "smash" is visible
+
+
+@pytest.mark.parametrize("use_fallback_only", ENGINE_MODES)
+def test_big_operators_and_starred_operatorname_place_limits(use_fallback_only):
+    from wordtex.omml_engine import M_NS
+
+    def nary(tex, **kwargs):
+        root = _omml(use_fallback_only, tex, **kwargs)
+        ops = list(root.iter(f"{{{M_NS}}}nary"))
+        assert len(ops) == 1, tex
+        props = {name: ops[0].find(f"{{{M_NS}}}naryPr/{{{M_NS}}}{name}") for name in ("chr", "limLoc")}
+        return [el.get(f"{{{M_NS}}}val") if el is not None else None for el in props.values()], ops[0]
+
+    for name, char in {
+        "bigoplus": "⨁", "bigotimes": "⨂", "bigodot": "⨀", "biguplus": "⨄", "bigsqcup": "⨆", "bigvee": "⋁",
+        "bigwedge": "⋀", "bigcap": "⋂", "bigcup": "⋃", "coprod": "∐", "sum": "∑", "prod": "∏",
+    }.items():
+        props, op = nary(rf"\{name}_a^b x", display=True)
+        assert props == [char, "undOvr"], name
+        assert [_math_text(op.find(f"{{{M_NS}}}{part}")) for part in ("sub", "sup")] == ["a", "b"]
+        assert nary(rf"\{name}_a x", display=True)[0] == [char, "undOvr"], name
+        assert nary(rf"\{name}_a^b x")[0] == [char, "subSup"], name
+        assert nary(rf"\{name}^b x", display=True)[0] == [char, "undOvr"], name
+        # Explicit placement wins over the mode
+        assert nary(rf"\{name}\nolimits_a x", display=True)[0] == [char, "subSup"], name
+        assert nary(rf"\{name}\limits_a x")[0] == [char, "undOvr"], name
+        # Inline with display style: limits stacked around the operator
+        stacked = _omml(use_fallback_only, rf"\{name}_a^b x", display_math_style=True)
+        assert (_count(stacked, "limLow"), _count(stacked, "limUpp")) == (1, 1), name
+
+    for tex in (r"x_\bigoplus^2", r"x_\sum^2"):  # the superscript is not the operand of the operator
+        script = _omml(use_fallback_only, tex)
+        assert _math_text(next(script.iter(f"{{{M_NS}}}sSubSup")).find(f"{{{M_NS}}}sup")) == "2", tex
+
+    for tex in (r"\operatorname*{foo}_x y", r"\operatorname*{arg\,foo}_x y", r"\operatorname*{\mathbf{F}}_x y"):
+        shown = _omml(use_fallback_only, tex, display=True)
+        assert (_count(shown, "limLow"), _count(shown, "sSub")) == (1, 0), tex
+        inline = _omml(use_fallback_only, tex)
+        assert (_count(inline, "limLow"), _count(inline, "sSub")) == (0, 1), tex
+    # The unstarred form keeps a side subscript everywhere
+    assert _count(_omml(use_fallback_only, r"\operatorname{foo}_x y", display=True), "sSub") == 1
+
+
+@pytest.mark.parametrize("use_fallback_only", ENGINE_MODES)
+def test_text_commands_keep_their_style(use_fallback_only):
+    from wordtex.omml_engine import M_NS, W_NS
+
+    def style(tex):
+        runs = [
+            r for r in _omml(use_fallback_only, tex).iter(f"{{{M_NS}}}r")
+            if "a" in (r.findtext(f"{{{M_NS}}}t") or "")
+        ]
+        assert len(runs) == 1, tex
+        assert runs[0].findtext(f"{{{M_NS}}}t") == "a", tex
+        pr = runs[0].find(f"{{{M_NS}}}rPr")
+        assert pr.find(f"{{{M_NS}}}nor") is not None, tex
+        scr, sty = (
+            el.get(f"{{{M_NS}}}val") if (el := pr.find(f"{{{M_NS}}}{name}")) is not None else None
+            for name in ("scr", "sty")
+        )
+        order = [el.tag.split("}")[1] for el in runs[0].find(f"{{{W_NS}}}rPr")]
+        return scr, sty, [name for name in order if name in ("rFonts", "b", "i")]
+
+    assert style(r"\text{x}\text{ }\textbf{a}") == (None, "b", ["rFonts", "b"])
+    assert style(r"\textit{a}\text{x}") == (None, "i", ["rFonts", "i"])
+    assert style(r"\text{x \emph{a} y}") == (None, "i", ["rFonts", "i"])
+    assert style(r"\texttt{a}") == ("monospace", "p", ["rFonts"])
+    assert style(r"\textsf{a}") == ("sans-serif", "p", ["rFonts"])
+    assert style(r"\text{a}") == (None, None, ["rFonts"])
+    assert style(r"\textrm{a}")[:2] == (None, None)
+
+
+@pytest.mark.parametrize("use_fallback_only", ENGINE_MODES)
+def test_dfrac_enlarges_only_its_own_parts(use_fallback_only):
+    from wordtex.omml_engine import M_NS, W_NS
+
+    def sizes(tex):
+        found = {}
+        for r in _omml(use_fallback_only, tex, font_size_pt=12.0).iter(f"{{{M_NS}}}r"):
+            half_pt = r.find(f"{{{W_NS}}}rPr/{{{W_NS}}}sz").get(f"{{{W_NS}}}val")
+            found.update(dict.fromkeys(r.findtext(f"{{{M_NS}}}t"), half_pt))
+        assert "\u2064" not in found
+        return found
+
+    assert sizes(r"\frac{\dfrac{a}{b}}{c}") == {"a": "34", "b": "34", "c": "24"}
+    assert sizes(r"\frac{c}{\dfrac{a}{b}}") == {"a": "34", "b": "34", "c": "24"}
+    assert sizes(r"\frac{x_{\dfrac{a}{b}}}{c}") == {"x": "24", "a": "34", "b": "34", "c": "24"}
+    assert sizes(r"\dfrac{\dfrac{a}{b}}{c}") == {"a": "34", "b": "34", "c": "34"}
+    # Word shrinks the inner fraction by itself, relative to the size of the enclosing \dfrac
+    assert sizes(r"\dfrac{\frac{a}{b}}{c}") == {"a": "34", "b": "34", "c": "34"}
+
+
+def test_preview_shows_math_class_content():
+    from wordtex.omml_engine import MML_NS
+
+    for tex, expected in ((r"a\mathrel{=}b", "a=b"), (r"\mathop{\arg\max}_x f", "argmaxxf")):
+        root = OMMLEngine.latex_to_mathml(tex)
+        # The preview draws only the direct text of token elements
+        assert not [el for el in root.iter(f"{{{MML_NS}}}mo", f"{{{MML_NS}}}mi") if len(el)]
+        assert "".join(root.itertext()).replace("\u2009", "") == expected

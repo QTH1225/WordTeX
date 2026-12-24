@@ -12,7 +12,7 @@ import unicodedata
 import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Dict, Iterator, List, NamedTuple, Optional, Tuple
+from typing import Callable, Dict, Iterator, List, NamedTuple, Optional, Tuple
 
 import lxml.etree as ET
 import pythoncom
@@ -48,6 +48,16 @@ WTX_FINGERPRINT_SUFFIX = "_FP"
 XREF_PENDING_PREFIX = "pending:"
 # How long the user may take to confirm a whole-document conversion
 BATCH_CONFIRM_TTL_S = 300.0
+# RPC_E_CALL_REJECTED and RPC_E_SERVERCALL_RETRYLATER: Word was busy and did not run the call
+_BUSY_HRESULTS = frozenset((-2147418111, -2147417846))
+# Total time one edit may wait for a busy Word while closing; this blocks the UI thread
+CLOSE_RETRY_S = 0.6
+CLOSE_RETRY_STEP_S = 0.05
+# How often settings that could not be restored in that time are tried again
+PENDING_CLEANUP_MS = 2000
+WORD_BUSY_TEXT = "Word 正忙或暂时无法访问，文档未作改动，请稍后重试"
+NO_DOCUMENT_TEXT = "未检测到已打开的 Word / WPS 文档，或无法确认当前窗口对应的文档"
+GA_ROOT = 2
 
 # Word constants
 WD_OMATH_DISPLAY = 0
@@ -86,6 +96,7 @@ _DISPLAY_DOLLAR_RE = re.compile(r"(?<!\\)\$\$(.+?)(?<!\\)\$\$", re.DOTALL)
 _DISPLAY_BRACKET_RE = re.compile(r"\\\[(.+?)\\\]", re.DOTALL)
 _TEXT_COMMAND_RE = re.compile(r"\\(?:text|textrm|textbf|textit|mbox|hbox|tag)\*?\s*\{[^{}]*\}")
 _CJK_RE = re.compile(r"[\u3400-\u9fff]")
+_CJK_PUNCT_RE = re.compile("[，。；：、！？“”《》【】]")
 
 
 def _is_display_math_body(inner: str, after_stray: bool = False) -> bool:
@@ -103,9 +114,29 @@ def _is_display_math_body(inner: str, after_stray: bool = False) -> bool:
     return not any(_CJK_RE.search(line) and not re.search(r"[\\=^_&{}<>+]", line) for line in lines)
 
 
+def _is_inline_prose(inner: str, suspicious: bool = False) -> bool:
+    """Tell Chinese prose caught between two unrelated inline markers, e.g. `US$5 元和 US$`.
+
+    `\\text{中文}`, `速度/时间` and a bare `速度` stay formulas. `suspicious` marks text that starts
+    like an amount or follows a stray marker, where a bare word is more likely prose."""
+    body = _TEXT_COMMAND_RE.sub("", inner)
+    if not _CJK_RE.search(body) or re.search(r"[\\=^_&{}<>+≤≥≠≈×÷·−∈]", body):
+        return False
+    if _CJK_PUNCT_RE.search(body):
+        return True
+    if re.search(r"[-*/|]", body):
+        return False
+    return suspicious
+
+
 def extract_latex_math_spans(text: str) -> List[Tuple[str, str, str]]:
     """Parse prose containing `$$...$$`, `\\[...\\]`, `\\(...\\)`, and `$...$` into
     ordered `(full_match_str, inner_latex, mode)` tuples while filtering out `$100` currency text."""
+    return [(full, inner, mode) for _start, full, inner, mode in _locate_latex_math_spans(text)]
+
+
+def _locate_latex_math_spans(text: str) -> List[Tuple[int, str, str, str]]:
+    """Like `extract_latex_math_spans()`, with the offset of each match in `text` in front."""
     if not text:
         return []
 
@@ -133,13 +164,19 @@ def extract_latex_math_spans(text: str) -> List[Tuple[str, str, str]]:
                     resume = m.start() + 2
             m = pat.search(text, resume)
 
-    # 2. Explicit inline math: `\( ... \)`
-    for m in re.finditer(r"\\\((.+?)\\\)", text, re.DOTALL):
+    # 2. Explicit inline math: `\( ... \)`, never across paragraphs
+    bracket_re = re.compile(r"\\\((.+?)\\\)", re.DOTALL)
+    m = bracket_re.search(text)
+    while m is not None:
         inner = m.group(1).strip()
-        if not inner or "\r\r" in inner or "\n\n" in inner or _overlaps(m.start(), m.end()):
-            continue
-        occupied.append((m.start(), m.end()))
-        spans.append((m.start(), m.end(), m.group(0), inner, "inline"))
+        resume = m.end()
+        if inner and not _overlaps(m.start(), m.end()):
+            if re.search(r"[\r\n]|(?<!\\)\\\(", m.group(1)) or _is_inline_prose(inner):
+                resume = m.start() + 2  # a stray `\(`: the real formula may start further on
+            else:
+                occupied.append((m.start(), m.end()))
+                spans.append((m.start(), m.end(), m.group(0), inner, "inline"))
+        m = bracket_re.search(text, resume)
 
     # 3. Pandoc-safe `$...$` inline math:
     #    - Opening `$` not preceded by `\` or `$`, not followed by whitespace or `$`
@@ -148,7 +185,9 @@ def extract_latex_math_spans(text: str) -> List[Tuple[str, str, str]]:
     inline_dollar_re = re.compile(
         r"(?<![\\$])\$(?!\$|\s)([^\r\n$]*?(?<![\\$\s]))\$(?![\d$])"
     )
-    for m in inline_dollar_re.finditer(text):
+    pos, stray_at = 0, -1
+    while (m := inline_dollar_re.search(text, pos)) is not None:
+        pos = m.end()
         if _overlaps(m.start(), m.end()):
             continue
         inner = m.group(1).strip()
@@ -157,11 +196,14 @@ def extract_latex_math_spans(text: str) -> List[Tuple[str, str, str]]:
         # Reject obvious currency false-positives like `$100 per user and $` if no math operators
         if _CURRENCY_ONLY_RE.match(inner) and not any(op in inner for op in ("\\", "=", "+", "^", "_", "{", "}")):
             continue
+        if _is_inline_prose(inner, suspicious=m.start() == stray_at or inner[0].isdigit()):
+            pos = stray_at = m.end() - 1  # the closing `$` may open the next real formula
+            continue
         occupied.append((m.start(), m.end()))
         spans.append((m.start(), m.end(), m.group(0), inner, "inline"))
 
     spans.sort(key=lambda item: item[0])
-    return [(full, inner, mode) for _s, _e, full, inner, mode in spans]
+    return [(start, full, inner, mode) for start, _e, full, inner, mode in spans]
 
 
 class BridgeError(Exception):
@@ -182,6 +224,72 @@ def _story_range(anchor):
     rng = anchor.Duplicate
     rng.WholeStory()
     return rng
+
+
+def _text_with_hidden(rng, field_codes: bool = False) -> str:
+    """Return the text of `rng` including hidden text, which `Range.Text` leaves out unless the
+    user displays it. Hosts without `TextRetrievalMode` return their plain text."""
+    rng = rng.Duplicate
+    for option, wanted in (("IncludeHiddenText", True), ("IncludeFieldCodes", field_codes)):
+        if wanted:
+            try:
+                setattr(rng.TextRetrievalMode, option, True)
+            except Exception:
+                _log.debug("Host cannot include %s", option, exc_info=True)
+    return rng.Text or ""
+
+
+def _is_busy_error(exc: Optional[Exception]) -> bool:
+    return isinstance(exc, pythoncom.com_error) and exc.hresult in _BUSY_HRESULTS
+
+
+def _finish(step, deadline: float) -> Optional[Exception]:
+    """Run `step`, repeating it while Word is busy until `deadline`. Returns the last error.
+
+    Only for calls that are safe to repeat, such as restoring a setting; never for edits."""
+    while True:
+        try:
+            step()
+            return None
+        except Exception as exc:
+            if not _is_busy_error(exc) or time.monotonic() >= deadline:
+                return exc
+        time.sleep(CLOSE_RETRY_STEP_S)
+
+
+# `(app, step)` for settings that a busy Word did not let us restore yet
+_pending_cleanup: List[Tuple[object, Callable[[], None]]] = []
+_cleanup_timer_active = False
+
+
+def _run_pending_cleanup() -> None:
+    batch = _pending_cleanup[:]
+    _pending_cleanup.clear()
+    for app, step in batch:
+        if _is_busy_error(_finish(step, 0.0)):
+            _pending_cleanup.append((app, step))
+
+
+def _schedule_pending_cleanup() -> None:
+    """Try again from the event loop, so Word is not left frozen until the next edit."""
+    global _cleanup_timer_active
+    if _cleanup_timer_active or not _pending_cleanup:
+        return
+    try:
+        from PyQt5.QtCore import QCoreApplication, QTimer
+
+        if QCoreApplication.instance() is not None:
+            QTimer.singleShot(PENDING_CLEANUP_MS, _on_cleanup_timer)
+            _cleanup_timer_active = True
+    except Exception:
+        _log.warning("Could not schedule the pending clean-up", exc_info=True)
+
+
+def _on_cleanup_timer() -> None:
+    global _cleanup_timer_active
+    _cleanup_timer_active = False
+    _run_pending_cleanup()
+    _schedule_pending_cleanup()
 
 
 def _story_type(obj) -> int:
@@ -299,19 +407,38 @@ class _DocEdit:
         self._undo = None
         self._owns_record = False
         self._prev_updating = True
+        self._options = None
         self._prev_smart_cut_paste: Optional[bool] = None
         self._backup: Optional[Tuple[int, int, str]] = None  # (start, characters after it, XML)
         self._old_variables: Dict[str, Optional[str]] = {}
         self._touched = False
         self._deferred: List = []
+        self._committed: List = []  # deferred steps of changes that a rollback keeps
+        self._is_open = False
 
     def __enter__(self) -> "_DocEdit":
+        return self if self._is_open else self.open()
+
+    def open(self) -> "_DocEdit":
+        """Start the edit. Raises only while neither the document nor any setting was changed, so
+        callers can open it where they still report "nothing changed", then use `with`."""
+        _run_pending_cleanup()
+        if any(app is self._app or app == self._app for app, _step in _pending_cleanup):
+            # Reading the settings now would take our own temporary values for the user's
+            _schedule_pending_cleanup()
+            raise BridgeError(WORD_BUSY_TEXT)
         self._before = self._story_text()
+        self._is_open = True
         try:
             undo = self._app.UndoRecord
             already_open = bool(undo.IsRecordingCustomRecord)
             undo.StartCustomRecord(self._title)
             self._undo = undo
+            try:
+                # Looked up now: pywin32 hides a busy error behind `AttributeError` on first use
+                undo._FlagAsMethod("EndCustomRecord")
+            except Exception:
+                pass
             self._owns_record = not already_open and bool(undo.IsRecordingCustomRecord)
         except Exception:
             self._owns_record = False
@@ -322,8 +449,9 @@ class _DocEdit:
             self._prev_updating = True
         try:
             # SmartCutPaste collapses adjacent spaces on Range.Delete(), shifting subsequent offsets
-            self._prev_smart_cut_paste = bool(self._app.Options.SmartCutPaste)
-            self._app.Options.SmartCutPaste = False
+            self._options = self._app.Options
+            self._prev_smart_cut_paste = bool(self._options.SmartCutPaste)
+            self._options.SmartCutPaste = False
         except Exception:
             self._prev_smart_cut_paste = None
         return self
@@ -334,25 +462,36 @@ class _DocEdit:
     def _story_text(self) -> str:
         return _story_range(self._anchor).Text or ""
 
+    def _restore_smart_cut_paste(self) -> None:
+        self._options.SmartCutPaste = self._prev_smart_cut_paste
+
+    def _restore_updating(self) -> None:
+        self._app.ScreenUpdating = self._prev_updating
+
+    def _end_record(self) -> None:
+        self._undo.EndCustomRecord()
+
     def _close(self) -> None:
+        if not self._is_open:
+            return
+        self._is_open = False
+        steps = [self._restore_updating]
         if self._prev_smart_cut_paste is not None:
-            try:
-                self._app.Options.SmartCutPaste = self._prev_smart_cut_paste
-            except Exception:
-                pass
-            self._prev_smart_cut_paste = None
-        try:
-            self._app.ScreenUpdating = self._prev_updating
-        except Exception:
-            pass
-        undo, self._undo = self._undo, None
-        if undo is not None:
-            try:
-                undo.EndCustomRecord()
-            except Exception:
+            steps.insert(0, self._restore_smart_cut_paste)
+        if self._undo is not None:
+            steps.append(self._end_record)
+        deadline = time.monotonic() + CLOSE_RETRY_S
+        for step in steps:
+            exc = _finish(step, deadline)
+            if exc is None:
+                continue
+            if step == self._end_record:
                 self._owns_record = False
-                _log.warning("EndCustomRecord failed", exc_info=True)
-        deferred, self._deferred = self._deferred, []
+            if _is_busy_error(exc):
+                _pending_cleanup.append((self._app, step))
+            _log.warning("Closing an edit: %s failed: %s", step.__name__, exc)
+        _schedule_pending_cleanup()
+        deferred, self._committed, self._deferred = self._committed + self._deferred, [], []
         for fn in deferred:
             try:
                 fn()
@@ -360,7 +499,7 @@ class _DocEdit:
                 _log.debug("Deferred post-edit step skipped", exc_info=True)
 
     def defer_after_close(self, fn) -> None:
-        """Run `fn` once the custom undo record has closed (cleared on rollback)."""
+        """Run `fn` once the custom undo record has closed, unless its change is rolled back."""
         self._deferred.append(fn)
 
     @property
@@ -377,6 +516,8 @@ class _DocEdit:
         self._backup = None
         self._touched = False
         self._old_variables.clear()
+        self._committed += self._deferred
+        self._deferred.clear()
         try:
             paras = _sub_range(self._anchor, start, end).Paragraphs
             first = int(paras.Item(1).Range.Start)
@@ -616,6 +757,8 @@ class EditSessionContext:
     story_type: int = WD_MAIN_TEXT_STORY
     source_text: Optional[str] = None  # text of the range when inspected; checked again on insert
     number_label: str = ""
+    # The equation holds content added in Word that could not be read: replacing it would lose that
+    has_unread_content: bool = False
 
 
 class NumberedLine(NamedTuple):
@@ -708,16 +851,50 @@ class WordBridge:
             try:
                 app = win32com.client.GetActiveObject(prog_id)
                 win = app.ActiveWindow if app.Documents.Count > 0 else None
+                if wwg and not WordBridge._owns_window(app, win, wwg):
+                    _log.warning("%s does not own the window in front; not using it", prog_id)
+                    continue
                 return app, win
             except Exception:
                 continue
         return None, None
+
+    @staticmethod
+    def _owns_window(app, win, wwg: int) -> bool:
+        """True if `app`, taken from the Running Object Table, is the host of the canvas `wwg`.
+        Another Word / WPS instance may be registered there, with a document nobody looks at."""
+        target = int(user32.GetAncestor(wintypes.HWND(wwg), GA_ROOT) or 0)
+        try:
+            hwnd = int(win.Hwnd or 0)
+        except Exception:
+            hwnd = 0
+        root = int(user32.GetAncestor(wintypes.HWND(hwnd), GA_ROOT) or 0) if hwnd else 0
+        if root and root == target:
+            return True
+        # WPS may report no usable window handle, so its process has to do unless another
+        # document window is clearly the active one
+        if not is_wps_application(app) or (root and get_hwnd_class_name(root) == "OpusApp"):
+            return False
+        pid = wintypes.DWORD(0)
+        user32.GetWindowThreadProcessId(wintypes.HWND(target), ctypes.byref(pid))
+        return _get_pid_process_name(int(pid.value)) != "winword.exe"
 
     @classmethod
     def _get_active_word(cls):
         """Attach to an already running Word.Application instance without launching a new one."""
         app, _win = cls._get_active_word_and_window()
         return app
+
+    def _open_document(self, target_doc=None):
+        """Return `(app, doc)` to work on, or raise `BridgeError` with a message for the user."""
+        try:
+            app = target_doc.Application if target_doc is not None else self._get_active_word()
+            if app is not None and app.Documents.Count > 0:
+                return app, target_doc if target_doc is not None else app.ActiveDocument
+        except Exception as exc:
+            _log.warning("Could not reach the active document", exc_info=True)
+            raise BridgeError(WORD_BUSY_TEXT) from exc
+        raise BridgeError(NO_DOCUMENT_TEXT)
 
     def get_caret_screen_rect(self) -> Tuple[int, int, int]:
         """Return `(screen_x, screen_y_bottom, line_height)` in physical screen pixels
@@ -891,21 +1068,51 @@ class WordBridge:
         except Exception:
             return ""
 
-    def _latex_from_bookmark(self, doc, bm_name: str, om_rng) -> str:
-        """Return the stored source of an equation, or the decompiled current content if the user
-        has edited the equation in Word since. Equations without a fingerprint keep the source."""
+    @staticmethod
+    def _has_text_outside_bookmark(bm_rng, om_rng) -> bool:
+        """True if the equation holds text beyond its bookmark, i.e. added in Word later on."""
+        try:
+            bm_s, bm_e = int(bm_rng.Start), int(bm_rng.End)
+            om_s, om_e = int(om_rng.Start), int(om_rng.End)
+            extra = ""
+            if om_s < bm_s:
+                extra += _sub_range(om_rng, om_s, min(bm_s, om_e)).Text or ""
+            if om_e > bm_e:
+                extra += _sub_range(om_rng, max(bm_e, om_s), om_e).Text or ""
+            return bool(extra.strip(_BLANK_CHARS + "\u2061"))
+        except Exception:
+            _log.debug("Could not compare an equation with its bookmark", exc_info=True)
+            return True
+
+    def _latex_from_bookmark(self, doc, bm, om_rng) -> Tuple[str, bool]:
+        """Return `(source, complete)` for the equation `om_rng` marked by the bookmark `bm`.
+
+        The source is the stored one, or the decompiled current content if the equation was edited
+        in Word since. Without a fingerprint only text outside the bookmark shows such an edit.
+        `complete` is False if the edit could not be read: the source then lacks part of it."""
+        bm_name = str(bm.Name)
         latex = self._stored_latex(doc, bm_name)
+        if not latex:
+            return "", True
         saved = self._stored_latex(doc, bm_name + WTX_FINGERPRINT_SUFFIX)
-        if not latex or not saved.startswith("v1:"):
-            return latex
+        xml, current = "", None
         try:
             xml = om_rng.WordOpenXML
             current = omml_fingerprint(xml)
-            if current and current != saved:
-                return (self.engine.omml_to_latex_fallback(xml) or "").strip() or latex
         except Exception:
             _log.warning("Could not compare an equation with its stored source", exc_info=True)
-        return latex
+        if saved.startswith("v1:") and current:
+            edited = current != saved
+        else:
+            edited = self._has_text_outside_bookmark(bm.Range, om_rng)
+        if not edited:
+            return latex, True
+        try:
+            decompiled = (self.engine.omml_to_latex_fallback(xml) or "").strip()
+        except Exception:
+            _log.warning("Could not decompile an edited equation", exc_info=True)
+            decompiled = ""
+        return (decompiled, True) if decompiled else (latex, False)
 
     @staticmethod
     def _numbered_line(para) -> Optional[NumberedLine]:
@@ -965,9 +1172,11 @@ class WordBridge:
         try:
             bms = om_rng.Bookmarks
             for b_i in range(1, bms.Count + 1):
-                bn = str(bms.Item(b_i).Name or "")
-                if bn.startswith(WTX_BOOKMARK_PREFIX):
-                    val = self._latex_from_bookmark(doc, bn, om_rng)
+                bm = bms.Item(b_i)
+                if str(bm.Name or "").startswith(WTX_BOOKMARK_PREFIX):
+                    val, complete = self._latex_from_bookmark(doc, bm, om_rng)
+                    if not complete:
+                        _log.warning("Exported an equation without the part added in Word")
                     if val:
                         return val
         except Exception:
@@ -988,12 +1197,12 @@ class WordBridge:
           1. Hidden `_WTX_*` bookmark + `doc.Variables` (100% lossless original LaTeX)
           2. Legacy `<w:sdt>` ContentControls (for equations inserted by earlier versions)
           3. Structural OMML -> LaTeX fallback decompiler for any native Word equation."""
-        app = target_doc.Application if target_doc is not None else self._get_active_word()
-        if app is None or app.Documents.Count == 0:
+        try:
+            app, doc = self._open_document(target_doc)
+        except BridgeError:
             return None
 
         try:
-            doc = target_doc if target_doc is not None else app.ActiveDocument
             sel = app.Selection
             anchor = sel.Range
             story_type = _story_type(sel)
@@ -1072,8 +1281,10 @@ class WordBridge:
                                 else:
                                     continue  # the equation itself is gone; only prose is left here
                                 om_rng = omath.Range
-                                latex = self._latex_from_bookmark(doc, bm_name, om_rng)
-                                return _context(om_rng, latex, omath.Type == WD_OMATH_DISPLAY, bm_name)
+                                latex, complete = self._latex_from_bookmark(doc, bm, om_rng)
+                                ctx = _context(om_rng, latex, omath.Type == WD_OMATH_DISPLAY, bm_name)
+                                ctx.has_unread_content = not complete
+                                return ctx
                             except Exception:
                                 _log.debug("Skipped an unreadable equation bookmark", exc_info=True)
                                 continue
@@ -1194,11 +1405,10 @@ class WordBridge:
         if axmath_display_style is not None:
             display_math_style = bool(axmath_display_style)
 
-        app = target_doc.Application if target_doc is not None else self._get_active_word()
-        if app is None or app.Documents.Count == 0:
-            return False, "未检测到正在运行并打开文档的 Microsoft Word / WPS 文字"
-
-        doc = target_doc if target_doc is not None else app.ActiveDocument
+        try:
+            app, doc = self._open_document(target_doc)
+        except BridgeError as exc:
+            return False, str(exc)
         raw_clean = self.engine.strip_delimiters(latex)
         is_wps = is_wps_application(app)
 
@@ -1241,13 +1451,14 @@ class WordBridge:
             sel = app.Selection
             _require_editable_story(sel, numbered=mode == "numbered")
             replace_rng = self._reedit_range(doc, sel, edit_ctx) if edit_ctx is not None else None
+            edit = _DocEdit(app, doc, sel.Range, "WordTeX 公式插入").open()
         except BridgeError as exc:
             return False, str(exc)
         except Exception as exc:
             _log.exception("Could not read the cursor position")
             return False, f"无法读取光标位置，文档未作改动: {exc}"
 
-        with _DocEdit(app, doc, sel.Range, "WordTeX 公式插入") as edit:
+        with edit:
             try:
                 in_place = False
                 managed_number = False
@@ -1270,6 +1481,8 @@ class WordBridge:
                         # Numbered -> unnumbered display/inline: the line holds only equation and number
                         start = int(para.Range.Start)
                         body = _sub_range(replace_rng, start, max(start, int(para.Range.End) - 1))
+                        if _text_with_hidden(body) != (body.Text or ""):
+                            raise BridgeError("该行含有隐藏文字，未作替换；请先显示并移走隐藏文字")
                         edit.protect(start, int(body.End))
                         edit.delete(body)
                         para.Format.TabStops.ClearAll()
@@ -1323,6 +1536,8 @@ class WordBridge:
         moved = BridgeError("原公式的位置或内容已改变，未作替换；请把光标放回公式后重新编辑")
         if ctx.doc_name != doc.Name:
             raise BridgeError("当前文档已不是打开公式时的文档，未作替换；请回到原文档重试")
+        if ctx.has_unread_content:
+            raise BridgeError("该公式含有在 Word 中添加、无法读取的内容，替换会丢失它们，未作替换；请直接在 Word 中修改")
         anchor = sel.Range
         if _story_type(sel) != ctx.story_type or int(ctx.range_end) > int(_story_range(anchor).End):
             raise moved
@@ -1409,9 +1624,10 @@ class WordBridge:
         para = sel.Paragraphs.Item(1)
         p_start = para.Range.Start
         p_body_end = max(sel.Range.End, para.Range.End - 1)
-        prefix_raw = _sub_range(anchor, p_start, sel.Range.Start).Text or ""
-        suffix_raw = _sub_range(anchor, sel.Range.End, p_body_end).Text or ""
-        # Page, column and section breaks are content, so only real blanks may be cleared
+        prefix_raw = _text_with_hidden(_sub_range(anchor, p_start, sel.Range.Start), field_codes=True)
+        suffix_raw = _text_with_hidden(_sub_range(anchor, sel.Range.End, p_body_end), field_codes=True)
+        # Page, column and section breaks, hidden text and index entries are content, so only real
+        # blanks may be cleared
         has_prefix = bool(prefix_raw.strip(_BLANK_CHARS))
         has_suffix = bool(suffix_raw.strip(_BLANK_CHARS))
 
@@ -1927,14 +2143,14 @@ class WordBridge:
 
         `reference_id` is opaque; pass it to `insert_equation_cross_reference()`, which adds the
         bookmark for equations that have none yet."""
-        app = target_doc.Application if target_doc is not None else self._get_active_word()
-        if app is None or app.Documents.Count == 0:
+        try:
+            _app, doc = self._open_document(target_doc)
+        except BridgeError:
             return []
 
         results: List[Tuple[str, str, str]] = []
         failed = 0
         try:
-            doc = target_doc if target_doc is not None else app.ActiveDocument
             with _hidden_bookmarks(doc):
                 omaths = doc.OMaths
                 for idx in range(1, omaths.Count + 1):
@@ -1993,27 +2209,25 @@ class WordBridge:
     ) -> Tuple[bool, str]:
         """Insert a live clickable Word `REF` cross-reference field (`(1-1)`) at the cursor.
         Takes a reference id from `list_numbered_equations()`."""
-        app = target_doc.Application if target_doc is not None else self._get_active_word()
-        if app is None or app.Documents.Count == 0:
-            return False, "未检测到已打开的 Word 文档"
         if not xref_bookmark_name:
             return False, "未找到对应的公式编号书签"
 
         try:
-            doc = target_doc if target_doc is not None else app.ActiveDocument
+            app, doc = self._open_document(target_doc)
             sel = app.Selection
             story = _require_editable_story(sel)
             with _hidden_bookmarks(doc):
                 bookmark, label_start, label_end = self._resolve_xref_target(doc, str(xref_bookmark_name))
             if story == WD_MAIN_TEXT_STORY and int(sel.Start) < label_end and int(sel.End) > label_start:
                 raise BridgeError("光标或选区位于被引用的编号上，请移到别处后再插入引用")
+            edit = _DocEdit(app, doc, sel.Range, "WordTeX 插入公式交叉引用").open()
         except BridgeError as exc:
             return False, str(exc)
         except Exception as exc:
             _log.exception("Could not prepare a cross-reference")
             return False, f"插入公式引用失败，文档未作改动: {exc}"
 
-        with _DocEdit(app, doc, sel.Range, "WordTeX 插入公式交叉引用") as edit:
+        with edit:
             new_bookmark = ""
             try:
                 edit.protect(int(sel.Start), int(sel.End))
@@ -2074,9 +2288,25 @@ class WordBridge:
         return bool(f.Execute())
 
     @classmethod
-    def _find_exact_span_range(cls, anchor, start_pos: int, limit_end: int, needle: str):
+    def _find_exact_span_range(cls, anchor, start_pos: int, limit_end: int, needle: str, skip: int = 0):
         """Locate the exact range of `needle` inside `[start_pos, limit_end]` of the story of
-        `anchor`, safely escaping `^` (`x^2` -> `x^^2`) and supporting formulas > 250 characters."""
+        `anchor`, passing over the first `skip` places that hold the same text."""
+        while True:
+            found = cls._find_span_candidate(anchor, start_pos, limit_end, needle)
+            if found is None:
+                return None
+            # Word also matches look-alikes, which do not count
+            if (found.Text or "") == needle:
+                if skip <= 0:
+                    # The range is about to be deleted, so nothing hidden may be inside it either
+                    return found if _text_with_hidden(found, field_codes=True) == needle else None
+                skip -= 1
+            start_pos = int(found.Start) + 1
+
+    @classmethod
+    def _find_span_candidate(cls, anchor, start_pos: int, limit_end: int, needle: str):
+        """Return the next match of Word's search, safely escaping `^` (`x^2` -> `x^^2`) and
+        supporting formulas > 250 characters by their ends."""
         safe_end = min(int(_story_range(anchor).End), max(start_pos, limit_end))
         if len(cls._escape_for_word_find(needle)) <= 240:
             found = _sub_range(anchor, start_pos, safe_end)
@@ -2094,8 +2324,7 @@ class WordBridge:
             found = _sub_range(anchor, int(r_head.Start), int(r_tail.End))
         if int(found.Start) < start_pos or int(found.End) > safe_end:
             return None
-        # The range is about to be deleted, so it has to be exactly the text that was parsed
-        return found if (found.Text or "") == needle else None
+        return found
 
     def convert_latex_in_selection_or_doc(
         self,
@@ -2109,12 +2338,8 @@ class WordBridge:
         inside the current Word selection (or entire document if nothing is selected) into
         native Word OMML equations with lossless `_WTX_*` metadata and single-step `Ctrl+Z` undo."""
         announced, self._announced_target = self._announced_target, None
-        app = target_doc.Application if target_doc is not None else self._get_active_word()
-        if app is None or app.Documents.Count == 0:
-            return False, "未检测到已打开的 Word / WPS 文档", 0
-
         try:
-            doc = target_doc if target_doc is not None else app.ActiveDocument
+            app, doc = self._open_document(target_doc)
             is_wps = is_wps_application(app)
             sel = app.Selection
             has_selection = self._batch_scope(sel)
@@ -2135,21 +2360,36 @@ class WordBridge:
             return False, f"无法读取文档内容，文档未作改动: {exc}", 0
 
         scope_label = "选区" if has_selection else "全文"
-        spans = extract_latex_math_spans(raw_text)
+        spans = _locate_latex_math_spans(raw_text)
         if not spans:
             return True, f"当前{scope_label}内未检测到待转换的 $...$ 或 $$...$$ 公式文本", 0
 
+        try:
+            edit = _DocEdit(app, doc, anchor, "WordTeX 批量转换文本公式").open()
+        except BridgeError as exc:
+            return False, str(exc), 0
+        except Exception:
+            _log.exception("Could not start the batch conversion")
+            return False, WORD_BUSY_TEXT, 0
+
         converted = 0
         skipped = 0
-        with _DocEdit(app, doc, anchor, "WordTeX 批量转换文本公式") as edit:
+        with edit:
             try:
                 cursor = scan_start
                 cur_limit = scan_end
+                raw_cursor = 0  # the place in `raw_text` that `cursor` stands for
 
-                for full_match, inner_latex, span_mode in spans:
+                for raw_start, full_match, inner_latex, span_mode in spans:
                     clean_tex = self.engine.strip_delimiters(inner_latex)
+                    # The same text may stand earlier without being a formula, e.g. in `\$x$`
+                    same_before = sum(
+                        raw_text.startswith(full_match, i) for i in range(raw_cursor, raw_start)
+                    )
                     match_rng = (
-                        self._find_exact_span_range(anchor, cursor, cur_limit, full_match) if clean_tex else None
+                        self._find_exact_span_range(anchor, cursor, cur_limit, full_match, same_before)
+                        if clean_tex
+                        else None
                     )
                     if match_rng is None:
                         skipped += 1
@@ -2157,14 +2397,19 @@ class WordBridge:
 
                     m_start = int(match_rng.Start)
                     m_end = int(match_rng.End)
+                    raw_cursor = raw_start + len(full_match)
 
                     # A display formula gets its own line if nothing else shares its paragraphs, or if
                     # it was written across several (`$$`, formula and `$$` on separate lines)
                     paras = match_rng.Paragraphs
                     p_start = int(paras.Item(1).Range.Start)
                     p_body_end = max(m_end, int(paras.Item(paras.Count).Range.End) - 1)
-                    before_in_p = (_sub_range(anchor, p_start, m_start).Text or "").strip(_BLANK_CHARS)
-                    after_in_p = (_sub_range(anchor, m_end, p_body_end).Text or "").strip(_BLANK_CHARS)
+                    before_in_p = _text_with_hidden(
+                        _sub_range(anchor, p_start, m_start), field_codes=True
+                    ).strip(_BLANK_CHARS)
+                    after_in_p = _text_with_hidden(
+                        _sub_range(anchor, m_end, p_body_end), field_codes=True
+                    ).strip(_BLANK_CHARS)
                     as_display = span_mode == "display" and (
                         "\r" in full_match or (not before_in_p and not after_in_p)
                     )
@@ -2245,11 +2490,10 @@ class WordBridge:
         `$$... \\tag{1-1}$$` for right-numbered equations).
 
         Returns `(ok, message, exported_markdown, equation_count)`."""
-        app = target_doc.Application if target_doc is not None else self._get_active_word()
-        if app is None or app.Documents.Count == 0:
-            return False, "未检测到已打开的 Word 文档", "", 0
-
-        doc = target_doc if target_doc is not None else app.ActiveDocument
+        try:
+            app, doc = self._open_document(target_doc)
+        except BridgeError as exc:
+            return False, str(exc), "", 0
         try:
             with _hidden_bookmarks(doc):
                 return self._export_to_markdown(doc, app.Selection, copy_to_clipboard)
@@ -2413,9 +2657,10 @@ class WordBridge:
 
     def unify_document_math_font(self, math_font: str, target_doc=None) -> Tuple[bool, str, int]:
         """Batch-convert every equation in the active Word document to `math_font`."""
-        app = target_doc.Application if target_doc is not None else self._get_active_word()
-        if app is None or app.Documents.Count == 0:
-            return False, "未检测到已打开的 Word / WPS 文档", 0
+        try:
+            app, doc = self._open_document(target_doc)
+        except BridgeError as exc:
+            return False, str(exc), 0
 
         count = 0
         failed = 0
@@ -2441,7 +2686,6 @@ class WordBridge:
                     _log.debug("Could not change the font of an equation", exc_info=True)
 
         try:
-            doc = target_doc if target_doc is not None else app.ActiveDocument
             with _DocEdit(app, doc, doc.Content, f"WordTeX 批量切换字体 ({math_font})"):
                 self._set_document_math_font(doc, math_font)
                 saw_text_frames = False
@@ -2477,14 +2721,14 @@ class WordBridge:
     def update_all_fields(self, target_doc=None) -> Tuple[bool, str, int]:
         """Refresh all Word/WPS fields (equation SEQ numbers, STYLEREF chapters, and REF
         cross-references) across body, headers, footers, footnotes, and text frames."""
-        app = target_doc.Application if target_doc is not None else self._get_active_word()
-        if app is None or app.Documents.Count == 0:
-            return False, "未检测到已打开的 Word / WPS 文档", 0
+        try:
+            app, doc = self._open_document(target_doc)
+        except BridgeError as exc:
+            return False, str(exc), 0
 
         updated_count = 0
         failed = 0
         try:
-            doc = target_doc if target_doc is not None else app.ActiveDocument
             with _DocEdit(app, doc, doc.Content, "WordTeX 刷新全文编号与引用"):
                 for story in self._iter_story_ranges(doc):
                     try:

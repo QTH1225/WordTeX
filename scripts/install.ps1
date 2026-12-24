@@ -56,11 +56,20 @@ function Find-PythonRuntime {
         }
     }
 
-    foreach ($drv in @('C:\', 'D:\', 'E:\')) {
-        foreach ($rel in @('Anaconda3', 'Miniconda3', 'ProgramData\anaconda3', 'ProgramData\miniconda3')) {
+    # Registered interpreters, including Anaconda (PEP 514). Fixed folders such as C:\Anaconda3 are not
+    # searched: any user of the PC could create them and put a program there.
+    foreach ($root in @('HKCU:\Software\Python', 'HKLM:\Software\Python', 'HKLM:\Software\WOW6432Node\Python')) {
+        if (-not (Test-Path -LiteralPath $root)) { continue }
+        foreach ($tag in @(Get-ChildItem -LiteralPath $root -ErrorAction SilentlyContinue | Get-ChildItem -ErrorAction SilentlyContinue)) {
+            $key = $tag.OpenSubKey('InstallPath')
+            if (-not $key) { continue }
+            $dir = ([string]$key.GetValue('')).Trim()
+            $key.Close()
             # Not Join-Path: it fails for a drive that does not exist
-            $p = "$drv$rel\python.exe"
-            if (Test-Path -LiteralPath $p) { $candidates.Add($p) }
+            if ($dir -and $dir -notlike '*WindowsApps*') {
+                $p = $dir.TrimEnd('\') + '\python.exe'
+                if (Test-Path -LiteralPath $p) { $candidates.Add($p) }
+            }
         }
     }
 
@@ -100,9 +109,10 @@ function Find-WordExecutable {
 }
 
 function Stop-RunningWordTeX {
-    Get-Process -Name 'WordTeX' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    # Other copies of WordTeX keep running
+    param([string]$AppRoot)
     Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
-        ($_.Name -eq 'python.exe' -or $_.Name -eq 'pythonw.exe') -and $_.CommandLine -like '*WordTeX.pyw*'
+        [WordTeXSetup.InstallFiles]::IsRunningFrom($AppRoot, $_.Name, $_.ExecutablePath, $_.CommandLine)
     } | ForEach-Object {
         Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
     }
@@ -168,6 +178,15 @@ function Remove-WordTeXShortcuts {
     [WordTeXSetup.InstallFiles]::TryRemoveEmptyDir($progDir)
 }
 
+function Lock-InstallDir {
+    param([string]$AppRoot)
+    try { return [WordTeXSetup.InstallFiles]::AcquireLock($AppRoot, [WordTeXSetup.InstallFiles]::SilentLockWaitMs) }
+    catch [WordTeXSetup.InstallBusyException] {
+        Write-Host "错误：$($_.Exception.Message)"
+        exit ([WordTeXSetup.InstallFiles]::ExitBusy)
+    }
+}
+
 $sourceRoot = Split-Path -Parent $PSScriptRoot
 
 if ($CheckOnly) {
@@ -200,38 +219,38 @@ if ($Uninstall) {
     $targetDir = $files::NormalizeDir($targetDir)
     $registered = (-not $recordedDir) -or $files::SamePath($recordedDir, $targetDir)
     Write-Output "正在卸载 WordTeX：$targetDir"
-    Stop-RunningWordTeX
+    $dirLock = Lock-InstallDir $targetDir
+    try {
+        Stop-RunningWordTeX -AppRoot $targetDir
 
-    if ($BackupConfigTo) {
-        $cfgDir = $files::FindConfigDir($targetDir)
-        if ($cfgDir) {
-            $destBak = [IO.Path]::GetFullPath($BackupConfigTo)
-            if ($files::SamePath($destBak, $cfgDir)) { throw '备份目录不能是当前配置目录本身，请另选一个目录。' }
-            New-Item -ItemType Directory -Path $destBak -Force | Out-Null
-            Get-ChildItem -LiteralPath $cfgDir -Filter '*.json' -File | ForEach-Object {
-                Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $destBak $_.Name) -Force
-            }
-            Write-Output "已备份配置数据至：$destBak"
+        if ($BackupConfigTo) { $files::BackupConfig($targetDir, $BackupConfigTo, $log) }
+
+        $failed = $files::RemoveProgramFiles($targetDir, [bool]$PurgeConfig, $null, $log)
+        if ($failed.Count -gt 0) {
+            throw "有 $($failed.Count) 个文件被占用，未能删除（例如 $($failed[0])）。请关闭占用它的程序后重新卸载。"
         }
-    }
 
-    $failed = $files::RemoveProgramFiles($targetDir, [bool]$PurgeConfig, $null, $log)
-    if ($failed.Count -gt 0) {
-        throw "有 $($failed.Count) 个文件被占用，未能删除（例如 $($failed[0])）。请关闭占用它的程序后重新卸载。"
+        Remove-WordTeXShortcuts -AppRoot $targetDir -Registered $registered
+        $runCmd = [string](Get-ItemProperty -LiteralPath $RegRunKey -ErrorAction SilentlyContinue).WordTeX
+        if ($runCmd -and ($registered -or $runCmd.IndexOf("$targetDir\", [StringComparison]::OrdinalIgnoreCase) -ge 0)) {
+            Remove-ItemProperty -LiteralPath $RegRunKey -Name 'WordTeX' -ErrorAction SilentlyContinue
+        }
+        if ($registered) {
+            if (Test-Path -LiteralPath $RegUninstallKey) { Remove-Item -LiteralPath $RegUninstallKey -Recurse -Force }
+            if (Test-Path -LiteralPath $RegAppKey) { Remove-Item -LiteralPath $RegAppKey -Recurse -Force }
+        }
+        $files::DeleteStateFiles((Join-Path $env:LOCALAPPDATA 'WordTeX'))
     }
-
-    Remove-WordTeXShortcuts -AppRoot $targetDir -Registered $registered
-    $runCmd = [string](Get-ItemProperty -LiteralPath $RegRunKey -ErrorAction SilentlyContinue).WordTeX
-    if ($runCmd -and ($registered -or $runCmd.IndexOf("$targetDir\", [StringComparison]::OrdinalIgnoreCase) -ge 0)) {
-        Remove-ItemProperty -LiteralPath $RegRunKey -Name 'WordTeX' -ErrorAction SilentlyContinue
-    }
-    if ($registered) {
-        if (Test-Path -LiteralPath $RegUninstallKey) { Remove-Item -LiteralPath $RegUninstallKey -Recurse -Force }
-        if (Test-Path -LiteralPath $RegAppKey) { Remove-Item -LiteralPath $RegAppKey -Recurse -Force }
-    }
+    finally { $dirLock.Dispose() }
     Write-Output "WordTeX 卸载完成。"
     return
 }
+
+# Setting up again keeps the user's choice about starting with Windows. A portable copy is not registered,
+# but its start menu entry is there.
+$setUpBefore = ($recordedDir -and $files::ClassifyTarget($recordedDir) -eq 'ExistingWordTeX') -or
+    (Test-Path -LiteralPath (Join-Path ([Environment]::GetFolderPath('Programs')) 'WordTeX\WordTeX.lnk'))
+if ($setUpBefore -and -not (Get-ItemProperty -LiteralPath $RegRunKey -ErrorAction SilentlyContinue).WordTeX) { $NoAutostart = $true }
 
 # --- Portable package: use it where it is, no Python and no copying needed ---
 $portableExe = Join-Path $sourceRoot 'WordTeX.exe'
@@ -262,16 +281,21 @@ $stage = Join-Path $targetDir $files::StageName
 $launcherExe = Join-Path $targetDir 'WordTeX.exe'
 $uninstExe = Join-Path $targetDir 'Uninstall.exe'
 $venvDir = Join-Path $targetDir 'runtime'
-$hadRuntime = Test-Path -LiteralPath $venvDir
+$hadRuntime = $true # only known once an interrupted switch has been undone
 Write-Output "安装目录：$targetDir"
 
 $initContent = [IO.File]::ReadAllText((Join-Path $sourceRoot 'wordtex\__init__.py'))
 $version = if ($initContent -match '__version__\s*=\s*"([^"]+)"') { $Matches[1] } else { 'unknown' }
 
 $switched = $false
+$dirLock = Lock-InstallDir $targetDir
+trap { if ($dirLock) { $dirLock.Dispose() }; break } # held until everything is registered
 try {
-    if (Test-Path -LiteralPath (Join-Path $targetDir $files::JournalName)) { Stop-RunningWordTeX }
-    $files::PrepareStage($targetDir)
+    if (Test-Path -LiteralPath (Join-Path $targetDir $files::JournalName)) { Stop-RunningWordTeX -AppRoot $targetDir }
+    $hadRuntime = $files::PrepareStage($targetDir)
+    if ($files::IsWritableByOthers($targetDir)) {
+        Write-Output '提示：这台电脑的其他用户也能修改该安装目录。多人共用电脑时，建议安装到默认位置。'
+    }
     New-Item -ItemType Directory -Path (Join-Path $stage 'scripts'), (Join-Path $stage 'installer'), (Join-Path $stage 'docs\assets') -Force | Out-Null
     foreach ($file in @('WordTeX.pyw', 'run_WordTeX.bat', 'requirements.txt', 'README.md', 'LICENSE', 'pyproject.toml', 'Install.cmd', 'Uninstall.cmd',
                         'scripts\install.ps1', 'installer\InstallFiles.cs', 'docs\assets\wordtex-logo.ico', 'docs\assets\sponsor-qr.jpg')) {
@@ -327,7 +351,9 @@ try {
     $manifestJson = [PSCustomObject]@{ Version = $version; Files = $entries } | ConvertTo-Json -Depth 5
     [IO.File]::WriteAllText((Join-Path $stage $files::ManifestName), $manifestJson, $utf8)
 
-    Stop-RunningWordTeX
+    Stop-RunningWordTeX -AppRoot $targetDir
+    # Only one WordTeX runs at a time: the install being replaced would keep the new one from starting
+    if ($recordedDir -and -not $files::SamePath($recordedDir, $targetDir)) { Stop-RunningWordTeX -AppRoot $recordedDir }
     $files::SwitchToStage($targetDir, $log)
     $switched = $true
 }
@@ -367,6 +393,7 @@ Set-ItemProperty -LiteralPath $RegUninstallKey -Name 'UninstallString' -Value "`
 Set-ItemProperty -LiteralPath $RegUninstallKey -Name 'QuietUninstallString' -Value "`"$uninstExe`" --uninstall --silent"
 
 if (-not $NoAutostart) { Set-ItemProperty -LiteralPath $RegRunKey -Name 'WordTeX' -Value "`"$launcherExe`"" }
+$dirLock.Dispose()
 if (-not $NoLaunch) { Start-Process -FilePath $launcherExe -WorkingDirectory $targetDir }
 
 Write-Output "WordTeX v$version 已成功安装至：$targetDir"

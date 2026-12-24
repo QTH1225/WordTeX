@@ -62,7 +62,7 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "general.language_title": "界面语言",
         "general.language_subtitle": "切换设置中心与公式输入框的显示语言（立即生效，默认简体中文）",
         "general.trigger_title": "公式唤起方式",
-        "general.trigger_subtitle": r"仅在 Word 正文生效；连按两次 \\ 输出原字符或中文顿号",
+        "general.trigger_subtitle": r"仅在 Word 正文生效；连按两次触发键（\ 或 $）输出原字符",
         "general.trigger.backslash": r"直接按 \ 键唤起 (推荐)",
         "general.trigger.dollar": "按 $ 键唤起 (Markdown 风格)",
         "general.trigger.hotkey": "仅通过快捷键唤起",
@@ -202,7 +202,7 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "diag.log_missing_parent": "日志文件尚未生成（当前尚无记录），已打开所在目录。",
         "diag.log_missing_created": "日志文件尚未生成，已打开配置目录。",
         "diag.log_open_failed": "无法打开日志：{exc}",
-        "diag.report_copied": "✓ 已复制诊断报告到剪贴板（可用于提交 Issue）。",
+        "diag.report_copied": "✓ 已复制诊断报告（用户名、用户目录和公式命令已隐藏）。提交 Issue 前请先检查内容。",
         # Page 5: About & Updates
         "about.title": "关于与更新",
         "about.subtitle": "WordTeX v{version} · 查看版本更新、项目信息、开源许可与赞赏支持。",
@@ -283,6 +283,7 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "popup.badge_reedit_numbered": "编辑·编号",
         "popup.hint_default": "Tab 补全 · Esc",
         "popup.hint_backslash": r"Tab 补全 · \\ 原字 · Esc",
+        "popup.hint_dollar": "Tab 补全 · $$ 原字 · Esc",
         "popup.hint_draft": "Ctrl+Z 恢复草稿 · Esc",
         "popup.hint_draft_restored": "已恢复上次草稿 ✓ · Enter 上屏",
         "popup.hint_pinned": r"已收藏 ★ · \fav",
@@ -331,7 +332,7 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "general.language_title": "Display Language",
         "general.language_subtitle": "Switch language for Settings and the formula popup (applies instantly, default Chinese)",
         "general.trigger_title": "Popup Trigger Mode",
-        "general.trigger_subtitle": r"Active in Word body only; press \\ twice to type a literal backslash or CJK pause mark",
+        "general.trigger_subtitle": r"Active in Word body only; press the trigger key (\ or $) twice to type it literally",
         "general.trigger.backslash": r"Press \ directly (Recommended)",
         "general.trigger.dollar": "Press $ (Markdown style)",
         "general.trigger.hotkey": "Shortcut key only",
@@ -471,7 +472,7 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "diag.log_missing_parent": "Log file not yet created (no entries yet); opened its folder.",
         "diag.log_missing_created": "Log file not yet created; opened config folder.",
         "diag.log_open_failed": "Could not open log: {exc}",
-        "diag.report_copied": "✓ Diagnostic report copied to clipboard (ready for GitHub Issues).",
+        "diag.report_copied": "✓ Diagnostic report copied (username, home folder, and formula commands redacted). Please review before posting.",
         # Page 5: About & Updates
         "about.title": "About & Updates",
         "about.subtitle": "WordTeX v{version} · Updates, project info, open-source licenses, and support.",
@@ -552,6 +553,7 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "popup.badge_reedit_numbered": "Edit·#",
         "popup.hint_default": "Tab Complete · Esc",
         "popup.hint_backslash": r"Tab · \\ Literal · Esc",
+        "popup.hint_dollar": "Tab · $$ Literal · Esc",
         "popup.hint_draft": "Ctrl+Z Draft · Esc",
         "popup.hint_draft_restored": "Draft restored ✓ · Enter",
         "popup.hint_pinned": r"Pinned ★ · \fav",
@@ -774,8 +776,28 @@ def localize_preview_error(err: str, lang: str = DEFAULT_LANGUAGE) -> str:
         return r"Unmatched \left / \right delimiter"
     if "矩阵或公式环境结构待完善" in text:
         return r"Incomplete environment — check \begin / \end"
+    m_arr_arg = re.match(r"^数组列格式无效，(.+?) 后面缺少花括号参数$", text)
+    if m_arr_arg:
+        return f"Invalid array column spec: {m_arr_arg.group(1)} requires braces {{}}"
+    m_arr_unsup = re.match(r"^数组列格式 (.+?)\{\.\.\.\} 中的内容无法插入 Word", text)
+    if m_arr_unsup:
+        return f"Array column spec {m_arr_unsup.group(1)}{{...}} is not supported in Word; put it inside cells"
+    m_arr_char = re.match(r"^数组列格式无效，不支持 (.+?)，请使用", text)
+    if m_arr_char:
+        return f"Invalid array alignment '{m_arr_char.group(1)}' (use l, c, r, |)"
+    m_arr_cols = re.match(r"^数组列数过多，最多 (\d+) 列$", text)
+    if m_arr_cols:
+        return f"Too many array columns (max {m_arr_cols.group(1)})"
+    if "数组列格式缺少右花括号" in text:
+        return "Missing closing brace in array column spec"
     if "数组列格式无效" in text:
         return "Invalid array alignment (use l, c, r, |)"
+    m_too_long = re.match(r"^公式过长（展开宏后超过 (\d+) 个字符）", text)
+    if m_too_long:
+        return f"Formula too long (exceeds {m_too_long.group(1)} chars after macro expansion) — please split it"
+    m_macro_def = re.match(r"^公式内不能定义宏（(.+?)）", text)
+    if m_macro_def:
+        return f"Macro definition ({m_macro_def.group(1)}) is not allowed inside a formula — add it in Custom Macros"
     if "对齐符 &" in text:
         return r"Stray & outside matrix — use \&"
     if "嵌套过深" in text:
@@ -882,9 +904,20 @@ def localize_updater_message(msg: str, lang: str = DEFAULT_LANGUAGE) -> str:
         "下载重定向到了不受信任的地址": "Download redirected to an untrusted host",
         "下载安装包失败。": "Failed to download installer.",
         "未找到已下载的安装程序文件。": "Downloaded installer file was not found.",
+        "检查更新失败，请稍后再试。": "Update check failed. Please try again later.",
+        "服务器返回的内容过大，已停止接收": "Server response exceeded size limit; download stopped.",
+        "连接提前中断，内容不完整": "Connection closed early; response incomplete.",
+        "安装包大小与发布信息不符，已停止下载": "Installer size does not match release metadata; download stopped.",
+        "安装包在下载后发生了变化或无法读取，未通过 SHA-256 复核，已取消升级。请重新下载。": (
+            "Installer changed or could not be read after download (SHA-256 re-check failed). "
+            "Upgrade cancelled; please download again."
+        ),
     }
     if text in exact:
         return exact[text]
+    if text.startswith("无法获取 SHA-256 校验文件，已中止升级以保障安全："):
+        reason = localize_updater_message(text[len("无法获取 SHA-256 校验文件，已中止升级以保障安全：") :], lang)
+        return "Could not fetch SHA-256 checksum file; upgrade aborted: " + reason
     if text.startswith("检查更新失败："):
         return "Update check failed: " + text[len("检查更新失败：") :]
     if text.startswith("解析版本信息失败："):

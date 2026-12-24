@@ -98,6 +98,18 @@ try {
     Assert-That ((Read-Result).ok -eq $false) '升级结果应为失败'
     Assert-That (@(Get-ChildItem -LiteralPath $foreign -Force).Count -eq 1) '拒绝安装后目录内容有变化'
 
+    Write-Host '== 3b. 另一个安装程序占用目录时放弃，不改动文件'
+    Add-Type -TypeDefinition ([IO.File]::ReadAllText((Join-Path (Split-Path -Parent $PSScriptRoot) 'installer\InstallFiles.cs'))) `
+        -ReferencedAssemblies 'System.Core', 'System.Web.Extensions'
+    $dirLock = [WordTeXSetup.InstallFiles]::AcquireLock($root, 0)
+    try {
+        Assert-That ((Install-Silently $SetupExe $root) -eq [WordTeXSetup.InstallFiles]::ExitBusy) '目录被占用时安装的退出码不对'
+        Assert-That ((Read-Result).ok -eq $false) '目录被占用时升级结果应为失败'
+        Assert-That ((Invoke-Exe (Join-Path $root 'Uninstall.exe') @('--uninstall', '--silent')) -eq [WordTeXSetup.InstallFiles]::ExitBusy) '目录被占用时卸载的退出码不对'
+        Assert-Installed
+    }
+    finally { $dirLock.Dispose() }
+
     Write-Host '== 4. 保留配置卸载'
     $uninstaller = Join-Path $root 'Uninstall.exe'
     Assert-That ((Invoke-Exe $uninstaller @('--uninstall', '--silent')) -eq 0) '保留配置卸载返回非 0'
