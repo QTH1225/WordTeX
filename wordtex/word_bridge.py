@@ -360,6 +360,21 @@ _OMML_MEANINGFUL_PROPS = {
 }
 
 
+def _is_field_error_text(text: str) -> bool:
+    """Return True if a Word field result string looks like a localized Word error message."""
+    low = (text or "").lower()
+    if not low:
+        return False
+    return bool(
+        "!" in low
+        or "！" in low
+        or re.search(
+            r"(?:错误|エラー|오류|ошибка|\b(?:error|fehler|erreur|errore|erro|błąd|fout|fel|chyba)\b)",
+            low,
+        )
+    )
+
+
 def omml_fingerprint(word_open_xml: str) -> Optional[str]:
     """Hash the structure and characters of the first equation, ignoring fonts, sizes, run splits,
     whitespace and omitted defaults, so only a real edit of the formula changes the result.
@@ -375,6 +390,30 @@ def omml_fingerprint(word_open_xml: str) -> Optional[str]:
     if omath is None:
         return None
 
+    def _run_style(node) -> str:
+        parts: List[str] = []
+        rpr = node.find(f"{{{M_NS}}}rPr")
+        if rpr is not None:
+            nor = rpr.find(f"{{{M_NS}}}nor")
+            if nor is not None and nor.get(f"{{{M_NS}}}val", "1") not in ("0", "false", "off"):
+                parts.append("nor=1")
+            scr = rpr.find(f"{{{M_NS}}}scr")
+            if scr is not None:
+                val = scr.get(f"{{{M_NS}}}val", "")
+                if val and val != "roman":
+                    parts.append(f"scr={val}")
+            sty = rpr.find(f"{{{M_NS}}}sty")
+            if sty is not None:
+                val = sty.get(f"{{{M_NS}}}val", "")
+                if val and val != "i":
+                    parts.append(f"sty={val}")
+        wrpr = node.find(f"{{{W_NS}}}rPr")
+        if wrpr is not None:
+            bold = wrpr.find(f"{{{W_NS}}}b")
+            if bold is not None and bold.get(f"{{{W_NS}}}val", "1") not in ("0", "false", "off"):
+                parts.append("b=1")
+        return "|".join(parts)
+
     def _walk(node) -> str:
         if not isinstance(node.tag, str):
             return ""
@@ -383,10 +422,14 @@ def omml_fingerprint(word_open_xml: str) -> Optional[str]:
         if tag.endswith("Pr") or (qname.namespace == W_NS and tag in ("del", "moveFrom")):
             return ""
         if tag == "t":
-            text = unicodedata.normalize("NFKC", node.text or "")
+            # NFC preserves Unicode math alphanumerics (e.g. ℝ, 𝐚, 𝑥) that NFKC collapses to ASCII
+            text = unicodedata.normalize("NFC", node.text or "")
             return "".join(ch for ch in text if not ch.isspace() and unicodedata.category(ch) not in ("Cf", "Cc"))
         inner = "".join(_walk(child) for child in node)
-        if qname.namespace != M_NS or tag in ("r", "oMath", "box"):
+        if qname.namespace == M_NS and tag == "r":
+            style = _run_style(node)
+            return f"<r|{style}>{inner}</r>" if style else inner
+        if qname.namespace != M_NS or tag in ("oMath", "box"):
             return inner
         props = ""
         for name, default in _OMML_MEANINGFUL_PROPS.get(tag, ()):
@@ -1057,11 +1100,21 @@ class WordBridge:
             snap_rng = omath_rng
 
         def _write_fingerprint() -> None:
+            xml = ""
             try:
-                fp = omml_fingerprint(snap_rng.WordOpenXML)
+                xml = snap_rng.WordOpenXML
             except Exception:
-                _log.info("Host cannot export equation XML; manual edits will not be detected")
-                return
+                _log.debug("Snapshot range invalidated before reading equation XML", exc_info=True)
+            fp = omml_fingerprint(xml) if xml else None
+            if not fp:
+                try:
+                    with _hidden_bookmarks(doc):
+                        if doc.Bookmarks.Exists(bm_name):
+                            xml = doc.Bookmarks(bm_name).Range.WordOpenXML
+                    fp = omml_fingerprint(xml) if xml else None
+                except Exception:
+                    _log.info("Host cannot export equation XML; manual edits will not be detected")
+                    return
             if not fp:
                 return
             fp_name = bm_name + WTX_FINGERPRINT_SUFFIX
@@ -1970,23 +2023,54 @@ class WordBridge:
     @staticmethod
     def _compute_active_column_width(eq_para) -> float:
         """Compute exact available line width in points for right-numbered equations across:
-          1. Table cells (`cell.Width - LeftPadding - RightPadding`)
+          1. Table cells (`cell.Width - LeftPadding - RightPadding`, estimating when `wdUndefined`)
           2. Equal or unequal multi-column journal layouts (`PageSetup.TextColumns`)
           3. Standard single-column pages (`PageWidth - LeftMargin - RightMargin`)."""
+        printable = 415.0
+        ps = None
         try:
-            rng = eq_para.Range
-            if rng.Cells.Count > 0:
-                cell = rng.Cells.Item(1)
-                cw = float(cell.Width) - float(cell.LeftPadding) - float(cell.RightPadding)
-                if 80.0 <= cw < 5000.0:
-                    return cw
+            sec = eq_para.Range.Sections.Item(1)
+            ps = sec.PageSetup
+            raw_print = float(ps.PageWidth) - float(ps.LeftMargin) - float(ps.RightMargin)
+            if 100.0 <= raw_print < 5000.0:
+                printable = raw_print
         except Exception:
             pass
 
         try:
-            sec = eq_para.Range.Sections.Item(1)
-            ps = sec.PageSetup
-            printable = float(ps.PageWidth) - float(ps.LeftMargin) - float(ps.RightMargin)
+            rng = eq_para.Range
+            if rng.Cells.Count > 0:
+                cell = rng.Cells.Item(1)
+                try:
+                    lp = float(cell.LeftPadding)
+                    lp = lp if 0.0 <= lp < 200.0 else 5.4
+                except Exception:
+                    lp = 5.4
+                try:
+                    rp = float(cell.RightPadding)
+                    rp = rp if 0.0 <= rp < 200.0 else 5.4
+                except Exception:
+                    rp = 5.4
+                raw_cw = float(cell.Width)
+                if 0.0 < raw_cw < 5000.0:
+                    cw = raw_cw - lp - rp
+                    if 80.0 <= cw < 5000.0:
+                        return cw
+                else:
+                    # Merged/autofit tables report `wdUndefined` (9999999): estimate column share
+                    try:
+                        tbl = rng.Tables.Item(1)
+                        t_cols = max(1, int(tbl.Columns.Count))
+                        est = printable / t_cols - lp - rp
+                        return max(80.0, min(printable, est))
+                    except Exception:
+                        return max(80.0, printable / 2.0 - lp - rp)
+        except Exception:
+            pass
+
+        try:
+            if ps is None:
+                return 415.0
             cols = ps.TextColumns
             col_cnt = int(cols.Count)
             if col_cnt > 1:
@@ -1994,12 +2078,6 @@ class WordBridge:
                 if 60.0 <= raw_w < 5000.0:
                     return raw_w
                 # Unequal column widths (`EvenlySpaced == False` -> `cols.Width == wdUndefined 9999999`)
-                try:
-                    c1_w = float(cols.Item(1).Width)
-                    if 60.0 <= c1_w < 5000.0:
-                        return c1_w
-                except Exception:
-                    pass
                 spacing = 18.0
                 try:
                     sp = float(cols.Spacing)
@@ -2007,6 +2085,37 @@ class WordBridge:
                         spacing = sp
                 except Exception:
                     pass
+                col_widths: List[Tuple[float, float]] = []
+                for c_idx in range(1, col_cnt + 1):
+                    try:
+                        item = cols.Item(c_idx)
+                        iw = float(item.Width)
+                        if not (60.0 <= iw < 5000.0):
+                            col_widths = []
+                            break
+                        try:
+                            sa = float(item.SpaceAfter)
+                            sa = sa if 0.0 <= sa < 500.0 else spacing
+                        except Exception:
+                            sa = spacing if c_idx < col_cnt else 0.0
+                        col_widths.append((iw, sa))
+                    except Exception:
+                        col_widths = []
+                        break
+                if col_widths:
+                    try:
+                        # wdHorizontalPositionRelativeToPage == 5
+                        rel_x = float(eq_para.Range.Information(5)) - float(ps.LeftMargin)
+                        if rel_x >= -20.0:
+                            cursor_x = 0.0
+                            for iw, sa in col_widths:
+                                if rel_x < cursor_x + iw + sa * 0.5:
+                                    return iw
+                                cursor_x += iw + sa
+                            return col_widths[-1][0]
+                    except Exception:
+                        pass
+                    return col_widths[0][0]
                 return max(120.0, (printable - spacing * (col_cnt - 1)) / col_cnt)
             return max(160.0, printable)
         except Exception:
@@ -2094,13 +2203,7 @@ class WordBridge:
             except Exception:
                 res_txt = ""
 
-            bad_styleref = (
-                not res_txt
-                or "错误" in res_txt
-                or "Error" in res_txt
-                or "error" in res_txt
-                or res_txt == "0"
-            )
+            bad_styleref = not res_txt or res_txt == "0" or _is_field_error_text(res_txt)
             if bad_styleref:
                 try:
                     f1.Delete()
@@ -2142,18 +2245,39 @@ class WordBridge:
         return name
 
     @staticmethod
-    def _pending_xref_id(doc, para) -> str:
-        """Identify a numbered line that has no bookmark yet. Covers the document, its length and
-        the whole line, so after any edit the id stops resolving instead of hitting another line."""
+    def _pending_xref_id(doc, para, story_type: int = WD_MAIN_TEXT_STORY, story_ord: int = 0) -> str:
+        """Identify a numbered line that has no bookmark yet. Covers the document, its story, its
+        length and the whole line, so after any edit the id stops resolving instead of hitting
+        another line."""
         start = int(para.Range.Start)
+        if story_type == WD_MAIN_TEXT_STORY:
+            story_end = str(int(doc.Content.End))
+            seed = "\x00".join((WordBridge._document_id(doc), story_end, str(start), para.Range.Text or ""))
+            return f"{XREF_PENDING_PREFIX}{start}:{hashlib.sha256(seed.encode('utf-8', 'replace')).hexdigest()[:32]}"
+        story_end = str(int(_story_range(para.Range).End))
         seed = "\x00".join(
-            (WordBridge._document_id(doc), str(int(doc.Content.End)), str(start), para.Range.Text or "")
+            (WordBridge._document_id(doc), str(story_type), str(story_ord), story_end, str(start), para.Range.Text or "")
         )
-        return f"{XREF_PENDING_PREFIX}{start}:{hashlib.sha256(seed.encode('utf-8', 'replace')).hexdigest()[:32]}"
+        return (
+            f"{XREF_PENDING_PREFIX}{story_type}:{story_ord}:{start}:"
+            f"{hashlib.sha256(seed.encode('utf-8', 'replace')).hexdigest()[:32]}"
+        )
+
+    def _iter_numbering_stories(self, doc) -> Iterator[Tuple[int, int, object]]:
+        """Yield `(story_type, ordinal_within_type, story_range)` for `_NUMBERING_STORIES`."""
+        ordinals: Dict[int, int] = {}
+        for story in self._iter_story_ranges(doc):
+            st = _story_type(story)
+            if st not in _NUMBERING_STORIES:
+                continue
+            ord_idx = ordinals.get(st, 0)
+            ordinals[st] = ord_idx + 1
+            yield st, ord_idx, story
 
     def list_numbered_equations(self, target_doc=None) -> List[Tuple[str, str, str]]:
         """Return `[(number_label, reference_id, latex_summary), ...]` in document order for all
-        right-numbered equations in the active Word document. Never changes the document.
+        right-numbered equations in body, footnotes, endnotes, and text frames. Never changes the
+        document.
 
         `reference_id` is opaque; pass it to `insert_equation_cross_reference()`, which adds the
         bookmark for equations that have none yet."""
@@ -2163,58 +2287,92 @@ class WordBridge:
             return []
 
         results: List[Tuple[str, str, str]] = []
+        seen_ranges: set[Tuple[int, int, int, int]] = set()
+        seen_bms: set[str] = set()
         failed = 0
         try:
             with _hidden_bookmarks(doc):
-                omaths = doc.OMaths
-                for idx in range(1, omaths.Count + 1):
+                for story_type, story_ord, story in self._iter_numbering_stories(doc):
                     try:
-                        om = omaths.Item(idx)
-                        para = om.Range.Paragraphs.Item(1)
-                        number = self._numbered_line(para)
-                        if number is None:
-                            continue
-                        # Summary for the picker: the stored source is enough, no XML comparison
-                        latex_summary = ""
-                        bms = om.Range.Bookmarks
-                        for b_i in range(1, bms.Count + 1):
-                            bn = str(bms.Item(b_i).Name or "")
-                            if bn.startswith(WTX_BOOKMARK_PREFIX):
-                                latex_summary = self._stored_latex(doc, bn)
-                                if latex_summary:
-                                    break
-                        if not latex_summary:
-                            latex_summary = self.engine.omml_to_latex_fallback(om.Range.WordOpenXML) or ""
-                        ref_id = number.xref_bookmark or self._pending_xref_id(doc, para)
-                        results.append((number.label, ref_id, latex_summary))
+                        omaths = story.OMaths
+                        cnt = int(omaths.Count)
                     except Exception:
                         failed += 1
-                        _log.debug("Skipped an equation while listing numbers", exc_info=True)
+                        _log.debug("Skipped an unreadable story while listing numbers", exc_info=True)
+                        continue
+                    for idx in range(1, cnt + 1):
+                        try:
+                            om = omaths.Item(idx)
+                            para = om.Range.Paragraphs.Item(1)
+                            range_key = (story_type, story_ord, int(para.Range.Start), int(para.Range.End))
+                            if range_key in seen_ranges:
+                                continue
+                            number = self._numbered_line(para)
+                            if number is None:
+                                continue
+                            if number.xref_bookmark and number.xref_bookmark in seen_bms:
+                                continue
+                            seen_ranges.add(range_key)
+                            if number.xref_bookmark:
+                                seen_bms.add(number.xref_bookmark)
+                            # Summary for the picker: the stored source is enough, no XML comparison
+                            latex_summary = ""
+                            bms = om.Range.Bookmarks
+                            for b_i in range(1, bms.Count + 1):
+                                bn = str(bms.Item(b_i).Name or "")
+                                if bn.startswith(WTX_BOOKMARK_PREFIX):
+                                    latex_summary = self._stored_latex(doc, bn)
+                                    if latex_summary:
+                                        break
+                            if not latex_summary:
+                                latex_summary = self.engine.omml_to_latex_fallback(om.Range.WordOpenXML) or ""
+                            ref_id = number.xref_bookmark or self._pending_xref_id(
+                                doc, para, story_type=story_type, story_ord=story_ord
+                            )
+                            results.append((number.label, ref_id, latex_summary))
+                        except Exception:
+                            failed += 1
+                            _log.debug("Skipped an equation while listing numbers", exc_info=True)
         except Exception:
             _log.exception("Could not list the numbered equations")
         if failed:
             _log.warning("Skipped %d unreadable equations while listing numbers", failed)
         return results
 
-    def _resolve_xref_target(self, doc, ref_id: str) -> Tuple[str, int, int]:
-        """Return `(bookmark name or '', label start, label end)`, or raise if the target is gone."""
+    def _resolve_xref_target(self, doc, ref_id: str) -> Tuple[str, object]:
+        """Return `(bookmark name or '', label_range)`, or raise if the target is gone."""
         gone = BridgeError("文档已改变或该编号已不存在，未插入引用；请重新输入 \\ref 选择公式")
         if not ref_id.startswith(XREF_PENDING_PREFIX):
             if not doc.Bookmarks.Exists(ref_id):
                 raise gone
-            rng = doc.Bookmarks(ref_id).Range
-            return ref_id, int(rng.Start), int(rng.End)
+            return ref_id, doc.Bookmarks(ref_id).Range
+        parts = ref_id[len(XREF_PENDING_PREFIX):].split(":")
         try:
-            start = int(ref_id[len(XREF_PENDING_PREFIX):].split(":", 1)[0])
+            if len(parts) == 2:
+                target_story_type, target_story_ord, start = WD_MAIN_TEXT_STORY, 0, int(parts[0])
+            elif len(parts) == 4:
+                target_story_type, target_story_ord, start = int(parts[0]), int(parts[1]), int(parts[2])
+            else:
+                raise ValueError("bad pending id")
         except ValueError:
             raise gone from None
-        if start >= int(doc.Content.End):
-            raise gone
-        para = doc.Range(start, start).Paragraphs.Item(1)
+        if target_story_type == WD_MAIN_TEXT_STORY:
+            if start >= int(doc.Content.End):
+                raise gone
+            story = doc.Content
+        else:
+            story = None
+            for st, st_ord, cand in self._iter_numbering_stories(doc):
+                if st == target_story_type and st_ord == target_story_ord:
+                    story = cand
+                    break
+            if story is None or start >= int(_story_range(story).End):
+                raise gone
+        para = _sub_range(story, start, start).Paragraphs.Item(1)
         number = self._numbered_line(para)
-        if number is None or self._pending_xref_id(doc, para) != ref_id:
+        if number is None or self._pending_xref_id(doc, para, target_story_type, target_story_ord) != ref_id:
             raise gone
-        return number.xref_bookmark, number.label_start, number.label_end
+        return number.xref_bookmark, _sub_range(story, number.label_start, number.label_end)
 
     def insert_equation_cross_reference(
         self,
@@ -2231,8 +2389,14 @@ class WordBridge:
             sel = app.Selection
             story = _require_editable_story(sel)
             with _hidden_bookmarks(doc):
-                bookmark, label_start, label_end = self._resolve_xref_target(doc, str(xref_bookmark_name))
-            if story == WD_MAIN_TEXT_STORY and int(sel.Start) < label_end and int(sel.End) > label_start:
+                bookmark, label_rng = self._resolve_xref_target(doc, str(xref_bookmark_name))
+            label_start, label_end = int(label_rng.Start), int(label_rng.End)
+            if (
+                story == WD_MAIN_TEXT_STORY
+                and _story_type(label_rng) == WD_MAIN_TEXT_STORY
+                and int(sel.Start) < label_end
+                and int(sel.End) > label_start
+            ):
                 raise BridgeError("光标或选区位于被引用的编号上，请移到别处后再插入引用")
             edit = _DocEdit(app, doc, sel.Range, "WordTeX 插入公式交叉引用").open()
         except BridgeError as exc:
@@ -2247,12 +2411,12 @@ class WordBridge:
                 edit.protect(int(sel.Start), int(sel.End))
                 if not bookmark:
                     # Not `mark_changed()`: a lone bookmark is removed below, never through `Undo`
-                    bookmark = new_bookmark = self._add_xref_bookmark(doc, doc.Range(label_start, label_end))
+                    bookmark = new_bookmark = self._add_xref_bookmark(doc, label_rng)
                 edit.delete(sel.Range)
                 fld = doc.Fields.Add(sel.Range, WD_FIELD_EMPTY, f"REF {bookmark} \\h", True)
                 edit.mark_changed()
                 shown = fld.Result.Text or ""
-                if "错误" in shown or "error" in shown.lower():
+                if _is_field_error_text(shown):
                     raise BridgeError("Word 未能解析该引用")
                 end_pos = int(fld.Result.End)
                 # In Word's character stream (`\x13 code \x14 result \x15`), `fld.Result.End`
@@ -2556,6 +2720,12 @@ class WordBridge:
                     out_single = f"$$\n{ctx.original_latex}{tag_str}\n$$"
                 else:
                     out_single = f"${ctx.original_latex}$"
+                if ctx.has_unread_content:
+                    return _deliver(
+                        "已将当前光标处的公式复制为 LaTeX 源码（警告：该公式含 Word 中新增的无法读取内容，请核对）",
+                        out_single,
+                        1,
+                    )
                 return _deliver("已将当前光标处的公式复制为 LaTeX 源码", out_single, 1)
 
             cur_para = sel.Paragraphs.Item(1)
@@ -2573,6 +2743,8 @@ class WordBridge:
         paras = scan_rng.Paragraphs
         para_lines: List[str] = []
         eq_total = 0
+        skipped_eq = 0
+        placeholder = "[公式导出失败]"
 
         for p_idx in range(1, paras.Count + 1):
             para = paras.Item(p_idx)
@@ -2593,7 +2765,10 @@ class WordBridge:
                         tag_part = f" \\tag{{{tag_val}}}" if tag_val else ""
                         para_lines.append(f"$$\n{eq_tex}{tag_part}\n$$")
                         eq_total += 1
-                        continue
+                    else:
+                        para_lines.append(placeholder)
+                        skipped_eq += 1
+                    continue
 
             sub_rng = _sub_range(anchor, p_s, p_e)
             om_count = sub_rng.OMaths.Count
@@ -2615,7 +2790,10 @@ class WordBridge:
                     if eq_tex:
                         para_lines.append(f"$$\n{eq_tex}\n$$")
                         eq_total += 1
-                        continue
+                    else:
+                        para_lines.append(placeholder)
+                        skipped_eq += 1
+                    continue
 
             seg_parts: List[str] = []
             cur = p_s
@@ -2628,6 +2806,9 @@ class WordBridge:
                 if eq_tex:
                     seg_parts.append(f"${eq_tex}$")
                     eq_total += 1
+                else:
+                    seg_parts.append(placeholder)
+                    skipped_eq += 1
                 cur = max(cur, om_e)
             if cur < p_e:
                 seg_parts.append(self._clean_word_plain_text(_sub_range(anchor, cur, p_e).Text or ""))
@@ -2636,7 +2817,8 @@ class WordBridge:
         exported = "\n".join(para_lines).strip()
         if not exported:
             return False, f"当前{scope_label}内没有可导出的文本或公式内容", "", 0
-        return _deliver(f"已将{scope_label}内容（含 {eq_total} 个公式）复制为 LaTeX / Markdown 文本", exported, eq_total)
+        skip_note = f"（另有 {skipped_eq} 个公式未能导出，已用占位符标记）" if skipped_eq else ""
+        return _deliver(f"已将{scope_label}内容（含 {eq_total} 个公式）复制为 LaTeX / Markdown 文本{skip_note}", exported, eq_total)
 
     @staticmethod
     def _copy_text_to_clipboard(text: str) -> bool:
@@ -2748,7 +2930,8 @@ class WordBridge:
                             continue  # pictures and lines have no text frame
         except Exception as exc:
             _log.exception("Batch math font unification failed (font=%s, count=%d)", math_font, count)
-            return False, f"批量转换失败: {exc}", count
+            partial = f"（此前已处理 {count} 个公式）" if count > 0 else ""
+            return False, f"批量切换字体失败: {exc}{partial}", count
 
         if failed:
             _log.warning("Font unification skipped %d equations or areas", failed)
@@ -2765,17 +2948,86 @@ class WordBridge:
 
         updated_count = 0
         failed = 0
+        ref_stories: List[Tuple[int, object]] = []
+        first_ref_idx: Optional[int] = None
+        last_seq_idx = -1
         try:
             with _DocEdit(app, doc, doc.Content, "WordTeX 刷新全文编号与引用"):
-                for story in self._iter_story_ranges(doc):
+                try:
+                    tocs = doc.TablesOfContents
+                    toc_cnt = int(tocs.Count)
+                except Exception:
+                    tocs, toc_cnt = None, 0
+                if tocs is not None and toc_cnt > 0:
+                    for ti in range(1, toc_cnt + 1):
+                        try:
+                            tocs.Item(ti).Update()
+                            updated_count += 1
+                        except Exception:
+                            failed += 1
+                            _log.warning("Could not refresh a table of contents", exc_info=True)
+
+                for story_idx, story in enumerate(self._iter_story_ranges(doc)):
                     try:
-                        f_cnt = int(story.Fields.Count)
-                        if f_cnt > 0:
-                            story.Fields.Update()
+                        fields = story.Fields
+                        f_cnt = int(fields.Count)
+                        if f_cnt <= 0:
+                            continue
+                        has_toc = False
+                        has_ref = False
+                        for fi in range(1, f_cnt + 1):
+                            try:
+                                code = str(fields.Item(fi).Code.Text or "")
+                            except Exception:
+                                continue
+                            if re.match(r"\s*TOC\b", code, re.IGNORECASE):
+                                has_toc = True
+                            elif re.match(r"\s*REF\b", code, re.IGNORECASE):
+                                has_ref = True
+                            elif re.match(r"\s*SEQ\b", code, re.IGNORECASE):
+                                last_seq_idx = story_idx
+                        if has_ref:
+                            ref_stories.append((story_idx, story))
+                            if first_ref_idx is None:
+                                first_ref_idx = story_idx
+                        if has_toc:
+                            # Update non-TOC fields individually so Word skips the modal TOC prompt
+                            for fi in range(1, f_cnt + 1):
+                                try:
+                                    fld = fields.Item(fi)
+                                    code = str(fld.Code.Text or "")
+                                    if re.match(r"\s*TOC\b", code, re.IGNORECASE):
+                                        continue
+                                    fld.Update()
+                                    updated_count += 1
+                                except Exception:
+                                    failed += 1
+                                    _log.warning("Could not refresh one field", exc_info=True)
+                        else:
+                            fields.Update()
                             updated_count += f_cnt
                     except Exception:
                         failed += 1
                         _log.warning("Could not refresh the fields of one document area", exc_info=True)
+
+                # Second pass so REF fields in earlier stories reflect updated SEQ numbers in later ones
+                if first_ref_idx is not None and last_seq_idx > first_ref_idx:
+                    for story_idx, story in ref_stories:
+                        if story_idx >= last_seq_idx:
+                            continue
+                        try:
+                            fields = story.Fields
+                            for fi in range(1, int(fields.Count) + 1):
+                                try:
+                                    fld = fields.Item(fi)
+                                    if re.match(r"\s*REF\b", str(fld.Code.Text or ""), re.IGNORECASE):
+                                        fld.Update()
+                                except Exception:
+                                    failed += 1
+                                    _log.warning("Could not refresh a cross-story REF field", exc_info=True)
+                        except Exception:
+                            failed += 1
+                            _log.warning("Could not complete second-pass REF refresh", exc_info=True)
         except Exception as exc:
             _log.exception("Failed to refresh document fields")
             return False, f"刷新全文域失败: {exc}", updated_count

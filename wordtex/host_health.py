@@ -155,7 +155,7 @@ def check_word_uipi_and_health(
             opus_candidates.append(hwnd)
     if not opus_candidates:
         first_opus = int(user32.FindWindowW("OpusApp", None) or 0)
-        if first_opus:
+        if first_opus and user32.IsWindowVisible(wintypes.HWND(first_opus)):
             opus_candidates.append(first_opus)
 
     self_elev = _is_pid_elevated(os.getpid())
@@ -176,7 +176,21 @@ def check_word_uipi_and_health(
     host_name = detect_host_app_name(opus_hwnd) if word_running else ""
     is_wps = host_name == "WPS 文字"
     uipi_mismatch = bool(word_elev is True and self_elev is False)
+    uipi_unknown = bool(word_running and (word_elev is None or self_elev is None))
     host_label = host_name or "Word / WPS"
+
+    if uipi_mismatch:
+        uipi_detail = f"警告：{host_label} 以管理员运行，快捷键将被系统拦截"
+        uipi_ok = False
+    elif uipi_unknown:
+        uipi_detail = f"未确认：{host_label} 权限状态未知，无法验证快捷键是否受限"
+        uipi_ok = False
+    elif word_running:
+        uipi_detail = f"权限一致（{host_label} 通信正常）"
+        uipi_ok = True
+    else:
+        uipi_detail = "正常（待打开 Word / WPS 文档）"
+        uipi_ok = True
 
     rows: List[Tuple[str, str, bool]] = [
         (
@@ -193,10 +207,8 @@ def check_word_uipi_and_health(
         ),
         (
             "Windows 权限隔离匹配 (UIPI)",
-            f"警告：{host_label} 以管理员运行，快捷键将被系统拦截"
-            if uipi_mismatch
-            else (f"权限一致（{host_label} 通信正常）" if word_running else "正常（待打开 Word / WPS 文档）"),
-            not uipi_mismatch,
+            uipi_detail,
+            uipi_ok,
         ),
         (
             f"当前数学字体 ({math_font})",
@@ -216,7 +228,7 @@ def check_word_uipi_and_health(
         "self_elevated": self_elev,
         "word_elevated": word_elev,
         "uipi_mismatch": uipi_mismatch,
-        "uipi_ok": not uipi_mismatch,
+        "uipi_ok": uipi_ok,
         "math_font": math_font,
         "math_font_installed": font_installed,
         "rows": rows,
