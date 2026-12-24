@@ -514,12 +514,20 @@ class TypographyPageMixin:
     def _on_font_download_done(self, fname: str, ok: bool, msg: str) -> None:
         self._font_downloading_name = ""
         if ok:
-            self._finish_font_installed(fname, self._tr("typo.font_download_ok", font=fname))
+            ok_msg = self._tr("typo.font_download_ok", font=fname)
+            self._finish_font_installed(fname, ok_msg)
+            if self._dismissed and self._on_notify_cb is not None:
+                self._on_notify_cb(self._tr("typo.font_install_err_title"), ok_msg)
         else:
             err_txt = self._tr("typo.font_download_fail", font=fname, err=msg)
             self._update_font_preview_strip(self._selected_font_name())
             self._set_status(f"! {err_txt}", error=True)
-            QMessageBox.warning(self, self._tr("typo.font_install_err_title"), err_txt)
+            if self._dismissed or self.isMinimized():
+                # Avoid popping a modal dialog over Word after the user closed or minimized Settings
+                if self._on_notify_cb is not None:
+                    self._on_notify_cb(self._tr("typo.font_install_err_title"), err_txt)
+            else:
+                QMessageBox.warning(self, self._tr("typo.font_install_err_title"), err_txt)
 
     def _on_math_font_text_changed(self, _txt: str = "") -> None:
         self._update_font_preview_strip(self._selected_font_name())

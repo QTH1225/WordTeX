@@ -28,9 +28,11 @@ from wordtex.config import (
     split_hotkey_tokens,
 )
 from wordtex.i18n import localize_diag_rows
-from wordtex.logger import format_diagnostic_report, get_log_path
+from wordtex.logger import format_diagnostic_report, get_log_path, get_logger
 from wordtex.ui.settings.widgets import KeycapCluster, _make_card, _make_divider, _make_setting_row
 from wordtex.ui.win11_dwm import make_ui_font
+
+_log = get_logger("settings_dialog")
 
 
 class DiagnosticsPageMixin:
@@ -235,7 +237,8 @@ class DiagnosticsPageMixin:
         )
 
     def _migrate_config_to(self, dest: Path, error_title: str) -> None:
-        if dest == WordTeXConfig.data_dir().resolve() and not WordTeXConfig.load_warning():
+        cur_dir = WordTeXConfig.data_dir().resolve()
+        if dest == cur_dir and not WordTeXConfig.load_warning():
             return
 
         # Flush the in-memory state first, so that the files being moved are current
@@ -245,8 +248,17 @@ class DiagnosticsPageMixin:
         except ConfigWriteBlockedError:
             config_flushed = False  # e.g. the folder is offline: choosing another one is the way out
         except OSError as exc:
-            QMessageBox.warning(self, error_title, self._tr("diag.err_save_before_migrate", exc=exc))
-            return
+            if isinstance(exc, PermissionError) or not WordTeXConfig._is_dir_writable(cur_dir):
+                # Read-only / non-writable folder: proceed so users can escape to a writable one
+                _log.warning(
+                    "Could not save config to %s before migrating (%s); proceeding with in-memory state",
+                    cur_dir,
+                    exc,
+                )
+                config_flushed = False
+            else:
+                QMessageBox.warning(self, error_title, self._tr("diag.err_save_before_migrate", exc=exc))
+                return
         usage_flushed = self._usage_store is None or self._usage_store.save()
         if not usage_flushed and config_flushed and not WordTeXConfig.load_warning():
             QMessageBox.warning(self, error_title, self._tr("diag.err_usage_before_migrate"))

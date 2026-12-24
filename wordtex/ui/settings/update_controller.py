@@ -40,8 +40,10 @@ class _UpdateSignals(QObject):
 
 class UpdateControllerMixin:
     def has_background_work(self) -> bool:
-        """Whether destroying this window would lose a running check / download or a finished installer."""
-        return self._update_state in ("checking", "downloading", "ready")
+        """Whether destroying this window would lose a running check / download, font download, or installer."""
+        return self._update_state in ("checking", "downloading", "ready") or bool(
+            getattr(self, "_font_downloading_name", "")
+        )
 
     def cancel_background_work(self) -> None:
         self._cancel_download_flag = True

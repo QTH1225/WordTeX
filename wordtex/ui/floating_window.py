@@ -40,7 +40,7 @@ from wordtex.latex_catalog import BUILTIN_ITEMS, CompletionItem, build_catalog, 
 from wordtex.logger import get_logger
 from wordtex.preview_renderer import LivePreviewController
 from wordtex.ui.completion_popup import EmbeddedCompletionList
-from wordtex.ui.snippet_editor import SnippetLineEdit, force_english_input_for_hwnd
+from wordtex.ui.snippet_editor import SnippetLineEdit, force_english_input_for_hwnd, parse_snippet_template
 from wordtex.ui.win11_dwm import (
     CODE_FONT_CSS,
     UI_FONT_CSS,
@@ -894,25 +894,44 @@ class WordTeXPopup(QWidget):
             safe.add(cmd)
         return frozenset(safe)
 
-    def _try_auto_expand_macro_before_boundary(self, ch: str) -> bool:
+    @staticmethod
+    def _macro_has_snippet_placeholder(expansion: str) -> bool:
+        """Return True when `expansion` contains `$1`/`${1:...}` placeholders or an interior `$0` stop."""
+        clean, stops = parse_snippet_template(expansion)
+        return any(s.index != 0 or s.pos < len(clean) for s in stops)
+
+    def _try_auto_expand_macro_before_boundary(self, ch: str) -> Optional[bool]:
         """When `macro_expand_mode == 'auto'`, expand an exact custom macro immediately before
-        a non-letter boundary character (LuaSnip-style), preserving snippet tabstops."""
+        a non-letter boundary character (LuaSnip-style), preserving snippet tabstops.
+
+        Returns `None` when nothing expanded, `True` when expanded and the boundary key should be
+        consumed (Space triggering a snippet-placeholder macro so it never leaks into `$1`), or
+        `False` when expanded and Qt should still insert the boundary character."""
         if self.config.macro_expand_mode != "auto":
-            return False
+            return None
         if not ch or ch not in " +-*/=()[]{},.;:^_&\\":
-            return False
+            return None
         if self.editor.hasSelectedText():
-            return False
+            return None
         token, start_idx, end_idx = self.editor.get_active_backslash_token()
         if not token or start_idx < 0:
-            return False
+            return None
         expansion = self.config.custom_macros.get(token)
         if not expansion or expansion == token:
-            return False
+            return None
+        has_inner_stop = self._macro_has_snippet_placeholder(expansion)
+        if has_inner_stop and ch != " ":
+            # Avoid leaking `{`, `(`, `+`, `=`, etc. into `$1` or silently dropping the operator
+            return None
         if self.usage_store is not None:
             self.usage_store.record_completion(token, persist=False)
+        if has_inner_stop:
+            self._set_completion_visible([])
         self.editor.apply_completion_snippet(start_idx, end_idx, expansion)
-        return True
+        if has_inner_stop:
+            self._sync_card_height_and_position()
+            return True
+        return False
 
     def eventFilter(self, obj: QObject, event: QEvent) -> bool:
         if obj is self.editor and event.type() == QEvent.KeyPress:
@@ -927,9 +946,10 @@ class WordTeXPopup(QWidget):
             # LuaSnip-style auto macro expansion on boundary characters (` `, `+`, `=`, `^`, `_`, `\`, etc.)
             self._allow_instant_macro_expand = False
             if not (mods & (Qt.ControlModifier | Qt.AltModifier)) and ke.text():
-                if self._try_auto_expand_macro_before_boundary(ke.text()):
-                    # Let the boundary character itself still be inserted naturally
-                    return False
+                boundary_res = self._try_auto_expand_macro_before_boundary(ke.text())
+                if boundary_res is not None:
+                    # True consumes Space for snippet-placeholder macros; False lets Qt insert the boundary char
+                    return boundary_res
                 ch_in = ke.text()
                 if (
                     len(ch_in) == 1
