@@ -98,6 +98,12 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "typo.font_download_specimen_tip": "当前未安装 {font}，左侧为该字体的真实样张预览；点击从 CTAN 镜像免权限下载并安装（无需重启 Word）",
         "typo.font_downloading_btn": "下载中...",
         "typo.font_downloading_pct": "下载中 {pct}%",
+        "typo.font_cancel_btn": "取消",
+        "typo.font_cancelling": "正在取消字体下载...",
+        "typo.font_download_cancelled": "已取消下载字体。",
+        "typo.font_refresh_btn": "↻",
+        "typo.font_refresh_tip": "重新扫描系统已安装的数学字体并刷新预览",
+        "typo.font_refreshed": "✓ 已刷新数学字体列表（检测到 {count} 款已安装字体）",
         "typo.font_download_started": "正在从 CTAN 镜像下载 {font} ...",
         "typo.font_download_ok": "已下载并安装 {font}（无需重启 Word，立即生效）",
         "typo.font_download_fail": "下载 {font} 失败：{err}",
@@ -218,6 +224,7 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "about.btn_download": "立即下载升级",
         "about.btn_cancel_download": "取消下载",
         "about.btn_install": "立即安装升级",
+        "about.btn_install_waiting": "继续安装升级 •",
         "about.btn_releases": "前往 Releases",
         "about.status_idle": "查询 GitHub Releases 最新版本，升级自动保留全部配置与宏。",
         "about.status_checking": "正在连接 GitHub Releases 检查最新版本...",
@@ -230,6 +237,7 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "about.status_dl_pct": "正在下载更新 {pct}%（{dl} / {total}）...",
         "about.status_dl_unknown": "正在下载更新（已接收 {dl}）...",
         "about.status_dl_ready": "✓ {msg}，点击“立即安装升级”即可自动完成更新并重启。",
+        "about.status_waiting_install": "● 安装包已下载并通过 SHA-256 校验，等待确认后即可安装。",
         "about.notify_dl_failed": "WordTeX 更新下载失败",
         "about.notify_dl_ready_title": "WordTeX 更新已下载",
         "about.notify_dl_ready_body": "打开设置中心的“关于与更新”页，点击“立即安装升级”即可完成更新。",
@@ -373,6 +381,12 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "typo.font_download_specimen_tip": "{font} is not installed (showing real font specimen). Click to download and install from CTAN mirror without admin rights",
         "typo.font_downloading_btn": "Downloading...",
         "typo.font_downloading_pct": "Downloading {pct}%",
+        "typo.font_cancel_btn": "Cancel",
+        "typo.font_cancelling": "Cancelling font download...",
+        "typo.font_download_cancelled": "Font download cancelled.",
+        "typo.font_refresh_btn": "↻",
+        "typo.font_refresh_tip": "Rescan installed math fonts and refresh previews",
+        "typo.font_refreshed": "✓ Math font list refreshed ({count} installed font(s) detected)",
         "typo.font_download_started": "Downloading {font} from CTAN mirror...",
         "typo.font_download_ok": "Downloaded and installed {font} (ready immediately, no Word restart needed)",
         "typo.font_download_fail": "Failed to download {font}: {err}",
@@ -493,6 +507,7 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "about.btn_download": "Download Update",
         "about.btn_cancel_download": "Cancel",
         "about.btn_install": "Install & Restart",
+        "about.btn_install_waiting": "Install Ready •",
         "about.btn_releases": "Open Releases",
         "about.status_idle": "Check GitHub Releases for updates; config and macros are preserved.",
         "about.status_checking": "Connecting to GitHub Releases...",
@@ -505,6 +520,7 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "about.status_dl_pct": "Downloading update {pct}% ({dl} / {total})...",
         "about.status_dl_unknown": "Downloading update ({dl} received)...",
         "about.status_dl_ready": "✓ {msg}. Click 'Install & Restart' to finish upgrading.",
+        "about.status_waiting_install": "● Verified installer is ready and waiting; click 'Install Ready' to install.",
         "about.notify_dl_failed": "WordTeX Update Download Failed",
         "about.notify_dl_ready_title": "WordTeX Update Ready",
         "about.notify_dl_ready_body": "Open Settings → About & Updates and click 'Install & Restart' to finish.",
@@ -976,6 +992,7 @@ def localize_font_message(msg: str, lang: str = DEFAULT_LANGUAGE) -> str:
             "Redirected to non-HTTPS URL": "重定向到了非 HTTPS 地址",
             "Invalid OpenType/TrueType font header": "无效的 OpenType/TrueType 字体文件头",
             "Incomplete font download (connection closed early)": "字体下载不完整（连接提前中断）",
+            "Font download cancelled": "已取消下载字体。",
         }
         if text in zh_exact:
             return zh_exact[text]
@@ -1014,6 +1031,42 @@ def localize_font_message(msg: str, lang: str = DEFAULT_LANGUAGE) -> str:
     if text.startswith("无法创建字体目录："):
         return "Could not create Fonts directory: " + text[len("无法创建字体目录：") :]
     return text
+
+
+def localize_config_message(msg: str, lang: str = DEFAULT_LANGUAGE) -> str:
+    """Translate ``WordTeXConfig.load_warning()`` lines for English UI."""
+    text = (msg or "").strip()
+    if not text or normalize_language(lang) != "en_US":
+        return text
+    out_lines: List[str] = []
+    for line in text.splitlines():
+        s = line.strip()
+        m_ro = re.match(r"^自定义配置目录不可写：(.+?)。可以读取现有配置，但更改无法保存。$", s)
+        if m_ro:
+            out_lines.append(f"Custom config directory is read-only: {m_ro.group(1)}. Existing settings can be read, but changes cannot be saved.")
+            continue
+        m_empty = re.match(r"^自定义配置目录中没有找到配置文件：(.+?)。当前使用默认设置，更改设置后会在该目录新建配置。$", s)
+        if m_empty:
+            out_lines.append(f"No config files found in custom directory: {m_empty.group(1)}. Using defaults until you save changes.")
+            continue
+        m_unavail = re.match(r"^自定义配置目录当前不可用：(.+?)。本次使用临时设置运行", s)
+        if m_unavail:
+            out_lines.append(f"Custom config directory is unavailable: {m_unavail.group(1)}. Running with temporary defaults; changes will not be saved.")
+            continue
+        m_ptr = re.match(r"^无法读取配置目录记录文件：(.+?)。本次使用临时设置运行", s)
+        if m_ptr:
+            out_lines.append(f"Could not read data_location.json: {m_ptr.group(1)}. Running with temporary defaults; changes will not be saved.")
+            continue
+        m_locked = re.match(r"^无法读取\s+(.+?)（可能正被其他程序占用）。", s)
+        if m_locked:
+            out_lines.append(f"Could not read {m_locked.group(1)} (it may be locked by another program). Changes will not be saved this session.")
+            continue
+        m_bak = re.match(r"^(.+?)\s+已损坏，已恢复为默认设置。原文件已备份到：(.+)$", s)
+        if m_bak:
+            out_lines.append(f"{m_bak.group(1)} was corrupted and reset to defaults. Backup saved to: {m_bak.group(2)}")
+            continue
+        out_lines.append(s)
+    return "\n".join(out_lines)
 
 
 _WORD_SCOPE_EN: Dict[str, str] = {

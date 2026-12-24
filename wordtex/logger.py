@@ -160,7 +160,7 @@ _UNKNOWN_NAME_RE = re.compile(r"(未知命令|未知环境)\s.*")
 
 _SHIELD_REDACT_RE = re.compile(
     r"""(?:\[(?:DEBUG|INFO|WARNING|ERROR|CRITICAL|OK|WARN)\])
-      | (?:^(?:WordTeX|OS|Python|Config\ Dir|Math\ Font|Active\ Host|XSL\ Available|UIPI\ OK):)
+      | (?:^(?:WordTeX|Edition|OS|Python|App\ Root|Config\ Dir|Config\ Warning|Language|Trigger\ Mode|Edit\ Hotkey|Math\ Font|Active\ Host|XSL\ Available|UIPI\ OK|Self\ Elevated|Word\ Elevated):)
       | (?:^---\ Recent\ wordtex\.log\ ---$)
       | (?:Microsoft\ Word|WPS\ Writer|WPS\ 文字)""",
     re.IGNORECASE | re.MULTILINE | re.VERBOSE,
@@ -207,16 +207,46 @@ def _redact_formula_names(log_text: str) -> str:
     return _PATH_OR_COMMAND_RE.sub(lambda m: m.group("path") or "<已隐藏>", log_text)
 
 
-def format_diagnostic_report(diag: dict, math_font: str = "", config_dir: Optional[Path] = None) -> str:
+def format_diagnostic_report(
+    diag: dict,
+    math_font: str = "",
+    config_dir: Optional[Path] = None,
+    *,
+    config: Optional[object] = None,
+) -> str:
     """Format a concise plain-text diagnostic snapshot for GitHub issue reports, without the user's
     folder, name, or formula commands. Other text is kept, so users should still look it over."""
     lines = [
         f"WordTeX v{__version__}",
-        f"OS: {platform.platform()}",
-        f"Python: {sys.version.split()[0]} ({sys.executable})",
     ]
+    try:
+        from wordtex.updater import detect_runtime_edition
+
+        lines.append(f"Edition: {detect_runtime_edition()}")
+    except Exception:
+        pass
+    lines.append(f"OS: {platform.platform()}")
+    lines.append(f"Python: {sys.version.split()[0]} ({sys.executable})")
+    try:
+        from wordtex.config import WordTeXConfig
+
+        lines.append(f"App Root: {WordTeXConfig.app_root()}")
+        load_warn = WordTeXConfig.load_warning()
+    except Exception:
+        load_warn = None
     if config_dir is not None:
         lines.append(f"Config Dir: {config_dir}")
+    if load_warn:
+        lines.append(f"Config Warning: {load_warn.replace(chr(10), ' | ')}")
+    if config is not None:
+        for label, attr in (
+            ("Language", "language"),
+            ("Trigger Mode", "trigger_mode"),
+            ("Edit Hotkey", "edit_hotkey"),
+        ):
+            val = getattr(config, attr, None)
+            if val is not None and str(val).strip():
+                lines.append(f"{label}: {val}")
     if math_font:
         lines.append(f"Math Font: {math_font}")
     host_name = str(diag.get("host_name") or "").strip() if isinstance(diag, dict) else ""
@@ -225,6 +255,10 @@ def format_diagnostic_report(diag: dict, math_font: str = "", config_dir: Option
     if isinstance(diag, dict):
         lines.append(f"XSL Available: {diag.get('xsl_ok')}")
         lines.append(f"UIPI OK: {diag.get('uipi_ok')}")
+        if "self_elevated" in diag:
+            lines.append(f"Self Elevated: {diag.get('self_elevated')}")
+        if "word_elevated" in diag:
+            lines.append(f"Word Elevated: {diag.get('word_elevated')}")
         for label, status_txt, is_ok in diag.get("rows", []):
             mark = "OK" if is_ok else "WARN"
             lines.append(f"- [{mark}] {label}: {status_txt}")

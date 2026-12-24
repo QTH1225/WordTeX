@@ -202,13 +202,19 @@ namespace WordTeXLauncher
                 Environment.NewLine + detail + Environment.NewLine + Environment.NewLine;
             string defaultCfg = Path.Combine(appDir, "config");
             string cfgDir = ResolveConfigDir(appDir);
-            bool isCustom = !string.Equals(
-                Path.GetFullPath(cfgDir).TrimEnd('\\'),
-                Path.GetFullPath(defaultCfg).TrimEnd('\\'),
-                StringComparison.OrdinalIgnoreCase);
+            bool isCustom = true;
+            bool cfgUsable = false;
+            try
+            {
+                string fullCfg = Path.GetFullPath(cfgDir).TrimEnd('\\');
+                string fullDefault = Path.GetFullPath(defaultCfg).TrimEnd('\\');
+                isCustom = !string.Equals(fullCfg, fullDefault, StringComparison.OrdinalIgnoreCase);
+                cfgUsable = !isCustom || Directory.Exists(cfgDir);
+            }
+            catch { }
 
             var targets = new List<string>();
-            if (!isCustom || Directory.Exists(cfgDir))
+            if (cfgUsable)
                 targets.Add(cfgDir);
             string localState = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),

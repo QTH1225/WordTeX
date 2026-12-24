@@ -549,8 +549,11 @@ namespace WordTeXSetup
                 UseShellExecute = false,
                 CreateNoWindow = true,
                 RedirectStandardOutput = true,
-                RedirectStandardError = true
+                RedirectStandardError = true,
+                StandardOutputEncoding = new UTF8Encoding(false),
+                StandardErrorEncoding = new UTF8Encoding(false)
             };
+            pipPsi.EnvironmentVariables["PYTHONUTF8"] = "1";
             var outBuf = new StringBuilder();
             var errBuf = new StringBuilder();
             using (var p = Process.Start(pipPsi))
@@ -1778,7 +1781,10 @@ namespace WordTeXSetup
                         if (dlg.ShowDialog(this) == DialogResult.OK)
                         {
                             string chosen = dlg.SelectedPath;
-                            if (!chosen.EndsWith("WordTeX", StringComparison.OrdinalIgnoreCase))
+                            bool isExisting = false;
+                            try { isExisting = InstallFiles.ClassifyTarget(chosen) == InstallTargetKind.ExistingWordTeX; }
+                            catch { }
+                            if (!isExisting && !chosen.TrimEnd('\\').EndsWith("WordTeX", StringComparison.OrdinalIgnoreCase))
                                 chosen = Path.Combine(chosen, "WordTeX");
                             _txtInstallDir.ValueText = chosen;
                             RefreshMigrationSource(chosen);
@@ -2492,6 +2498,7 @@ namespace WordTeXSetup
             _txtLog.Clear();
             _progBar.ErrorState = false;
             _progTitle.Text = "正在卸载";
+            _btnProgCopy.Text = "复制日志";
             _logExpanded = false;
             _btnLogToggle.Text = "详细信息 \u25B8";
 

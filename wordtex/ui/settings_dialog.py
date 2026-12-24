@@ -147,6 +147,8 @@ class SettingsDialog(
         self._macro_cat_buttons: Dict[str, QPushButton] = {}
         self._active_macro_category: str = "全部"
         self._diag_value_labels: List[QLabel] = []
+        self._themed_labels: Dict[QLabel, str] = {}
+        self._status_is_error: bool = False
         self._selected_popup_skin: str = normalize_skin_id(config.popup_skin)
         self._dark: bool = config.theme == "dark"
         self._pal: ThemePalette = DARK_PALETTE if self._dark else SETTINGS_LIGHT_PALETTE
@@ -256,9 +258,21 @@ class SettingsDialog(
         self._dismissed = True
         super().done(result)
 
+    def _set_label_color(self, label: QLabel, role: str = "muted") -> None:
+        """Track a label's semantic color role so theme toggles update it automatically."""
+        if not hasattr(self, "_themed_labels"):
+            self._themed_labels = {}
+        self._themed_labels[label] = role
+        color = (
+            self._pal.danger_text
+            if role == "danger"
+            else (self._pal.text_primary if role == "primary" else self._pal.text_muted)
+        )
+        label.setStyleSheet(f"color: {color};")
+
     def _set_status(self, text: str, error: bool = False) -> None:
         self._status_is_error = bool(error)
-        self.status_hint.setStyleSheet(f"color: {self._pal.danger_text if error else self._pal.text_muted};")
+        self._set_label_color(self.status_hint, "danger" if error else "muted")
         self.status_hint.setText(text)
 
     def _build_ui(self) -> None:
@@ -571,14 +585,17 @@ class SettingsDialog(
 
         self.setStyleSheet(build_qss(pal, dark))
         self.brand_title.setStyleSheet(f"color: {pal.text_primary}; font-weight: 600;")
-        self.brand_ver.setStyleSheet(f"color: {pal.text_muted};")
-        self.status_hint.setStyleSheet(
-            f"color: {pal.danger_text if getattr(self, '_status_is_error', False) else pal.text_muted};"
-        )
+        self._set_label_color(self.brand_ver, "muted")
+        self._set_label_color(self.status_hint, "danger" if getattr(self, "_status_is_error", False) else "muted")
+        for lbl, role in list(getattr(self, "_themed_labels", {}).items()):
+            try:
+                self._set_label_color(lbl, role)
+            except RuntimeError:
+                self._themed_labels.pop(lbl, None)
         for lbl_name in ("batch_result_lbl", "convert_result_lbl", "export_result_lbl"):
             lbl = getattr(self, lbl_name, None)
-            if lbl is not None:
-                lbl.setStyleSheet(f"color: {pal.text_primary};")
+            if lbl is not None and lbl not in getattr(self, "_themed_labels", {}):
+                self._set_label_color(lbl, "primary")
         if hasattr(self, "lbl_update_status"):
             self._set_update_status_role(getattr(self, "_update_status_role", "muted"))
         if hasattr(self, "_last_diag"):

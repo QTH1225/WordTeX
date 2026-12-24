@@ -27,7 +27,7 @@ from wordtex.config import (
     migrate_config_data,
     split_hotkey_tokens,
 )
-from wordtex.i18n import localize_diag_rows, normalize_language
+from wordtex.i18n import localize_config_message, localize_diag_rows, normalize_language
 from wordtex.logger import format_diagnostic_report, get_log_path, get_logger
 from wordtex.ui.settings.widgets import KeycapCluster, _make_card, _make_divider, _make_setting_row
 from wordtex.ui.win11_dwm import make_ui_font
@@ -125,6 +125,12 @@ class DiagnosticsPageMixin:
         ci_top.addWidget(self._btn_open_cfg_dir)
 
         ci_v.addLayout(ci_top)
+        self.lbl_cfg_warning = QLabel("")
+        self.lbl_cfg_warning.setFont(make_ui_font(11, QFont.Normal))
+        self.lbl_cfg_warning.setWordWrap(True)
+        self._set_label_color(self.lbl_cfg_warning, "danger")
+        self.lbl_cfg_warning.hide()
+        ci_v.addWidget(self.lbl_cfg_warning)
         self._refresh_config_dir_display()
 
         # Runtime Health & UIPI Diagnostics Card
@@ -214,9 +220,15 @@ class DiagnosticsPageMixin:
         is_local = cur_dir == default_dir
         tag = self._tr("diag.cfg_tag_local") if is_local else self._tr("diag.cfg_tag_custom")
         warning = WordTeXConfig.load_warning()
-        self.lbl_cfg_dir.setText(
-            self._tr("diag.cfg_current", path=cur_dir, tag=tag) + (f"\n! {warning}" if warning else "")
-        )
+        self.lbl_cfg_dir.setText(self._tr("diag.cfg_current", path=cur_dir, tag=tag))
+        if warning:
+            loc_warn = localize_config_message(warning, self._lang)
+            self._set_label_color(self.lbl_cfg_warning, "danger")
+            self.lbl_cfg_warning.setText(f"! {loc_warn}")
+            self.lbl_cfg_warning.show()
+        else:
+            self.lbl_cfg_warning.clear()
+            self.lbl_cfg_warning.hide()
         # While a custom folder is offline the install folder is only a temporary stand-in,
         # so switching to it for good must stay possible
         self.btn_restore_local_dir.setVisible(not is_local or bool(warning))
@@ -339,7 +351,7 @@ class DiagnosticsPageMixin:
             v_lbl.setProperty("role", "rowTitle" if is_ok else "rowSub")
             v_lbl.setFont(make_ui_font(12, QFont.Normal))
             if not is_ok:
-                v_lbl.setStyleSheet(f"color: {self._pal.danger_text};")
+                self._set_label_color(v_lbl, "danger")
             rh.addWidget(k_lbl, 1)
             rh.addWidget(v_lbl, 0, Qt.AlignRight)
             self._diag_rows_box.addWidget(row_w)
@@ -402,6 +414,7 @@ class DiagnosticsPageMixin:
             self._last_diag,
             math_font=self._selected_font_name(),
             config_dir=WordTeXConfig.data_dir(),
+            config=self.config,
         )
         clip = QApplication.clipboard()
         if clip is None:

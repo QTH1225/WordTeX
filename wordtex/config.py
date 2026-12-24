@@ -9,6 +9,7 @@ import re
 import shutil
 import stat
 import sys
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -504,6 +505,10 @@ def _is_https_url(url: str) -> bool:
     return parsed.scheme.lower() == "https" and bool(parsed.hostname)
 
 
+class _FontDownloadCancelled(Exception):
+    """User cancelled a font download."""
+
+
 class _HttpsOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
     """Check every redirect hop before connecting; rejects non-HTTPS targets."""
 
@@ -787,6 +792,7 @@ def download_and_install_math_font(
     progress_cb: Optional[Callable[[int, int], None]] = None,
     url_overrides: Optional[Tuple[str, ...]] = None,
     lang: Optional[str] = None,
+    cancel_event: Optional[threading.Event] = None,
 ) -> Tuple[bool, str]:
     """Download an open-source OpenType Math font from official CTAN HTTPS mirrors
     and install it per-user without admin rights or restarting Word."""
@@ -818,6 +824,8 @@ def download_and_install_math_font(
     last_err = "No download URL configured"
 
     for url in urls:
+        if cancel_event is not None and cancel_event.is_set():
+            return _ret(False, "Font download cancelled")
         if not _is_https_url(str(url)):
             last_err = "Untrusted non-HTTPS URL"
             continue
@@ -826,6 +834,8 @@ def download_and_install_math_font(
             downloaded = 0
             total = 0
             with _open_https_url(req, timeout=timeout) as resp, open(part_path, "wb") as out_f:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise _FontDownloadCancelled()
                 if not _is_https_url(resp.geturl()):
                     raise OSError("Redirected to non-HTTPS URL")
                 cl = (resp.headers.get("Content-Length") or "").strip()
@@ -834,6 +844,8 @@ def download_and_install_math_font(
                     if total > _MAX_FONT_BYTES:
                         raise OSError(f"Font file too large ({total} B)")
                 while True:
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise _FontDownloadCancelled()
                     chunk = resp.read(32768)
                     if not chunk:
                         break
@@ -847,6 +859,8 @@ def download_and_install_math_font(
                     raise OSError(f"Incomplete font download ({downloaded}/{total} B)")
                 if getattr(resp, "length", None):
                     raise OSError("Incomplete font download (connection closed early)")
+            if cancel_event is not None and cancel_event.is_set():
+                raise _FontDownloadCancelled()
             if downloaded < 32768:
                 raise OSError(f"File too small ({downloaded} B)")
             with open(part_path, "rb") as check_f:
@@ -863,6 +877,12 @@ def download_and_install_math_font(
                     time.sleep(delay)
             _register_per_user_font_file(dst, reg_value_name, update_registry=update_registry)
             return _ret(True, f"已下载并安装 {font_name}（无需重启 Word，立即生效）")
+        except _FontDownloadCancelled:
+            try:
+                part_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            return _ret(False, "Font download cancelled")
         except Exception as exc:
             last_err = str(exc)
             try:

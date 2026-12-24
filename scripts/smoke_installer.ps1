@@ -125,6 +125,45 @@ try {
     Assert-That ((Install-Silently $SetupExe $root) -eq 0) '重装返回非 0'
     Assert-Installed
     Assert-That ([IO.File]::ReadAllText($config).Contains('keep-me')) '重装改动了保留的配置'
+
+    Write-Host '== 5b. 外部 data_location.json 升级保留迁移配置'
+    $extCfgDir = Join-Path $env:RUNNER_TEMP 'WordTeX External Config'
+    New-Item -ItemType Directory -Path $extCfgDir -Force | Out-Null
+    $extCfg = Join-Path $extCfgDir 'config.json'
+    [IO.File]::WriteAllText($extCfg, '{"math_font": "STIX Two Math", "marker": "keep-external"}', $utf8)
+    $ptrFile = Join-Path $root 'data_location.json'
+    [IO.File]::WriteAllText($ptrFile, (@{ data_dir = $extCfgDir } | ConvertTo-Json), $utf8)
+    Assert-That ((Install-Silently $SetupExe $root) -eq 0) '带外部 data_location.json 的覆盖升级返回非 0'
+    Assert-That (Test-Path -LiteralPath $ptrFile) '升级丢失了 data_location.json'
+    Assert-That ([IO.File]::ReadAllText($extCfg).Contains('keep-external')) '升级改动了外部配置目录'
+    Remove-Item -LiteralPath $ptrFile -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $extCfgDir -Recurse -Force -ErrorAction SilentlyContinue
+
+    Write-Host '== 5c. 卸载未注册的副本不应删除主安装的 %LOCALAPPDATA%\WordTeX 状态'
+    $secondary = Join-Path $env:RUNNER_TEMP 'WordTeX Secondary Copy'
+    $stateDir = Join-Path $env:LOCALAPPDATA 'WordTeX'
+    $stateMarker = Join-Path $stateDir 'update_state.json'
+    New-Item -ItemType Directory -Path $secondary, $stateDir -Force | Out-Null
+    [IO.File]::WriteAllText($stateMarker, '{"keep": "primary-state"}', $utf8)
+    $primaryRecorded = (Get-ItemProperty -LiteralPath 'HKCU:\Software\WordTeX' -ErrorAction SilentlyContinue).InstallDir
+    try {
+        Assert-That ((Install-Silently $SetupExe $secondary) -eq 0) '安装副本返回非 0'
+        # Restore primary registration so $secondary is explicitly unregistered
+        Set-ItemProperty -LiteralPath 'HKCU:\Software\WordTeX' -Name 'InstallDir' -Value $root
+        [IO.File]::WriteAllText($stateMarker, '{"keep": "primary-state"}', $utf8)
+        $secUninst = Join-Path $secondary 'Uninstall.exe'
+        Assert-That ((Invoke-Exe $secUninst @('--uninstall', '--silent', '--purge-config', '--install-dir', "`"$secondary`"")) -eq 0) '卸载副本返回非 0'
+        Assert-That (Wait-Gone $secondary) '副本卸载后目录仍存在'
+        Assert-That (Test-Path -LiteralPath $stateMarker) '卸载副本误删了主安装的 update_state.json'
+        Assert-That ([IO.File]::ReadAllText($stateMarker).Contains('primary-state')) '卸载副本破坏了主安装的 update_state.json'
+        Assert-That ((Get-ItemProperty -LiteralPath 'HKCU:\Software\WordTeX' -ErrorAction SilentlyContinue).InstallDir -eq $root) '卸载副本清除了主安装注册表'
+    }
+    finally {
+        if ($primaryRecorded) {
+            Set-ItemProperty -LiteralPath 'HKCU:\Software\WordTeX' -Name 'InstallDir' -Value $primaryRecorded -ErrorAction SilentlyContinue
+        }
+    }
+
     Assert-That ((Invoke-Exe $uninstaller @('--uninstall', '--silent', '--purge-config', '--install-dir', "`"$root`"")) -eq 0) '清除卸载返回非 0'
     Assert-That (Wait-Gone $root) '清除卸载后安装目录仍存在'
     foreach ($key in 'HKCU:\Software\WordTeX', 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\WordTeX') {

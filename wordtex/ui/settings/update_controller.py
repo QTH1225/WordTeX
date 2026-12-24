@@ -47,6 +47,9 @@ class UpdateControllerMixin:
 
     def cancel_background_work(self) -> None:
         self._cancel_download_flag = True
+        font_ev = getattr(self, "_font_dl_cancel_event", None)
+        if font_ev is not None:
+            font_ev.set()
 
     def _on_open_releases_page(self) -> None:
         url = self._latest_release.html_url if (self._latest_release and self._latest_release.html_url) else GITHUB_RELEASES_URL
@@ -117,10 +120,18 @@ class UpdateControllerMixin:
                 name = rel.installer_name or f"v{rel.version}" if rel is not None else ""
                 self.lbl_update_status.setText(self._tr("about.status_preparing", name=name))
         elif state == "ready":
-            self._set_update_button_mode(self._tr("about.btn_install"), primary=True, enabled=True)
+            waiting = getattr(self, "_waiting_installer_declined", False)
+            self._set_update_button_mode(
+                self._tr("about.btn_install_waiting" if waiting else "about.btn_install"),
+                primary=True,
+                enabled=True,
+            )
             dl_raw = getattr(self, "_last_dl_msg_raw", "")
+            self._set_update_status_role("primary")
             self.lbl_update_status.setText(
-                self._tr("about.status_dl_ready", msg=localize_updater_message(dl_raw, self._lang))
+                self._tr("about.status_waiting_install")
+                if waiting
+                else self._tr("about.status_dl_ready", msg=localize_updater_message(dl_raw, self._lang))
             )
 
     def _on_update_action_clicked(self) -> None:
@@ -137,15 +148,11 @@ class UpdateControllerMixin:
 
     def _set_update_status_role(self, role: str) -> None:
         self._update_status_role = role
-        color = (
-            self._pal.danger_text
-            if role == "danger"
-            else (self._pal.text_primary if role == "primary" else self._pal.text_muted)
-        )
-        self.lbl_update_status.setStyleSheet(f"color: {color};")
+        self._set_label_color(self.lbl_update_status, role)
 
     def _start_update_check(self) -> None:
         self._update_state = "checking"
+        self._waiting_installer_declined = False
         self._last_update_error_raw = ""
         self._set_update_button_mode(self._tr("about.btn_checking"), primary=False, enabled=False)
         self.update_progress.hide()
@@ -228,6 +235,7 @@ class UpdateControllerMixin:
             self._on_open_releases_page()
             return
         self._cancel_download_flag = False
+        self._waiting_installer_declined = False
         self._last_update_error_raw = ""
         self._last_dl_status_raw = ""
         self._last_dl_progress = None
@@ -348,7 +356,14 @@ class UpdateControllerMixin:
             QMessageBox.No,
         )
         if ans != QMessageBox.Yes:
+            if is_installer_intact(installer_path):
+                self._waiting_installer_declined = True
+                self._set_about_nav_badge(True)
+                self._set_update_button_mode(self._tr("about.btn_install_waiting"), primary=True, enabled=True)
+                self._set_update_status_role("primary")
+                self.lbl_update_status.setText(self._tr("about.status_waiting_install"))
             return
+        self._waiting_installer_declined = False
 
         keep_auto = self.sw_autostart.isChecked()
         if self._on_launch_upgrade_cb is not None:

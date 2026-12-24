@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 from PyQt5.QtCore import QModelIndex, QRectF, Qt
-from PyQt5.QtGui import QColor, QFont, QIcon, QPainter, QPixmap
+from PyQt5.QtGui import QBrush, QColor, QFont, QIcon, QPainter, QPixmap
 from PyQt5.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -354,18 +354,25 @@ class MacrosPageMixin:
 
     def _mark_macro_problems(self, problems: List[tuple[int, str]]) -> None:
         bad = dict(problems)
+        tint = QBrush(QColor("#3D1E1E" if self._dark else "#FDECEC"))
+        clear = QBrush()
         was_blocked = self.tbl_macros.blockSignals(True)
         try:
             for r in range(self.tbl_macros.rowCount()):
                 item = self.tbl_macros.item(r, 0)
+                exp_item = self.tbl_macros.item(r, 1)
                 if item is None:
                     continue
                 msg = bad.get(r, "")
                 if item.toolTip() != msg:
-                    # The style sheet fixes item colors, so mark the row with an icon and a tooltip
+                    # The style sheet fixes item colors, so mark the row with an icon, tooltip, and tint
                     item.setToolTip(msg)
                     icon = self.style().standardIcon(QStyle.SP_MessageBoxWarning) if msg else QIcon()
                     item.setIcon(icon)
+                item.setBackground(tint if msg else clear)
+                if exp_item is not None:
+                    exp_item.setToolTip(msg if msg else "")
+                    exp_item.setBackground(tint if msg else clear)
         finally:
             self.tbl_macros.blockSignals(was_blocked)
 
@@ -483,12 +490,12 @@ class MacrosPageMixin:
         self._loading_ui = True
         r = self.tbl_macros.rowCount()
         self.tbl_macros.insertRow(r)
-        self.tbl_macros.setItem(r, 0, QTableWidgetItem("\\mycmd"))
+        # Keep the command blank and defer persistence until the user edits the row
+        self.tbl_macros.setItem(r, 0, QTableWidgetItem(""))
         self.tbl_macros.setItem(r, 1, QTableWidgetItem("\\mathrm{mycmd}"))
         self.tbl_macros.setItem(r, 2, self._make_preview_table_item("\\mathrm{mycmd}"))
         self.tbl_macros.setItem(r, 3, self._make_category_table_item(new_cat))
         self._loading_ui = False
-        self._instant_apply_settings()
         self.tbl_macros.setRowHidden(r, False)
         self.tbl_macros.scrollToBottom()
         self.tbl_macros.editItem(self.tbl_macros.item(r, 0))

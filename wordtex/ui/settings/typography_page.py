@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import threading
 
-from PyQt5.QtCore import QByteArray, QObject, QRectF, Qt, pyqtSignal
-from PyQt5.QtGui import QColor, QFont, QImage, QPainter, QPixmap
+from PyQt5.QtCore import QByteArray, QObject, QPointF, QRectF, QSize, Qt, pyqtSignal
+from PyQt5.QtGui import QColor, QFont, QIcon, QImage, QPainter, QPen, QPixmap, QPolygonF
 from PyQt5.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
     QMessageBox,
+    QProgressBar,
     QPushButton,
     QSizePolicy,
     QVBoxLayout,
@@ -27,7 +28,7 @@ from wordtex.config import (
     font_preview_specimen_path,
     install_bundled_math_font,
 )
-from wordtex.i18n import btn_text, font_size_label, localize_word_action_message
+from wordtex.i18n import btn_text, font_size_label, localize_font_message, localize_word_action_message
 from wordtex.ui.icons import FluentToggleSwitch
 from wordtex.ui.settings.widgets import FluentComboBox, _make_card, _make_divider, _make_setting_row
 from wordtex.ui.win11_dwm import UI_FONT_CSS, make_ui_font
@@ -68,6 +69,7 @@ class TypographyPageMixin:
         # Live OpenType Math Glyph Comparison Strip + One-Click Silent Font Installer / Downloader
         self._font_sample_cache: dict[tuple[str, str, int], QPixmap] = {}
         self._font_downloading_name: str = ""
+        self._font_dl_cancel_event: threading.Event | None = None
         self._font_dl_signals = _FontDlSignals(self)
         self._font_dl_signals.progress.connect(self._on_font_download_progress)
         self._font_dl_signals.done.connect(self._on_font_download_done)
@@ -107,7 +109,40 @@ class TypographyPageMixin:
         self.btn_install_font.hide()
         fp_h.addWidget(self.btn_install_font)
 
+        self.btn_refresh_fonts = QPushButton("")
+        self.btn_refresh_fonts.setProperty("secondaryBtn", "true")
+        self.btn_refresh_fonts.setStyleSheet("padding: 0px;")
+        self.btn_refresh_fonts.setCursor(Qt.PointingHandCursor)
+        self.btn_refresh_fonts.setFixedSize(28, 27)
+        self.btn_refresh_fonts.setIconSize(QSize(14, 14))
+        self.btn_refresh_fonts.setIcon(self._make_refresh_icon(self._pal.text_primary))
+        self.btn_refresh_fonts.setToolTip(self._tr("typo.font_refresh_tip"))
+        self.btn_refresh_fonts.setAccessibleName(self._tr("typo.font_refresh_tip"))
+        self.btn_refresh_fonts.clicked.connect(self._on_refresh_math_fonts)
+        fp_h.addWidget(self.btn_refresh_fonts)
+
         c1_v.addWidget(self.font_preview_strip)
+
+        self.font_dl_bar = QWidget()
+        fdb_h = QHBoxLayout(self.font_dl_bar)
+        fdb_h.setContentsMargins(16, 0, 16, 8)
+        fdb_h.setSpacing(10)
+        self.font_dl_progress = QProgressBar()
+        self.font_dl_progress.setRange(0, 100)
+        self.font_dl_progress.setValue(0)
+        self.font_dl_progress.setTextVisible(False)
+        self.font_dl_progress.setFixedHeight(8)
+        fdb_h.addWidget(self.font_dl_progress, 1)
+        self.btn_cancel_font_dl = QPushButton(btn_text(self._tr("typo.font_cancel_btn")))
+        self.btn_cancel_font_dl.setProperty("secondaryBtn", "true")
+        self.btn_cancel_font_dl.setFont(make_ui_font(11, QFont.Normal))
+        self.btn_cancel_font_dl.setCursor(Qt.PointingHandCursor)
+        self.btn_cancel_font_dl.setFixedHeight(25)
+        self.btn_cancel_font_dl.clicked.connect(self._on_cancel_font_download)
+        fdb_h.addWidget(self.btn_cancel_font_dl)
+        self.font_dl_bar.hide()
+        c1_v.addWidget(self.font_dl_bar)
+
         c1_v.addWidget(_make_divider())
 
         self.cmb_font_size = FluentComboBox()
@@ -279,6 +314,9 @@ class TypographyPageMixin:
                 self.cmb_font.setItemText(i, f"{fname}{suffix}")
         self._fp_tag.setText(self._tr("typo.font_preview_tag"))
         self.btn_install_font.setText(self._tr("typo.font_install_btn"))
+        self.btn_refresh_fonts.setToolTip(self._tr("typo.font_refresh_tip"))
+        self.btn_refresh_fonts.setAccessibleName(self._tr("typo.font_refresh_tip"))
+        self.btn_cancel_font_dl.setText(btn_text(self._tr("typo.font_cancel_btn")))
         self._update_font_preview_strip(self._selected_font_name())
 
         self._row_font_size.title_label.setText(self._tr("typo.font_size_title"))
@@ -331,7 +369,40 @@ class TypographyPageMixin:
         r"\forall x \in \mathbb{R}^n"
     )
 
+    @staticmethod
+    def _make_refresh_icon(color_hex: str) -> QIcon:
+        """Render a crisp HiDPI circular-arrow refresh icon (never clipped by QSS padding/fonts)."""
+        icon = QIcon()
+        col = QColor(color_hex)
+        for sz in (14, 28):
+            pix = QPixmap(sz, sz)
+            pix.fill(Qt.transparent)
+            scale = sz / 14.0
+            p = QPainter(pix)
+            p.setRenderHint(QPainter.Antialiasing, True)
+            pen = QPen(col, 1.35 * scale, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+            p.setPen(pen)
+            p.setBrush(Qt.NoBrush)
+            rect = QRectF(2.5 * scale, 2.5 * scale, 9.0 * scale, 9.0 * scale)
+            # 285-degree clockwise arc opening at upper-right
+            p.drawArc(rect, 35 * 16, -285 * 16)
+            p.setPen(Qt.NoPen)
+            p.setBrush(col)
+            # Filled triangular arrowhead at upper-right tip (~35 deg on circle)
+            head = QPolygonF([
+                QPointF(11.7 * scale, 4.9 * scale),
+                QPointF(8.3 * scale, 4.6 * scale),
+                QPointF(10.8 * scale, 1.9 * scale),
+            ])
+            p.drawPolygon(head)
+            p.end()
+            pix.setDevicePixelRatio(scale)
+            icon.addPixmap(pix)
+        return icon
+
     def _update_font_preview_strip(self, fname: str) -> None:
+        if hasattr(self, "btn_refresh_fonts"):
+            self.btn_refresh_fonts.setIcon(self._make_refresh_icon(self._pal.text_primary))
         clean_fam = (fname or "Cambria Math").replace('"', "").strip() or "Cambria Math"
         fg_hex = self._pal.text_primary
         is_inst = bool(fname and fname in self._installed_math_fonts)
@@ -470,10 +541,42 @@ class TypographyPageMixin:
         self._refresh_diagnostics_card()
         self._set_status(f"✓ {status_msg}")
 
+    def _on_refresh_math_fonts(self) -> None:
+        try:
+            from wordtex.preview_renderer import invalidate_preview_font_cache
+
+            invalidate_preview_font_cache()
+        except Exception:
+            pass
+        self._font_sample_cache.clear()
+        cur_name = self._selected_font_name()
+        installed_list = detect_installed_math_fonts(force_refresh=True)
+        self._installed_math_fonts = set(installed_list)
+        self._loading_ui = True
+        try:
+            self.cmb_font.clear()
+            seen = set()
+            suffix_txt = self._tr("typo.font_installed_suffix")
+            for f in installed_list + KNOWN_MATH_FONTS:
+                if f not in seen:
+                    seen.add(f)
+                    suffix = suffix_txt if f in self._installed_math_fonts else ""
+                    self.cmb_font.addItem(f"{f}{suffix}", f)
+            idx = self.cmb_font.findData(cur_name)
+            if idx >= 0:
+                self.cmb_font.setCurrentIndex(idx)
+            else:
+                self.cmb_font.setEditText(cur_name)
+        finally:
+            self._loading_ui = False
+        self._update_font_preview_strip(self._selected_font_name())
+        self._refresh_diagnostics_card()
+        self._set_status(self._tr("typo.font_refreshed", count=len(self._installed_math_fonts)))
+
     def _on_click_install_bundled_font(self) -> None:
         fname = self._selected_font_name()
         if bundled_font_path(fname) is not None:
-            ok, msg = install_bundled_math_font(fname)
+            ok, msg = install_bundled_math_font(fname, lang=self._lang)
             if ok:
                 self._finish_font_installed(fname, msg)
             else:
@@ -482,9 +585,16 @@ class TypographyPageMixin:
 
         if not can_download_math_font(fname) or self._font_downloading_name:
             return
+        cancel_ev = threading.Event()
+        self._font_dl_cancel_event = cancel_ev
         self._font_downloading_name = fname
+        req_lang = self._lang
         self.btn_install_font.setEnabled(False)
         self.btn_install_font.setText(btn_text(self._tr("typo.font_downloading_btn")))
+        self.font_dl_progress.setRange(0, 100)
+        self.font_dl_progress.setValue(0)
+        self.btn_cancel_font_dl.setEnabled(True)
+        self.font_dl_bar.show()
         self._set_status(self._tr("typo.font_download_started", font=fname))
         signals = self._font_dl_signals
 
@@ -492,10 +602,19 @@ class TypographyPageMixin:
             ok, msg = download_and_install_math_font(
                 fname,
                 progress_cb=lambda d, t: self._emit_font_signal(signals.progress, fname, d, t),
+                lang=req_lang,
+                cancel_event=cancel_ev,
             )
             self._emit_font_signal(signals.done, fname, ok, msg)
 
         threading.Thread(target=_worker, name="WordTeXFontDownload", daemon=True).start()
+
+    def _on_cancel_font_download(self) -> None:
+        ev = self._font_dl_cancel_event
+        if ev is not None:
+            ev.set()
+        self.btn_cancel_font_dl.setEnabled(False)
+        self._set_status(self._tr("typo.font_cancelling"))
 
     @staticmethod
     def _emit_font_signal(signal, *args) -> None:
@@ -507,19 +626,38 @@ class TypographyPageMixin:
     def _on_font_download_progress(self, fname: str, downloaded: int, total: int) -> None:
         if fname != self._font_downloading_name or fname != self._selected_font_name():
             return
+        if self._font_dl_cancel_event is not None and self._font_dl_cancel_event.is_set():
+            return
         if total > 0:
             pct = max(0, min(100, int(downloaded * 100 / total)))
+            self.font_dl_progress.setRange(0, 100)
+            self.font_dl_progress.setValue(pct)
             self.btn_install_font.setText(btn_text(self._tr("typo.font_downloading_pct", pct=pct)))
+        else:
+            self.font_dl_progress.setRange(0, 0)
 
     def _on_font_download_done(self, fname: str, ok: bool, msg: str) -> None:
+        ev = self._font_dl_cancel_event
+        was_cancelled = (ev is not None and ev.is_set()) or msg in ("Font download cancelled", "已取消下载字体。")
+        self._font_dl_cancel_event = None
         self._font_downloading_name = ""
+        self.font_dl_progress.setRange(0, 100)
+        self.btn_cancel_font_dl.setEnabled(True)
+        self.font_dl_bar.hide()
+
+        if was_cancelled and not ok:
+            self._update_font_preview_strip(self._selected_font_name())
+            self._set_status(self._tr("typo.font_download_cancelled"), error=False)
+            return
+
         if ok:
             ok_msg = self._tr("typo.font_download_ok", font=fname)
             self._finish_font_installed(fname, ok_msg)
-            if self._dismissed and self._on_notify_cb is not None:
+            if (self._dismissed or self.isMinimized()) and self._on_notify_cb is not None:
                 self._on_notify_cb(self._tr("typo.font_install_err_title"), ok_msg)
         else:
-            err_txt = self._tr("typo.font_download_fail", font=fname, err=msg)
+            loc_msg = localize_font_message(msg, self._lang)
+            err_txt = self._tr("typo.font_download_fail", font=fname, err=loc_msg)
             self._update_font_preview_strip(self._selected_font_name())
             self._set_status(f"! {err_txt}", error=True)
             if self._dismissed or self.isMinimized():
@@ -554,7 +692,7 @@ class TypographyPageMixin:
     def _on_click_unify_font(self) -> None:
         font_name = self._selected_font_name()
         ok, msg, _cnt = self._on_batch_font_cb(font_name)
-        self.batch_result_lbl.setStyleSheet(f"color: {self._pal.text_primary};")
+        self._set_label_color(self.batch_result_lbl, "primary")
         self.batch_result_lbl.setText(("✓ " if ok else "! ") + localize_word_action_message(msg, self._lang))
         self.batch_result_lbl.show()
 
@@ -562,7 +700,7 @@ class TypographyPageMixin:
         if self._on_convert_selection_cb is None:
             return
         ok, msg, _cnt = self._on_convert_selection_cb()
-        self.convert_result_lbl.setStyleSheet(f"color: {self._pal.text_primary};")
+        self._set_label_color(self.convert_result_lbl, "primary")
         self.convert_result_lbl.setText(("✓ " if ok else "! ") + localize_word_action_message(msg, self._lang))
         self.convert_result_lbl.show()
 
@@ -570,6 +708,6 @@ class TypographyPageMixin:
         if self._on_export_selection_cb is None:
             return
         ok, msg, _cnt = self._on_export_selection_cb()
-        self.export_result_lbl.setStyleSheet(f"color: {self._pal.text_primary};")
+        self._set_label_color(self.export_result_lbl, "primary")
         self.export_result_lbl.setText(("✓ " if ok else "! ") + localize_word_action_message(msg, self._lang))
         self.export_result_lbl.show()
