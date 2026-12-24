@@ -257,6 +257,7 @@ class SettingsDialog(
         super().done(result)
 
     def _set_status(self, text: str, error: bool = False) -> None:
+        self._status_is_error = bool(error)
         self.status_hint.setStyleSheet(f"color: {self._pal.danger_text if error else self._pal.text_muted};")
         self.status_hint.setText(text)
 
@@ -571,7 +572,17 @@ class SettingsDialog(
         self.setStyleSheet(build_qss(pal, dark))
         self.brand_title.setStyleSheet(f"color: {pal.text_primary}; font-weight: 600;")
         self.brand_ver.setStyleSheet(f"color: {pal.text_muted};")
-        self.status_hint.setStyleSheet(f"color: {pal.text_muted};")
+        self.status_hint.setStyleSheet(
+            f"color: {pal.danger_text if getattr(self, '_status_is_error', False) else pal.text_muted};"
+        )
+        for lbl_name in ("batch_result_lbl", "convert_result_lbl", "export_result_lbl"):
+            lbl = getattr(self, lbl_name, None)
+            if lbl is not None:
+                lbl.setStyleSheet(f"color: {pal.text_primary};")
+        if hasattr(self, "lbl_update_status"):
+            self._set_update_status_role(getattr(self, "_update_status_role", "muted"))
+        if hasattr(self, "_last_diag"):
+            self._render_diag_rows(self._last_diag.get("rows", []))
         self._update_font_preview_strip(self._selected_font_name())
         apply_win11_window_frame(self, dark=dark, caption_hex=pal.bg_window)
 

@@ -1027,10 +1027,9 @@ namespace WordTeXSetup
             {
                 Registry.CurrentUser.DeleteSubKeyTree(RegUninstallKey, false);
                 Registry.CurrentUser.DeleteSubKeyTree(RegAppKey, false);
+                try { InstallFiles.DeleteStateFiles(StateDir()); }
+                catch { }
             }
-
-            try { InstallFiles.DeleteStateFiles(StateDir()); }
-            catch { }
 
             // Schedule deferred self-delete of Uninstall.exe via PowerShell + env vars so
             // paths with &, %, !, ^, (), spaces, or Chinese characters never break parsing.
@@ -2577,11 +2576,14 @@ namespace WordTeXSetup
 
             if (silent)
             {
+                Action<string> silentLog = null;
                 try
                 {
                     if (isUninstall)
                     {
-                        SetupCore.PerformUninstall(argInstallDir, purgeConfig, argBackupTo, Console.WriteLine, InstallFiles.SilentLockWaitMs);
+                        silentLog = SetupCore.OpenSilentLog(Path.Combine(SetupCore.StateDir(), "setup.log"), true);
+                        silentLog("静默卸载 WordTeX");
+                        SetupCore.PerformUninstall(argInstallDir, purgeConfig, argBackupTo, silentLog, InstallFiles.SilentLockWaitMs);
                         return 0;
                     }
                     return SetupCore.RunSilentInstall(argInstallDir, argMigrateFrom, !noShortcuts,
@@ -2593,6 +2595,7 @@ namespace WordTeXSetup
                 }
                 catch (Exception ex)
                 {
+                    if (silentLog != null) silentLog("错误：" + ex);
                     Console.Error.WriteLine(ex.Message);
                     return 1;
                 }

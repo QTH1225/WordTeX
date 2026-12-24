@@ -85,14 +85,37 @@ class UpdateControllerMixin:
             base_msg = localize_updater_message(res.message, self._lang) if (res and res.message) else ""
             if state == "available":
                 self._set_update_button_mode(self._tr("about.btn_download"), primary=True, enabled=True)
-                self.lbl_update_status.setText(f"● {base_msg}{pub_info}")
+                err_raw = getattr(self, "_last_update_error_raw", "")
+                if err_raw:
+                    self._set_update_status_role("danger")
+                    self.lbl_update_status.setText("! " + localize_updater_message(err_raw, self._lang))
+                else:
+                    self._set_update_status_role("primary")
+                    self.lbl_update_status.setText(f"● {base_msg}{pub_info}")
             else:
                 self._set_update_button_mode(self._tr("about.btn_recheck"), primary=False, enabled=True)
+                self._set_update_status_role("primary")
                 self.lbl_update_status.setText(f"● {base_msg}{pub_info}{self._tr('about.status_manual_suffix')}")
         elif state == "downloading":
             self._set_update_button_mode(self._tr("about.btn_cancel_download"), primary=False, enabled=not self._cancel_download_flag)
+            self._set_update_status_role("muted")
             if self._cancel_download_flag:
                 self.lbl_update_status.setText(self._tr("about.status_cancelling"))
+            elif getattr(self, "_last_dl_progress", None) is not None:
+                dl_b, total_b = self._last_dl_progress
+                if total_b > 0:
+                    pct = max(0, min(100, int(dl_b * 100 / total_b)))
+                    self.lbl_update_status.setText(
+                        self._tr("about.status_dl_pct", pct=pct, dl=format_bytes_human(dl_b), total=format_bytes_human(total_b))
+                    )
+                else:
+                    self.lbl_update_status.setText(self._tr("about.status_dl_unknown", dl=format_bytes_human(dl_b)))
+            elif getattr(self, "_last_dl_status_raw", ""):
+                self.lbl_update_status.setText(localize_updater_message(self._last_dl_status_raw, self._lang))
+            else:
+                rel = self._latest_release
+                name = rel.installer_name or f"v{rel.version}" if rel is not None else ""
+                self.lbl_update_status.setText(self._tr("about.status_preparing", name=name))
         elif state == "ready":
             self._set_update_button_mode(self._tr("about.btn_install"), primary=True, enabled=True)
             dl_raw = getattr(self, "_last_dl_msg_raw", "")
@@ -112,12 +135,21 @@ class UpdateControllerMixin:
         elif self._update_state == "ready" and self._downloaded_installer is not None:
             self._confirm_and_launch_upgrade(self._downloaded_installer)
 
+    def _set_update_status_role(self, role: str) -> None:
+        self._update_status_role = role
+        color = (
+            self._pal.danger_text
+            if role == "danger"
+            else (self._pal.text_primary if role == "primary" else self._pal.text_muted)
+        )
+        self.lbl_update_status.setStyleSheet(f"color: {color};")
+
     def _start_update_check(self) -> None:
         self._update_state = "checking"
         self._last_update_error_raw = ""
         self._set_update_button_mode(self._tr("about.btn_checking"), primary=False, enabled=False)
         self.update_progress.hide()
-        self.lbl_update_status.setStyleSheet(f"color: {self._pal.text_muted};")
+        self._set_update_status_role("muted")
         self.lbl_update_status.setText(self._tr("about.status_checking"))
 
         check = self._on_check_update_cb or (lambda: check_latest_release(current_version=__version__))
@@ -156,13 +188,13 @@ class UpdateControllerMixin:
             self._update_state = "idle"
             self._last_update_error_raw = res.error or "检查更新失败，请稍后再试。"
             self._set_update_button_mode(self._tr("about.btn_recheck"), primary=True, enabled=True)
-            self.lbl_update_status.setStyleSheet(f"color: {self._pal.danger_text};")
+            self._set_update_status_role("danger")
             self.lbl_update_status.setText("! " + localize_updater_message(self._last_update_error_raw, self._lang))
             return
 
         self._last_update_error_raw = ""
         self._latest_release = res.release
-        self.lbl_update_status.setStyleSheet(f"color: {self._pal.text_primary};")
+        self._set_update_status_role("primary")
         if res.has_update and res.release is not None:
             self._set_about_nav_badge(True)
             rel = res.release
@@ -181,7 +213,7 @@ class UpdateControllerMixin:
                 self.update_notes_box.show()
             else:
                 self.update_notes_box.hide()
-            self.status_hint.setText(self._tr("about.status_footer_found", version=rel.version))
+            self._set_status(self._tr("about.status_footer_found", version=rel.version), error=False)
         else:
             self._update_state = "up_to_date"
             self._set_about_nav_badge(False)
@@ -196,12 +228,15 @@ class UpdateControllerMixin:
             self._on_open_releases_page()
             return
         self._cancel_download_flag = False
+        self._last_update_error_raw = ""
+        self._last_dl_status_raw = ""
+        self._last_dl_progress = None
         self._update_state = "downloading"
         self._set_update_button_mode(self._tr("about.btn_cancel_download"), primary=False, enabled=True)
         self.update_progress.setRange(0, 100)
         self.update_progress.setValue(0)
         self.update_progress.show()
-        self.lbl_update_status.setStyleSheet(f"color: {self._pal.text_muted};")
+        self._set_update_status_role("muted")
         self.lbl_update_status.setText(self._tr("about.status_preparing", name=rel.installer_name or f"v{rel.version}"))
 
         download = self._on_download_update_cb or (
@@ -227,6 +262,9 @@ class UpdateControllerMixin:
         threading.Thread(target=_worker, name="WordTeXUpdateDownload", daemon=True).start()
 
     def _on_update_download_progress(self, downloaded: int, total: int) -> None:
+        if self._update_state != "downloading" or self._cancel_download_flag:
+            return
+        self._last_dl_progress = (downloaded, total)
         if total > 0:
             pct = max(0, min(100, int(downloaded * 100 / total)))
             self.update_progress.setRange(0, 100)
@@ -246,22 +284,27 @@ class UpdateControllerMixin:
             )
 
     def _on_update_status_text(self, status_txt: str) -> None:
+        if self._update_state != "downloading" or self._cancel_download_flag:
+            return
+        self._last_dl_progress = None
+        self._last_dl_status_raw = status_txt
         self.lbl_update_status.setText(localize_updater_message(status_txt, self._lang))
 
     def _on_update_download_done(self, ok: bool, msg: str, path_obj: object) -> None:
         self.update_progress.setRange(0, 100)
+        self._last_dl_progress = None
+        self._last_dl_status_raw = ""
         disp_msg = localize_updater_message(msg, self._lang)
         if not ok or path_obj is None:
             self._update_state = "available" if self._latest_release is not None else "idle"
+            self._last_update_error_raw = "" if self._cancel_download_flag else (msg or "下载安装包失败。")
             self._set_update_button_mode(
                 self._tr("about.btn_download") if self._update_state == "available" else self._tr("about.btn_check"),
                 primary=True,
                 enabled=True,
             )
             self.update_progress.hide()
-            self.lbl_update_status.setStyleSheet(
-                f"color: {self._pal.text_muted if self._cancel_download_flag else self._pal.danger_text};"
-            )
+            self._set_update_status_role("muted" if self._cancel_download_flag else "danger")
             self.lbl_update_status.setText(disp_msg if self._cancel_download_flag else ("! " + disp_msg))
             if self._dismissed and not self._cancel_download_flag and self._on_notify_cb is not None:
                 self._on_notify_cb(self._tr("about.notify_dl_failed"), disp_msg)
@@ -269,11 +312,12 @@ class UpdateControllerMixin:
 
         installer_path = Path(str(path_obj))
         self._downloaded_installer = installer_path
+        self._last_update_error_raw = ""
         self._last_dl_msg_raw = msg
         self._update_state = "ready"
         self.update_progress.setValue(100)
         self._set_update_button_mode(self._tr("about.btn_install"), primary=True, enabled=True)
-        self.lbl_update_status.setStyleSheet(f"color: {self._pal.text_primary};")
+        self._set_update_status_role("primary")
         self.lbl_update_status.setText(self._tr("about.status_dl_ready", msg=disp_msg))
         if self._dismissed or self.isMinimized():
             # The user went back to Word: never pop a modal dialog over their typing

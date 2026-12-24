@@ -140,6 +140,8 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "macros.col_preview": "预览",
         "macros.col_cat": "分类 (双击修改)",
         "macros.err_prefix": "自定义宏名 `{cmd}` 必须以反斜杠 `\\` 开头。",
+        "macros.err_empty_exp": "自定义宏 `{cmd}` 的展开内容不能为空。",
+        "macros.err_duplicate": "自定义宏名 `{cmd}` 重复，请修改或删除重复行。",
         "macros.dlg_fmt_title": "宏格式提示",
         "macros.dlg_fmt_body_save": "{err}\n\n宏表的更改尚未保存，其他设置不受影响。",
         "macros.dlg_fmt_body_import": "{err}\n\n请先修正或删除该行，再导入。",
@@ -205,6 +207,7 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "diag.log_missing_created": "日志文件尚未生成，已打开配置目录。",
         "diag.log_open_failed": "无法打开日志：{exc}",
         "diag.report_copied": "✓ 已复制诊断报告（用户名、用户目录和公式命令已隐藏）。提交 Issue 前请先检查内容。",
+        "diag.report_copy_failed": "无法访问系统剪贴板，请稍后重试。",
         # Page 5: About & Updates
         "about.title": "关于与更新",
         "about.subtitle": "WordTeX v{version} · 查看版本更新、项目信息、开源许可与赞赏支持。",
@@ -412,6 +415,8 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "macros.col_preview": "Preview",
         "macros.col_cat": "Category (dbl-click)",
         "macros.err_prefix": "Macro name `{cmd}` must start with a backslash `\\`.",
+        "macros.err_empty_exp": "Expansion for macro `{cmd}` cannot be empty.",
+        "macros.err_duplicate": "Duplicate macro name `{cmd}`. Rename or delete the duplicate row.",
         "macros.dlg_fmt_title": "Macro Format",
         "macros.dlg_fmt_body_save": "{err}\n\nMacro table changes were not saved; other settings are unaffected.",
         "macros.dlg_fmt_body_import": "{err}\n\nPlease fix or remove that row before importing.",
@@ -477,6 +482,7 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "diag.log_missing_created": "Log file not yet created; opened config folder.",
         "diag.log_open_failed": "Could not open log: {exc}",
         "diag.report_copied": "✓ Diagnostic report copied (username, home folder, and formula commands redacted). Please review before posting.",
+        "diag.report_copy_failed": "Could not access the clipboard. Please try again.",
         # Page 5: About & Updates
         "about.title": "About & Updates",
         "about.subtitle": "WordTeX v{version} · Updates, project info, open-source licenses, and support.",
@@ -919,17 +925,30 @@ def localize_updater_message(msg: str, lang: str = DEFAULT_LANGUAGE) -> str:
     }
     if text in exact:
         return exact[text]
+    m_retry = re.match(r"^网络波动，正在重试下载\s+(.+?)（第\s*(\d+)/(\d+)\s*次）\.\.\.$", text)
+    if m_retry:
+        return (
+            f"Network issue, retrying download {m_retry.group(1)} "
+            f"(attempt {m_retry.group(2)}/{m_retry.group(3)})..."
+        )
+    m_incomp = re.match(r"^下载的安装包文件不完整（已接收\s*(\d+)\s*/\s*(\S+)\s*字节）$", text)
+    if m_incomp:
+        total_str = "unknown" if m_incomp.group(2) == "未知" else m_incomp.group(2)
+        return f"Downloaded installer is incomplete ({m_incomp.group(1)} / {total_str} bytes received)"
     if text.startswith("无法获取 SHA-256 校验文件，已中止升级以保障安全："):
         reason = localize_updater_message(text[len("无法获取 SHA-256 校验文件，已中止升级以保障安全：") :], lang)
         return "Could not fetch SHA-256 checksum file; upgrade aborted: " + reason
     if text.startswith("检查更新失败："):
-        return "Update check failed: " + text[len("检查更新失败：") :]
+        reason = localize_updater_message(text[len("检查更新失败：") :], lang)
+        return "Update check failed: " + reason
     if text.startswith("解析版本信息失败："):
         return "Failed to parse release info: " + text[len("解析版本信息失败：") :]
     if text.startswith("下载更新失败："):
-        return "Download failed: " + text[len("下载更新失败：") :]
+        reason = localize_updater_message(text[len("下载更新失败：") :], lang)
+        return "Download failed: " + reason
     if text.startswith("下载安装包失败："):
-        return "Failed to download installer: " + text[len("下载安装包失败：") :]
+        reason = localize_updater_message(text[len("下载安装包失败：") :], lang)
+        return "Failed to download installer: " + reason
     if text.startswith("保存安装包失败："):
         return "Failed to save installer: " + text[len("保存安装包失败：") :]
     if text.startswith("无法创建临时下载目录："):
@@ -940,6 +959,60 @@ def localize_updater_message(msg: str, lang: str = DEFAULT_LANGUAGE) -> str:
         return "Downloading " + text[len("正在下载 ") :]
     if text.startswith("网络波动，正在重试下载 "):
         return "Network issue, retrying download: " + text[len("网络波动，正在重试下载 ") :]
+    return text
+
+
+def localize_font_message(msg: str, lang: str = DEFAULT_LANGUAGE) -> str:
+    """Translate ``install_bundled_math_font`` / ``download_and_install_math_font`` messages."""
+    text = (msg or "").strip()
+    if not text:
+        return text
+
+    code = normalize_language(lang)
+    if code == "zh_CN":
+        zh_exact = {
+            "No download URL configured": "未配置下载地址",
+            "Untrusted non-HTTPS URL": "不受信任的非 HTTPS 地址",
+            "Redirected to non-HTTPS URL": "重定向到了非 HTTPS 地址",
+            "Invalid OpenType/TrueType font header": "无效的 OpenType/TrueType 字体文件头",
+            "Incomplete font download (connection closed early)": "字体下载不完整（连接提前中断）",
+        }
+        if text in zh_exact:
+            return zh_exact[text]
+        m_inc = re.match(r"^Incomplete font download \((\d+)/(\d+) B\)$", text)
+        if m_inc:
+            return f"字体下载不完整（{m_inc.group(1)}/{m_inc.group(2)} 字节）"
+        m_small = re.match(r"^File too small \((\d+) B\)$", text)
+        if m_small:
+            return f"下载的字体文件过小（{m_small.group(1)} 字节）"
+        m_large = re.match(r"^Font file too large \((\d+) B\)$", text)
+        if m_large:
+            return f"字体文件过大（{m_large.group(1)} 字节）"
+        m_cap = re.match(r"^Font file exceeds maximum size \((\d+) B\)$", text)
+        if m_cap:
+            return f"字体文件超过大小上限（{m_cap.group(1)} 字节）"
+        return text
+
+    # en_US
+    if text == "无法解析当前用户的 LOCALAPPDATA 字体目录":
+        return "Could not resolve the current user's LOCALAPPDATA Fonts directory."
+    m_missing = re.match(r"^内置资源中未包含\s+(.+?)\s+字体文件$", text)
+    if m_missing:
+        return f"Bundled resources do not include font {m_missing.group(1)}."
+    m_inst_ok = re.match(r"^已为当前用户安装\s+(.+?)（无需重启 Word，立即生效）$", text)
+    if m_inst_ok:
+        return f"Installed {m_inst_ok.group(1)} for the current user (active immediately, no Word restart needed)."
+    m_dl_ok = re.match(r"^已下载并安装\s+(.+?)（无需重启 Word，立即生效）$", text)
+    if m_dl_ok:
+        return f"Downloaded and installed {m_dl_ok.group(1)} (active immediately, no Word restart needed)."
+    m_inst_err = re.match(r"^安装\s+(.+?)\s+失败：(.+)$", text)
+    if m_inst_err:
+        return f"Failed to install {m_inst_err.group(1)}: {m_inst_err.group(2)}"
+    m_no_url = re.match(r"^暂无\s+(.+?)\s+的在线下载地址$", text)
+    if m_no_url:
+        return f"No download URL configured for {m_no_url.group(1)}."
+    if text.startswith("无法创建字体目录："):
+        return "Could not create Fonts directory: " + text[len("无法创建字体目录：") :]
     return text
 
 
@@ -969,6 +1042,10 @@ def localize_word_action_message(msg: str, lang: str = DEFAULT_LANGUAGE) -> str:
         "当前文档中没有需要刷新的域或编号": "No fields or equation numbers to refresh.",
         "未找到对应的公式编号书签": "Could not locate the referenced equation bookmark.",
         "已插入公式交叉引用": "Inserted equation cross-reference.",
+        "已取消转换。": "Conversion cancelled.",
+        "未检测到可用的 Word 文档，或 Word 正忙，请稍后重试。": (
+            "No active Word document detected, or Word is busy. Please try again later."
+        ),
     }
     if text in exact:
         return exact[text]
@@ -1021,6 +1098,8 @@ def localize_word_action_message(msg: str, lang: str = DEFAULT_LANGUAGE) -> str:
         ("无法读取文档内容，文档未作改动：", "Could not read document (no changes made): "),
         ("导出 LaTeX 文本失败：", "Failed to export LaTeX: "),
         ("批量转换失败：", "Batch update failed: "),
+        ("批量切换字体失败：", "Failed to switch font: "),
+        ("批量切换字体失败: ", "Failed to switch font: "),
         ("刷新全文域失败：", "Failed to refresh fields: "),
         ("LaTeX 解析失败: ", "LaTeX parse error: "),
     )

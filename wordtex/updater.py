@@ -344,6 +344,13 @@ def check_latest_release(
             current_version=current_version,
             error="检查更新超时，请检查网络连接后重试。",
         )
+    except (_UnsafeRedirectError, _DownloadRejected) as exc:
+        return UpdateCheckResult(
+            ok=False,
+            has_update=False,
+            current_version=current_version,
+            error=str(exc),
+        )
     except Exception as exc:
         return UpdateCheckResult(
             ok=False,

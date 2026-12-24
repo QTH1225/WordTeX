@@ -118,6 +118,25 @@ function Stop-RunningWordTeX {
     }
 }
 
+function Register-FontSession {
+    param([string]$FontPath)
+    try {
+        if (-not ('WordTeXSetup.FontNotify' -as [type])) {
+            Add-Type -Namespace WordTeXSetup -Name FontNotify -MemberDefinition @'
+[DllImport("gdi32.dll", CharSet = CharSet.Unicode)]
+public static extern int AddFontResourceW(string lpFileName);
+[DllImport("user32.dll", CharSet = CharSet.Auto)]
+public static extern IntPtr SendMessageTimeout(
+    IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam, uint fuFlags, uint uTimeout, out IntPtr lpdwResult);
+'@
+        }
+        [void][WordTeXSetup.FontNotify]::AddFontResourceW($FontPath)
+        [IntPtr]$res = [IntPtr]::Zero
+        # HWND_BROADCAST = 0xFFFF, WM_FONTCHANGE = 0x001D, SMTO_ABORTIFHUNG = 0x0002
+        [void][WordTeXSetup.FontNotify]::SendMessageTimeout([IntPtr]0xFFFF, 0x001D, [IntPtr]::Zero, [IntPtr]::Zero, 0x0002, 250, [ref]$res)
+    } catch { }
+}
+
 function Install-BundledMathFonts {
     param([string]$AppRoot)
     $fontsMap = @(
@@ -139,6 +158,7 @@ function Install-BundledMathFonts {
             # New-Item -Force would replace an existing key and drop every other per-user font registration
             if (-not (Test-Path -LiteralPath $regFonts)) { New-Item -Path $regFonts -Force | Out-Null }
             Set-ItemProperty -LiteralPath $regFonts -Name $item.RegName -Value $dst
+            Register-FontSession -FontPath $dst
             Write-Output "已为当前用户配置开源数学字体：$($item.Label)"
         } catch {
             Write-Output "提示：跳过自动安装字体 $($item.Label)：$_"
@@ -238,8 +258,8 @@ if ($Uninstall) {
         if ($registered) {
             if (Test-Path -LiteralPath $RegUninstallKey) { Remove-Item -LiteralPath $RegUninstallKey -Recurse -Force }
             if (Test-Path -LiteralPath $RegAppKey) { Remove-Item -LiteralPath $RegAppKey -Recurse -Force }
+            $files::DeleteStateFiles((Join-Path $env:LOCALAPPDATA 'WordTeX'))
         }
-        $files::DeleteStateFiles((Join-Path $env:LOCALAPPDATA 'WordTeX'))
     }
     finally { $dirLock.Dispose() }
     Write-Output "WordTeX 卸载完成。"

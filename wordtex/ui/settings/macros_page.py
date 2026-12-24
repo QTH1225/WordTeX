@@ -332,12 +332,24 @@ class MacrosPageMixin:
     def _macro_row_problems(self) -> List[tuple[int, str]]:
         """Rows that cannot be saved. A completely empty row counts as unused."""
         problems: List[tuple[int, str]] = []
+        seen: Dict[str, int] = {}
         for r in range(self.tbl_macros.rowCount()):
             k_item, v_item = self.tbl_macros.item(r, 0), self.tbl_macros.item(r, 1)
             k = (k_item.text() if k_item else "").strip()
             v = (v_item.text() if v_item else "").strip()
-            if k and v and not k.startswith("\\"):
+            if not k and not v:
+                continue
+            if k and not k.startswith("\\"):
                 problems.append((r, self._tr("macros.err_prefix", cmd=k)))
+                continue
+            if k and not v:
+                problems.append((r, self._tr("macros.err_empty_exp", cmd=k)))
+                continue
+            if k and k in seen:
+                problems.append((r, self._tr("macros.err_duplicate", cmd=k)))
+                continue
+            if k:
+                seen[k] = r
         return problems
 
     def _mark_macro_problems(self, problems: List[tuple[int, str]]) -> None:
@@ -389,10 +401,16 @@ class MacrosPageMixin:
             c_item = self.tbl_macros.item(r, 3)
             k = (k_item.text() if k_item else "").strip()
             v = (v_item.text() if v_item else "").strip()
-            if not k or not v:
+            if not k and not v:
                 continue
-            if not k.startswith("\\"):
+            if k and not k.startswith("\\"):
                 return None, {}, self._tr("macros.err_prefix", cmd=k)
+            if k and not v:
+                return None, {}, self._tr("macros.err_empty_exp", cmd=k)
+            if not k:
+                continue
+            if k in macros:
+                return None, {}, self._tr("macros.err_duplicate", cmd=k)
             macros[k] = v
             raw_cat = self._canonical_cat_for_item(c_item) if c_item is not None else ""
             cats[k] = raw_cat if raw_cat in MACRO_CATEGORIES else infer_macro_category(k, v)

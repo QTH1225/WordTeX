@@ -349,6 +349,19 @@ DEFAULT_MACRO_CATEGORIES: Dict[str, str] = {
     cmd: cat for cat, grp in DEFAULT_MACRO_GROUPS.items() for cmd in grp
 }
 
+# Blog shorthand batch added in config schema v7 (and v5 holds the remaining pre-v8 presets so
+# upgrading from the oldest v1 schema preserves legacy expectations while v5/v6 -> v8 never
+# resurrects deleted defaults).
+_V7_NEW_MACRO_KEYS: Tuple[str, ...] = (
+    r"\@e", r"\:e", r"\@z", r"\@t", r"\@T", r"\@k", r"\@l", r"\@L",
+    r"\@m", r"\@r", r"\@s", r"\@S", r"\@o", r"\@O",
+    r"\:i", r"\:j", r"\:k", r"\:x", r"\:y", r"\:z",
+    r"\ddt", r"\2int", r"\3int", r"\para", r"\ox", r"\opl",
+)
+_V5_NEW_MACRO_KEYS: Tuple[str, ...] = tuple(
+    k for k in DEFAULT_MACROS if k not in _V7_NEW_MACRO_KEYS and k != r"\lscr"
+)
+
 
 def merge_new_default_macros(
     current_macros: Dict[str, str],
@@ -734,18 +747,26 @@ def install_bundled_math_font(
     font_name: str = "Latin Modern Math",
     dest_fonts_dir: Optional[Path] = None,
     update_registry: bool = True,
+    lang: Optional[str] = None,
 ) -> Tuple[bool, str]:
     """Silently install a bundled OpenType Math font per-user (zero UAC admin rights,
     zero Word restart required via `AddFontResourceW` + `WM_FONTCHANGE`)."""
+    def _ret(ok: bool, message: str) -> Tuple[bool, str]:
+        if lang is not None:
+            from wordtex.i18n import localize_font_message
+
+            return ok, localize_font_message(message, lang)
+        return ok, message
+
     entry = BUNDLED_MATH_FONTS.get(font_name)
     src = bundled_font_path(font_name)
     if not entry or src is None:
-        return False, f"内置资源中未包含 {font_name} 字体文件"
+        return _ret(False, f"内置资源中未包含 {font_name} 字体文件")
 
     filename, reg_value_name = entry
     target_dir = _resolve_user_fonts_dir(dest_fonts_dir)
     if target_dir is None:
-        return False, "无法解析当前用户的 LOCALAPPDATA 字体目录"
+        return _ret(False, "无法解析当前用户的 LOCALAPPDATA 字体目录")
 
     try:
         target_dir.mkdir(parents=True, exist_ok=True)
@@ -753,9 +774,9 @@ def install_bundled_math_font(
         if not dst.exists() or dst.stat().st_size != src.stat().st_size:
             shutil.copy2(src, dst)
         _register_per_user_font_file(dst, reg_value_name, update_registry=update_registry)
-        return True, f"已为当前用户安装 {font_name}（无需重启 Word，立即生效）"
+        return _ret(True, f"已为当前用户安装 {font_name}（无需重启 Word，立即生效）")
     except Exception as exc:
-        return False, f"安装 {font_name} 失败：{exc}"
+        return _ret(False, f"安装 {font_name} 失败：{exc}")
 
 
 def download_and_install_math_font(
@@ -765,23 +786,31 @@ def download_and_install_math_font(
     timeout: float = 20.0,
     progress_cb: Optional[Callable[[int, int], None]] = None,
     url_overrides: Optional[Tuple[str, ...]] = None,
+    lang: Optional[str] = None,
 ) -> Tuple[bool, str]:
     """Download an open-source OpenType Math font from official CTAN HTTPS mirrors
     and install it per-user without admin rights or restarting Word."""
+    def _ret(ok: bool, message: str) -> Tuple[bool, str]:
+        if lang is not None:
+            from wordtex.i18n import localize_font_message
+
+            return ok, localize_font_message(message, lang)
+        return ok, message
+
     spec = DOWNLOADABLE_MATH_FONTS.get(font_name)
     if not spec:
-        return False, f"暂无 {font_name} 的在线下载地址"
+        return _ret(False, f"暂无 {font_name} 的在线下载地址")
     filename, reg_value_name, default_urls = spec
     urls = url_overrides if url_overrides is not None else default_urls
 
     target_dir = _resolve_user_fonts_dir(dest_fonts_dir)
     if target_dir is None:
-        return False, "无法解析当前用户的 LOCALAPPDATA 字体目录"
+        return _ret(False, "无法解析当前用户的 LOCALAPPDATA 字体目录")
 
     try:
         target_dir.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
-        return False, f"无法创建字体目录：{exc}"
+        return _ret(False, f"无法创建字体目录：{exc}")
 
     part_path = target_dir / f".{filename}.{uuid.uuid4().hex[:8]}.part"
     dst = target_dir / filename
@@ -833,7 +862,7 @@ def download_and_install_math_font(
                         raise
                     time.sleep(delay)
             _register_per_user_font_file(dst, reg_value_name, update_registry=update_registry)
-            return True, f"已下载并安装 {font_name}（无需重启 Word，立即生效）"
+            return _ret(True, f"已下载并安装 {font_name}（无需重启 Word，立即生效）")
         except Exception as exc:
             last_err = str(exc)
             try:
@@ -842,7 +871,7 @@ def download_and_install_math_font(
                 pass
             _log.warning("Failed downloading font %s from %s: %s", font_name, url, exc)
 
-    return False, last_err
+    return _ret(False, last_err)
 
 
 def pick_default_math_font() -> str:
@@ -1135,21 +1164,19 @@ class WordTeXConfig:
                     merged["display_math_style"] = False
                 # Merge categorized Mynvim_config math macro presets without overwriting user macros
                 if saved_version < 5:
-                    cur_macros = dict(merged.get("custom_macros") or {})
-                    for k, v in DEFAULT_MACROS.items():
-                        if k not in cur_macros:
-                            cur_macros[k] = v
-                    merged["custom_macros"] = cur_macros
+                    merged["custom_macros"] = merge_new_default_macros(
+                        merged.get("custom_macros") or {},
+                        _V5_NEW_MACRO_KEYS,
+                    )
                 # Default to live standard-LaTeX auto-expansion so input box stays readable
                 if saved_version < 6 and str(data.get("macro_expand_mode", "keep")).strip() == "keep":
                     merged["macro_expand_mode"] = "auto"
-                # Merge newly supplemented zero-conflict blog macros without overwriting user macros
+                # Merge newly supplemented zero-conflict blog macros without resurrecting deleted presets
                 if saved_version < 7:
-                    cur_macros = dict(merged.get("custom_macros") or {})
-                    for k, v in DEFAULT_MACROS.items():
-                        if k not in cur_macros:
-                            cur_macros[k] = v
-                    merged["custom_macros"] = cur_macros
+                    merged["custom_macros"] = merge_new_default_macros(
+                        merged.get("custom_macros") or {},
+                        _V7_NEW_MACRO_KEYS,
+                    )
                 # Rename colliding default `\lll` -> `\lscr` so built-in `\lll` (⋘) is never shadowed
                 if saved_version < 8:
                     cur_macros = dict(merged.get("custom_macros") or {})
@@ -1673,6 +1700,9 @@ def migrate_config_data(
     _DATA_DIR_STATE["current"] = _DataDirState(
         WordTeXConfig._data_dir_key(), dest, source="default" if is_default else "pointer"
     )
+    from wordtex.logger import refresh_log_path
+
+    refresh_log_path()
     for name in CONFIG_DATA_FILES:
         for folder in (old_dir, dest):
             _BLOCKED_FILES.pop(_path_key(folder / name), None)

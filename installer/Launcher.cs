@@ -150,7 +150,7 @@ namespace WordTeXLauncher
                     if (!p.WaitForExit(6000))
                     {
                         try { p.Kill(); } catch { }
-                        return "依赖检测超时，请查看 config\\wordtex.log。";
+                        return "依赖检测超时，请查看 " + Path.Combine(ResolveConfigDir(appDir), "wordtex.log") + "。";
                     }
                     p.WaitForExit();
                     if (p.ExitCode != 0)
@@ -164,22 +164,84 @@ namespace WordTeXLauncher
             }
             catch { }
 
-            return "依赖包检查正常，但程序启动后退出（退出码 " + exitCode + "），请查看 config\\wordtex.log 获取详细堆栈。";
+            return "依赖包检查正常，但程序启动后退出（退出码 " + exitCode + "），请查看 " +
+                Path.Combine(ResolveConfigDir(appDir), "wordtex.log") + " 获取详细堆栈。";
+        }
+
+        private static string ResolveConfigDir(string appDir)
+        {
+            string envDir = Environment.GetEnvironmentVariable("WORDTEX_CONFIG_DIR");
+            if (!string.IsNullOrWhiteSpace(envDir))
+                return envDir.Trim();
+            string ptrPath = Path.Combine(appDir, "data_location.json");
+            if (File.Exists(ptrPath))
+            {
+                try
+                {
+                    var ser = new JavaScriptSerializer();
+                    var dict = ser.Deserialize<Dictionary<string, object>>(File.ReadAllText(ptrPath, Encoding.UTF8));
+                    if (dict != null && dict.ContainsKey("data_dir"))
+                    {
+                        string target = Convert.ToString(dict["data_dir"]);
+                        if (!string.IsNullOrWhiteSpace(target))
+                        {
+                            target = target.Trim();
+                            return Path.IsPathRooted(target) ? target : Path.GetFullPath(Path.Combine(appDir, target));
+                        }
+                    }
+                }
+                catch { }
+            }
+            return Path.Combine(appDir, "config");
         }
 
         private static void WriteLaunchLog(string appDir, string pythonw, int exitCode, string detail)
         {
-            try
+            string line = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") +
+                " [ERROR] Launcher: pythonw=" + pythonw + " exit=" + exitCode +
+                Environment.NewLine + detail + Environment.NewLine + Environment.NewLine;
+            string defaultCfg = Path.Combine(appDir, "config");
+            string cfgDir = ResolveConfigDir(appDir);
+            bool isCustom = !string.Equals(
+                Path.GetFullPath(cfgDir).TrimEnd('\\'),
+                Path.GetFullPath(defaultCfg).TrimEnd('\\'),
+                StringComparison.OrdinalIgnoreCase);
+
+            var targets = new List<string>();
+            if (!isCustom || Directory.Exists(cfgDir))
+                targets.Add(cfgDir);
+            string localState = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "WordTeX");
+            if (!string.IsNullOrWhiteSpace(localState))
+                targets.Add(localState);
+
+            foreach (string dir in targets)
             {
-                string cfgDir = Path.Combine(appDir, "config");
-                Directory.CreateDirectory(cfgDir);
-                string logPath = Path.Combine(cfgDir, "wordtex_launch.log");
-                string line = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") +
-                    " [ERROR] Launcher: pythonw=" + pythonw + " exit=" + exitCode +
-                    Environment.NewLine + detail + Environment.NewLine + Environment.NewLine;
-                File.AppendAllText(logPath, line, new UTF8Encoding(false));
+                try
+                {
+                    Directory.CreateDirectory(dir);
+                    string logPath = Path.Combine(dir, "wordtex_launch.log");
+                    File.AppendAllText(logPath, line, new UTF8Encoding(false));
+                    return;
+                }
+                catch { }
             }
-            catch { }
+        }
+
+        private static int ParsePython3Minor(string folderName)
+        {
+            if (string.IsNullOrEmpty(folderName)
+                || !folderName.StartsWith("Python3", StringComparison.OrdinalIgnoreCase))
+                return -1;
+            int idx = "Python3".Length;
+            int end = idx;
+            while (end < folderName.Length && folderName[end] >= '0' && folderName[end] <= '9')
+                end++;
+            int minor;
+            if (end > idx && int.TryParse(folderName.Substring(idx, end - idx), out minor))
+                return minor;
+            return -1;
         }
 
         private static bool IsStoreStub(string exePath)
@@ -234,11 +296,16 @@ namespace WordTeXLauncher
             {
                 try
                 {
+                    var pyDirs = new List<Tuple<int, string>>();
                     foreach (string sub in Directory.GetDirectories(localPrograms, "Python3*"))
                     {
+                        int minor = ParsePython3Minor(Path.GetFileName(sub));
+                        if (minor < 10) continue;
                         string p = Path.Combine(sub, "pythonw.exe");
-                        if (File.Exists(p) && !IsStoreStub(p)) candidates.Add(p);
+                        if (File.Exists(p) && !IsStoreStub(p)) pyDirs.Add(Tuple.Create(minor, p));
                     }
+                    pyDirs.Sort((a, b) => b.Item1.CompareTo(a.Item1));
+                    foreach (var item in pyDirs) candidates.Add(item.Item2);
                 }
                 catch { }
             }
@@ -256,13 +323,28 @@ namespace WordTeXLauncher
                         {
                             if (root == null) continue;
                             foreach (string company in root.GetSubKeyNames())
-                                using (var tags = root.OpenSubKey(company))
-                                    foreach (string tag in tags.GetSubKeyNames())
-                                        using (var path = tags.OpenSubKey(tag + @"\InstallPath"))
+                            {
+                                try
+                                {
+                                    using (var tags = root.OpenSubKey(company))
+                                    {
+                                        if (tags == null) continue;
+                                        foreach (string tag in tags.GetSubKeyNames())
                                         {
-                                            string dir = path == null ? "" : Convert.ToString(path.GetValue("")).Trim();
-                                            if (dir.Length > 0) candidates.Add(Path.Combine(dir, "pythonw.exe"));
+                                            try
+                                            {
+                                                using (var path = tags.OpenSubKey(tag + @"\InstallPath"))
+                                                {
+                                                    string dir = path == null ? "" : Convert.ToString(path.GetValue("")).Trim();
+                                                    if (dir.Length > 0) candidates.Add(Path.Combine(dir, "pythonw.exe"));
+                                                }
+                                            }
+                                            catch { }
                                         }
+                                    }
+                                }
+                                catch { }
+                            }
                         }
                     }
                     catch { }

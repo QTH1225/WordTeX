@@ -27,7 +27,7 @@ from wordtex.config import (
     migrate_config_data,
     split_hotkey_tokens,
 )
-from wordtex.i18n import localize_diag_rows
+from wordtex.i18n import localize_diag_rows, normalize_language
 from wordtex.logger import format_diagnostic_report, get_log_path, get_logger
 from wordtex.ui.settings.widgets import KeycapCluster, _make_card, _make_divider, _make_setting_row
 from wordtex.ui.win11_dwm import make_ui_font
@@ -288,6 +288,7 @@ class DiagnosticsPageMixin:
 
         problem = ""
         if adopt_existing:
+            prev_lang = self._lang
             self.config = WordTeXConfig.load()
             if self._usage_store is not None:
                 loaded_usage = WordTeXUsageStore.load()
@@ -295,9 +296,12 @@ class DiagnosticsPageMixin:
                 self._usage_store.command_usage = loaded_usage.command_usage
                 self._usage_store.pinned_formulas = loaded_usage.pinned_formulas
                 self._usage_store.last_unsaved_draft = loaded_usage.last_unsaved_draft
+            self._lang = normalize_language(getattr(self.config, "language", self._lang))
             self._loading_ui = True
             self._load_values()
             self._loading_ui = False
+            if self._lang != prev_lang:
+                self.retranslate_ui()
             self._apply_settings_theme(self.config.theme == "dark")
             self._on_save_cb(self.config)
             self._refresh_diagnostics_card()
@@ -400,9 +404,14 @@ class DiagnosticsPageMixin:
             config_dir=WordTeXConfig.data_dir(),
         )
         clip = QApplication.clipboard()
-        if clip is not None:
-            clip.setText(report)
+        if clip is None:
+            msg = "! " + self._tr("diag.report_copy_failed")
+            self._diag_feedback_lbl.setText(msg)
+            self._diag_feedback_lbl.show()
+            self._set_status(msg, error=True)
+            return
+        clip.setText(report)
         msg = self._tr("diag.report_copied")
         self._diag_feedback_lbl.setText(msg)
         self._diag_feedback_lbl.show()
-        self.status_hint.setText(msg)
+        self._set_status(msg, error=False)

@@ -22,24 +22,39 @@ from wordtex import __version__
 LOG_FILENAME = "wordtex.log"
 _MAX_LOG_BYTES = 512 * 1024
 _BACKUP_COUNT = 2
-_STATE: dict[str, object] = {"configured": False, "path": None}
+_STATE: dict[str, object] = {"configured": False, "path": None, "explicit_path": False}
 
 
 def get_log_path() -> Path:
-    cached = _STATE.get("path")
-    if isinstance(cached, Path):
-        return cached
+    if _STATE.get("explicit_path") or not _STATE.get("configured"):
+        cached = _STATE.get("path")
+        if isinstance(cached, Path):
+            return cached
     from wordtex.config import WordTeXConfig
 
     return WordTeXConfig.data_dir() / LOG_FILENAME
 
 
+def refresh_log_path() -> Path:
+    """Re-point the rotating file handler after config directory migration (unless pinned explicitly)."""
+    if _STATE.get("configured") and not _STATE.get("explicit_path"):
+        return configure_logging()
+    return get_log_path()
+
+
 def configure_logging(log_path: Optional[Path] = None) -> Path:
     """Attach a 512 KB × 2 rotating UTF-8 file handler to the `wordtex` logger once."""
-    target = Path(log_path) if log_path is not None else get_log_path()
+    explicit = log_path is not None
+    if explicit:
+        target = Path(log_path)
+    else:
+        from wordtex.config import WordTeXConfig
+
+        target = WordTeXConfig.data_dir() / LOG_FILENAME
     root_logger = logging.getLogger("wordtex")
 
     if _STATE.get("configured") and _STATE.get("path") == target:
+        _STATE["explicit_path"] = explicit
         return target
 
     try:
@@ -66,6 +81,7 @@ def configure_logging(log_path: Optional[Path] = None) -> Path:
         root_logger.propagate = False
         _STATE["configured"] = True
         _STATE["path"] = target
+        _STATE["explicit_path"] = explicit
     except OSError:
         pass
     return target
@@ -142,6 +158,15 @@ _PATH_OR_COMMAND_RE = re.compile(
 _UNKNOWN_NAME_RE = re.compile(r"(未知命令|未知环境)\s.*")
 
 
+_SHIELD_REDACT_RE = re.compile(
+    r"""(?:\[(?:DEBUG|INFO|WARNING|ERROR|CRITICAL|OK|WARN)\])
+      | (?:^(?:WordTeX|OS|Python|Config\ Dir|Math\ Font|Active\ Host|XSL\ Available|UIPI\ OK):)
+      | (?:^---\ Recent\ wordtex\.log\ ---$)
+      | (?:Microsoft\ Word|WPS\ Writer|WPS\ 文字)""",
+    re.IGNORECASE | re.MULTILINE | re.VERBOSE,
+)
+
+
 def _redact_user(text: str) -> str:
     """Hide the user folder and the user name, whatever slashes or upper / lower case they appear in."""
     home = os.environ.get("USERPROFILE", "").strip().rstrip("\\/")
@@ -151,12 +176,29 @@ def _redact_user(text: str) -> str:
         home_re = r"[\\/]+".join(re.escape(p) for p in parts) + r"(?![\w.\-])"
         text = re.sub(home_re, "%USERPROFILE%", text, flags=re.IGNORECASE)
     text = _USERS_DIR_RE.sub("%USERPROFILE%", text)
-    for name in {os.environ.get("USERNAME", "").strip(), parts[-1] if len(parts) > 1 else ""} - {""}:
-        # Not a drive letter, in case the name is a single character
-        text = re.sub(
-            rf"(?<![A-Za-z0-9]){re.escape(name)}(?![A-Za-z0-9]|:[\\/])", "<用户名>", text, flags=re.IGNORECASE
-        )
-    return text
+    names = {os.environ.get("USERNAME", "").strip(), parts[-1] if len(parts) > 1 else ""} - {""}
+    if not names:
+        return text
+    # Shield log-level brackets and fixed report tokens so short usernames (info, word, admin, ...)
+    # never corrupt `[INFO]` or `Microsoft Word`.
+    name_pats = [
+        re.compile(rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_]|:[\\/])", re.IGNORECASE)
+        for name in names
+    ]
+    out: list[str] = []
+    pos = 0
+    for m in _SHIELD_REDACT_RE.finditer(text):
+        seg = text[pos : m.start()]
+        for pat in name_pats:
+            seg = pat.sub("<用户名>", seg)
+        out.append(seg)
+        out.append(m.group(0))
+        pos = m.end()
+    tail = text[pos:]
+    for pat in name_pats:
+        tail = pat.sub("<用户名>", tail)
+    out.append(tail)
+    return "".join(out)
 
 
 def _redact_formula_names(log_text: str) -> str:
