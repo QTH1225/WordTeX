@@ -106,6 +106,7 @@ class WordTeXPopup(QWidget):
         self._last_render_dpr: float = 1.5
         self._default_hint_key: str = "popup.hint_default"
         self._default_hint_text: str = self._tr(self._default_hint_key)
+        self._xref_empty_hint_active: bool = False
         self._session_unsaved_draft: str = ""
         self._max_bottom_override: Optional[int] = None
         self._session_max_w: int = self.CARD_WIDTH
@@ -125,17 +126,39 @@ class WordTeXPopup(QWidget):
     def _tr(self, key: str, **kwargs: object) -> str:
         return tr(key, self._lang, **kwargs)
 
+    def _sync_inline_button_for_mode(self) -> None:
+        ctx = self._edit_ctx
+        if ctx is not None and getattr(ctx, "was_numbered", False):
+            if self._lang == "en_US":
+                self.btn_inline.setText("Enter #")
+                self.btn_inline.setToolTip("Press Enter (or click): update and keep numbered display equation")
+            else:
+                self.btn_inline.setText("Enter 编号")
+                self.btn_inline.setToolTip("按 Enter 键（或点击）：更新并保留右编号行间公式")
+        elif ctx is not None and getattr(ctx, "was_display", False):
+            if self._lang == "en_US":
+                self.btn_inline.setText("Enter Display")
+                self.btn_inline.setToolTip("Press Enter (or click): update and keep centered display equation")
+            else:
+                self.btn_inline.setText("Enter 行间")
+                self.btn_inline.setToolTip("按 Enter 键（或点击）：更新并保留居中行间公式")
+        else:
+            self.btn_inline.setText(self._tr("popup.btn_inline"))
+            self.btn_inline.setToolTip(self._tr("popup.btn_inline_tip"))
+
+    def _xref_empty_hint_text(self) -> str:
+        return "No numbered equations" if self._lang == "en_US" else "当前文档无编号公式"
+
     def _retranslate_ui(self) -> None:
         self.editor.setPlaceholderText(self._tr("popup.placeholder"))
         self.btn_pin.setToolTip(self._tr("popup.pin_tooltip"))
-        self.btn_inline.setText(self._tr("popup.btn_inline"))
-        self.btn_inline.setToolTip(self._tr("popup.btn_inline_tip"))
+        self._sync_inline_button_for_mode()
         self.btn_display.setText(self._tr("popup.btn_display"))
         self.btn_display.setToolTip(self._tr("popup.btn_display_tip"))
         self.btn_numbered.setText(self._tr("popup.btn_numbered"))
         self.btn_numbered.setToolTip(self._tr("popup.btn_numbered_tip"))
         self._default_hint_text = self._tr(self._default_hint_key)
-        self.hint_lbl.setText(self._default_hint_text)
+        self.hint_lbl.setText(self._xref_empty_hint_text() if self._xref_empty_hint_active else self._default_hint_text)
         if self._edit_ctx is not None:
             badge_key = "popup.badge_reedit_numbered" if getattr(self._edit_ctx, "was_numbered", False) else "popup.badge_reedit"
             self.mode_badge.setText(self._tr(badge_key))
@@ -629,6 +652,8 @@ class WordTeXPopup(QWidget):
             self.mode_badge.setProperty("reedit", "false")
         self.mode_badge.style().unpolish(self.mode_badge)
         self.mode_badge.style().polish(self.mode_badge)
+        self._sync_inline_button_for_mode()
+        self._xref_empty_hint_active = False
 
         recoverable = self.available_unsaved_draft() if edit_ctx is None and initial_text in ("", "\\") else ""
         if recoverable:
@@ -1066,6 +1091,30 @@ class WordTeXPopup(QWidget):
             return
         super().keyPressEvent(event)
 
+    def _is_standalone_xref_context(self, start_idx: int, end_idx: int) -> bool:
+        if self._edit_ctx is not None:
+            return False
+        full_txt = self.editor.text()
+        if start_idx < 0:
+            return not full_txt.strip() or full_txt.strip() == "\\"
+        return not full_txt[:start_idx].strip() and not full_txt[end_idx:].strip()
+
+    def _decorate_xref_item(self, item: CompletionItem, is_live: bool) -> CompletionItem:
+        if self._lang == "en_US":
+            prefix = "Live REF" if is_live else "Static text"
+        else:
+            prefix = "动态域" if is_live else "静态文本"
+        return CompletionItem(
+            trigger=item.trigger,
+            snippet=item.snippet,
+            symbol=item.symbol,
+            detail=f"{prefix} · {item.detail}",
+            category=item.category,
+            priority=item.priority,
+            action_kind=item.action_kind,
+            action_payload=item.action_payload,
+        )
+
     def _build_xref_candidates(self, token: str) -> List[CompletionItem]:
         """Once `\\ref` or `\\eqref` is fully typed, list the numbered equations of the active document;
         a number after it (`\\ref3`, `\\eqref(1-2)`) narrows the list, exact matches first.
@@ -1076,7 +1125,9 @@ class WordTeXPopup(QWidget):
         if self._session_xref_items is None:
             self._session_xref_items = []  # also while scanning: Word calls may deliver more keystrokes
             self._session_xref_items = self._scan_xref_items()
-        items = self._session_xref_items
+        _tok, tok_start, tok_end = self.editor.get_active_backslash_token()
+        is_live = self._is_standalone_xref_context(tok_start, tok_end)
+        items = [self._decorate_xref_item(it, is_live) for it in self._session_xref_items]
         number = token[m_ref.end() :].lower()
         wanted = number.strip("()[]")
         if not wanted:
@@ -1190,6 +1241,17 @@ class WordTeXPopup(QWidget):
                     self._in_instant_expand = False
 
         special_items = self._build_special_candidates(token)
+        is_empty_xref = (
+            self._xref_provider_cb is not None
+            and re.match(r"\\(?:eq)?ref(?![A-Za-z])", token, re.IGNORECASE) is not None
+            and not self._session_xref_items
+        )
+        if is_empty_xref:
+            self._xref_empty_hint_active = True
+            self.hint_lbl.setText(self._xref_empty_hint_text())
+        elif self._xref_empty_hint_active:
+            self._xref_empty_hint_active = False
+            self.hint_lbl.setText(self._default_hint_text)
         usage_map = self.usage_store.command_usage if self.usage_store is not None else None
         matches = search_completions(token, self.catalog, limit=12, usage_counts=usage_map)
         # Only catalog matches are capped: every numbered equation and favorite must stay reachable
@@ -1249,11 +1311,22 @@ class WordTeXPopup(QWidget):
             return
         cur_dpr = self._current_screen_dpr()
         self._last_render_dpr = cur_dpr
+        ctx = self._edit_ctx
+        display_style = (
+            bool(self.config.display_math_style)
+            or (
+                ctx is not None
+                and (bool(getattr(ctx, "was_display", False)) or bool(getattr(ctx, "was_numbered", False)))
+            )
+            or (r"\begin{" in text)
+        )
         self._preview_ctrl.schedule(
             text,
             self._pal.preview_ink,
             self.config.custom_macros,
             dpr=cur_dpr,
+            preferred_font=self.config.math_font,
+            display_style=display_style,
         )
 
     def _on_preview_ready(self, pixmap: Optional[QPixmap], err: Optional[str]) -> None:

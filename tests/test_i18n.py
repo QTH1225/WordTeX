@@ -330,6 +330,7 @@ def test_popup_live_language_switch(qapp):
         popup._edit_ctx = edit_ctx
         popup._retranslate_ui()
         assert popup.mode_badge.text() == "Edit·#"
+        assert popup.btn_inline.text() == "Enter #"
 
         # Special completion items (\fav, \draft, \ref) contain zero CJK in English
         for tok in (r"\fav", r"\draft", r"\ref"):
@@ -344,7 +345,7 @@ def test_popup_live_language_switch(qapp):
         cfg.language = "zh_CN"
         popup.apply_config(cfg)
         assert popup.mode_badge.text() == "编辑·编号"
-        assert popup.btn_inline.text() == "Enter 行内"
+        assert popup.btn_inline.text() == "Enter 编号"
         assert "输入 LaTeX" in popup.editor.placeholderText()
     finally:
         popup.shutdown()

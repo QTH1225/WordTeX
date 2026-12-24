@@ -7,6 +7,7 @@ import winreg
 from PyQt5.QtCore import QPoint, QRectF, QTimer, Qt, pyqtSignal
 from PyQt5.QtGui import QColor, QFont, QGuiApplication, QKeyEvent, QPainter, QPen
 from PyQt5.QtWidgets import (
+    QFrame,
     QPushButton,
     QVBoxLayout,
     QWidget,
@@ -185,6 +186,13 @@ class TrayFlyoutMenu(QWidget):
         self.row_refresh_fields.clicked.connect(self._trigger_and_close(self.refresh_fields_requested))
         root.addWidget(self.row_refresh_fields)
 
+        root.addSpacing(3)
+        self._pause_separator = QFrame(self)
+        self._pause_separator.setObjectName("MenuSeparator")
+        self._pause_separator.setFixedHeight(1)
+        root.addWidget(self._pause_separator)
+        root.addSpacing(3)
+
         self.row_pause = MinimalMenuRow("暂停监听 Word", parent=self)
         self.row_pause.clicked.connect(self._on_toggle_pause_clicked)
         root.addWidget(self.row_pause)
@@ -298,6 +306,9 @@ class TrayFlyoutMenu(QWidget):
         self._pal = pal
         self.setStyleSheet(
             f"TrayFlyoutMenu {{ background-color: {pal.bg_card}; font-family: {UI_FONT_CSS}; }}"
+        )
+        self._pause_separator.setStyleSheet(
+            f"background-color: {pal.divider}; border: none; margin: 0px 8px;"
         )
 
         for row in self._rows:

@@ -68,6 +68,42 @@ class CompletionItemDelegate(QStyledItemDelegate):
     def sizeHint(self, option: QStyleOptionViewItem, index: QModelIndex) -> QSize:
         return QSize(410, COMPACT_ROW_H)
 
+    @staticmethod
+    def _compute_row_layout(
+        item: CompletionItem,
+        rect: QRect,
+        is_selected: bool,
+        lang: str,
+        fm_bold: QFontMetrics,
+        fm_ui: QFontMetrics,
+    ) -> tuple[QRect, str, QRect, str, QRect, Optional[QRectF], int]:
+        """Compute non-overlapping symbol, elided trigger, description, Tab keycap, and hint cursor."""
+        sym_rect = QRect(rect.left() + 5, rect.top(), 32, rect.height())
+        trig_left = sym_rect.right() + 6
+
+        right_edge = rect.right() - 8
+        kbd_rect: Optional[QRectF] = None
+        if is_selected:
+            kbd_w = 28
+            kbd_h = 16
+            kbd_rect = QRectF(right_edge - kbd_w, rect.top() + (rect.height() - kbd_h) / 2.0, kbd_w, kbd_h)
+            right_edge -= kbd_w + 7
+
+        base_max_desc_w = 188 if item.action_kind == "xref" else 138
+        max_desc_w = max(40, min(base_max_desc_w, right_edge - trig_left - 40))
+        short_desc = _concise_detail(item.detail, lang=lang, action_kind=item.action_kind)
+        elided_desc = fm_ui.elidedText(short_desc, Qt.ElideRight, max_desc_w)
+        desc_w = fm_ui.horizontalAdvance(elided_desc)
+        desc_rect = QRect(right_edge - desc_w, rect.top(), desc_w + 2, rect.height())
+
+        # Clamp and elide trigger so long custom macro names never paint over the description
+        trig_max_w = max(24, desc_rect.left() - trig_left - 6)
+        elided_trig = fm_bold.elidedText(item.trigger, Qt.ElideRight, trig_max_w)
+        trig_draw_w = min(fm_bold.horizontalAdvance(elided_trig) + 4, trig_max_w)
+        trig_rect = QRect(trig_left, rect.top(), trig_draw_w, rect.height())
+        x_cursor = trig_left + trig_draw_w + 4
+        return sym_rect, elided_trig, trig_rect, elided_desc, desc_rect, kbd_rect, x_cursor
+
     def paint(self, painter: QPainter, option: QStyleOptionViewItem, index: QModelIndex) -> None:
         item: Optional[CompletionItem] = index.data(ROLE_COMPLETION_ITEM)
         if item is None:
@@ -94,45 +130,34 @@ class CompletionItemDelegate(QStyledItemDelegate):
         fg_main = QColor(pal.fg_selected if is_selected else pal.text_primary)
         fg_sub = QColor(pal.fg_selected_muted if is_selected else pal.text_muted)
 
+        fm_bold = QFontMetrics(self.code_font_bold)
+        fm_ui = QFontMetrics(self.ui_font)
+        sym_rect, elided_trig, trig_rect, elided_desc, desc_rect, kbd_rect, x_cursor = self._compute_row_layout(
+            item, rect, is_selected, self._lang, fm_bold, fm_ui
+        )
+
         # 1. Left minimalist math symbol (no boxy background clutter)
-        sym_rect = QRect(rect.left() + 5, rect.top(), 32, rect.height())
         painter.setPen(fg_main if is_selected else QColor(pal.text_secondary))
         is_cjk_sym = any("\u4e00" <= c <= "\u9fff" for c in item.symbol)
         painter.setFont(self.ui_font if is_cjk_sym else self.sym_font)
         painter.drawText(sym_rect, Qt.AlignCenter, item.symbol[:4])
 
-        # 2. Command trigger (`\frac`)
-        x_cursor = sym_rect.right() + 6
+        # 2. Command trigger (`\frac`), elided strictly before `desc_rect.left()`
         painter.setFont(self.code_font_bold)
         painter.setPen(fg_main)
-        fm_bold = QFontMetrics(self.code_font_bold)
-        trig_w = fm_bold.horizontalAdvance(item.trigger)
-        trig_rect = QRect(x_cursor, rect.top(), trig_w + 4, rect.height())
-        painter.drawText(trig_rect, Qt.AlignVCenter | Qt.AlignLeft, item.trigger)
-        x_cursor += trig_w + 8
+        painter.drawText(trig_rect, Qt.AlignVCenter | Qt.AlignLeft, elided_trig)
 
         # 3. Rightmost `Tab` keycap on active row + concise description
-        right_edge = rect.right() - 8
-        if is_selected:
+        if kbd_rect is not None:
             painter.setFont(self.kbd_font)
-            kbd_w = 28
-            kbd_h = 16
-            kbd_rect = QRectF(right_edge - kbd_w, rect.top() + (rect.height() - kbd_h) / 2.0, kbd_w, kbd_h)
             kbd_pen = QPen(fg_sub, 1.0)
             painter.setPen(kbd_pen)
             painter.setBrush(Qt.NoBrush)
             painter.drawRoundedRect(kbd_rect, 3.0, 3.0)
             painter.setPen(fg_main)
             painter.drawText(kbd_rect, Qt.AlignCenter, "Tab")
-            right_edge -= kbd_w + 7
 
         painter.setFont(self.ui_font)
-        fm_ui = QFontMetrics(self.ui_font)
-        max_desc_w = 188 if item.action_kind == "xref" else 138
-        short_desc = _concise_detail(item.detail, lang=self._lang, action_kind=item.action_kind)
-        elided_desc = fm_ui.elidedText(short_desc, Qt.ElideRight, max_desc_w)
-        desc_w = fm_ui.horizontalAdvance(elided_desc)
-        desc_rect = QRect(right_edge - desc_w, rect.top(), desc_w + 2, rect.height())
         painter.setPen(fg_sub)
         painter.drawText(desc_rect, Qt.AlignVCenter | Qt.AlignRight, elided_desc)
 
