@@ -7,6 +7,7 @@
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" />
 <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
 <script src="data.js"></script>
+<script src="i18n.js"></script>
 <style>
   @font-face {
     font-family: "Latin Modern Math";
@@ -199,6 +200,7 @@
   .btn-accent { background: var(--accent); color: #FFFFFF; border-color: var(--accent); font-weight: 600; }
   .btn-accent:hover { background: #1E40AF; border-color: #1E40AF; }
   .btn-theme { min-width: 66px; justify-content: center; }
+  .btn-lang { min-width: 50px; justify-content: center; font-weight: 600; }
 
   .container { max-width: 1460px; width: 100%; margin: 0 auto; padding: 12px 16px 26px; flex: 1; }
 
@@ -749,13 +751,14 @@
   <div class="topbar-inner">
     <div class="brand">
       <div class="brand-mark">∑</div>
-      <div><span class="brand-title">WordTeX</span><span class="brand-ver">v0.3.1 在线对比体验</span></div>
+      <div><span class="brand-title">WordTeX</span><span class="brand-ver" id="brandVer">v0.3.1 在线对比体验</span></div>
     </div>
-    <div class="top-tip">像 VimTutor 一样下滑逐节练习 · 左侧与右侧各有独立 Jupyter 式 <strong>▶</strong> 播放演示</div>
+    <div class="top-tip" id="topTip">像 VimTutor 一样下滑逐节练习 · 左侧与右侧各有独立 Jupyter 式 <strong>▶</strong> 播放演示</div>
     <div class="top-actions">
       <button class="btn" id="btnCheatSheet" type="button">速查练习</button>
+      <button class="btn btn-lang" id="btnLangToggle" type="button" title="Switch to English">EN</button>
       <button class="btn btn-theme" id="btnThemeToggle" type="button">☾ 深色</button>
-      <a class="btn btn-primary" href="https://github.com/QTH1225/WordTeX/releases/download/v0.3.1/WordTeX-0.3.1-Setup.exe">下载 v0.3.1</a>
+      <a class="btn btn-primary" id="btnDownloadTop" href="https://github.com/QTH1225/WordTeX/releases/download/v0.3.1/WordTeX-0.3.1-Setup.exe">下载 v0.3.1</a>
     </div>
   </div>
 </header>
@@ -766,43 +769,43 @@
     <div class="gutter-head"></div>
     <div class="pane-top-card">
       <div class="pane-hdr">
-        <div class="pane-title"><span class="dot-gray"></span>没有 WordTeX</div>
-        <div class="hdr-right"><span class="font-badge cambria">Cambria Math · Word 默认</span></div>
+        <div class="pane-title"><span class="dot-gray"></span><span id="leftPaneTitle">没有 WordTeX</span></div>
+        <div class="hdr-right"><span class="font-badge cambria" id="leftFontBadge">Cambria Math · Word 默认</span></div>
       </div>
       <div class="wd-chrome" id="leftWordChrome">
         <div class="wd-titlebar">
           <div class="wd-qat" aria-hidden="true"><span>💾</span><span>↶</span><span>↷</span></div>
-          <div class="wd-title-mid"><span class="wd-eq-banner">公式工具</span><span class="wd-docname">WordTeX对比练习.docx - Word</span></div>
+          <div class="wd-title-mid"><span class="wd-eq-banner" id="wdEqBanner">公式工具</span><span class="wd-docname" id="wdDocNameLeft">WordTeX对比练习.docx - Word</span></div>
           <div class="wd-winbtns" aria-hidden="true"><span>—</span><span>□</span><span>×</span></div>
         </div>
         <div class="wd-tabs">
-          <span class="wd-tab-active">公式</span>
-          <span class="wd-tab-note">（已固定保留完整公式栏，点任一符号/结构插入当前激活节）</span>
+          <span class="wd-tab-active" id="wdTabEq">公式</span>
+          <span class="wd-tab-note" id="wdTabNoteLeft">（已固定保留完整公式栏，点任一符号/结构插入当前激活节）</span>
         </div>
         <div class="wd-ribbon" id="wordRibbon" aria-label="Word 原生公式功能区">
           <div class="wd-group">
             <div class="wd-group-body">
               <button class="rib-big-btn" type="button" id="ribEqMenuBtn" title="内置公式模板">
-                <span class="rib-glyph pi">π</span><span class="rib-lbl">公式</span><span class="rib-arr">▾</span>
+                <span class="rib-glyph pi">π</span><span class="rib-lbl" id="ribEqLbl">公式</span><span class="rib-arr">▾</span>
               </button>
-              <button class="rib-big-btn" type="button" data-ins="" title="演示占位：墨迹公式">
-                <span class="rib-glyph" style="font-size:13px;">✎</span><span class="rib-lbl">墨迹</span>
+              <button class="rib-big-btn" type="button" id="ribInkBtn" data-ins="" title="演示占位：墨迹公式">
+                <span class="rib-glyph" style="font-size:13px;">✎</span><span class="rib-lbl" id="ribInkLbl">墨迹</span>
               </button>
             </div>
-            <div class="wd-group-label">工具</div>
+            <div class="wd-group-label" id="wdGrpTools">工具</div>
           </div>
           <div class="wd-group">
             <div class="wd-group-body">
               <div class="rib-conv-col">
                 <button class="rib-mode-btn" type="button" data-mode="Unicode">/ Unicode</button>
                 <button class="rib-mode-btn on" type="button" data-mode="LaTeX">{ } LaTeX</button>
-                <button class="rib-mode-btn" type="button" data-mode="文本">abc 文本</button>
+                <button class="rib-mode-btn" type="button" id="ribModeTextBtn" data-mode="文本">abc 文本</button>
               </div>
               <button class="rib-big-btn" type="button" id="ribConvertBtn" title="转换为专业公式">
-                <span class="rib-glyph" style="font-size:12px;">eˣ</span><span class="rib-lbl">转换</span>
+                <span class="rib-glyph" style="font-size:12px;">eˣ</span><span class="rib-lbl" id="ribConvLbl">转换</span>
               </button>
             </div>
-            <div class="wd-group-label">转换</div>
+            <div class="wd-group-label" id="wdGrpConv">转换</div>
           </div>
           <div class="wd-group">
             <div class="wd-group-body">
@@ -811,24 +814,24 @@
                 <button class="rib-sym-more" type="button" id="ribSymMoreBtn" title="展开全部符号（5 大类）">▾</button>
               </div>
             </div>
-            <div class="wd-group-label">符号（点 ▾）</div>
+            <div class="wd-group-label" id="wdGrpSym">符号（点 ▾）</div>
           </div>
           <div class="wd-group">
             <div class="wd-group-body" id="ribStructBar"></div>
-            <div class="wd-group-label">结构（全部 11 类）</div>
+            <div class="wd-group-label" id="wdGrpStruct">结构（全部 11 类）</div>
           </div>
         </div>
         <div class="wd-popover" id="wdPopover" role="dialog" aria-label="Word 公式栏下拉面板"></div>
       </div>
     </div>
 
-    <div class="gutter-head" id="gutterProgress" title="已掌握节数">0/5</div>
+    <div class="gutter-head" id="gutterProgress" title="已掌握节数">0/6</div>
 
     <div class="pane-top-card wt">
       <div class="pane-hdr">
-        <div class="pane-title"><span class="dot-blue"></span>装了 WordTeX</div>
+        <div class="pane-title"><span class="dot-blue"></span><span id="rightPaneTitle">装了 WordTeX</span></div>
         <div class="hdr-right">
-          <span class="font-badge lm">Latin Modern Math · 562 补全</span>
+          <span class="font-badge lm" id="rightFontBadge">Latin Modern Math · 562 补全</span>
           <div class="skin-picker" id="skinPicker">
             <button type="button" class="skin-pill-btn" id="skinPillBtn" title="切换真实内置 8 套浮窗皮肤">
               <span class="skin-dot" id="skinActiveDot"></span>
@@ -842,25 +845,25 @@
       <div class="wd-chrome">
         <div class="wd-titlebar">
           <div class="wd-qat" aria-hidden="true"><span>💾</span><span>↶</span><span>↷</span></div>
-          <div class="wd-title-mid"><span class="wd-docname">WordTeX对比练习.docx - Word</span></div>
+          <div class="wd-title-mid"><span class="wd-docname" id="wdDocNameRight">WordTeX对比练习.docx - Word</span></div>
           <div class="wd-winbtns" aria-hidden="true"><span>—</span><span>□</span><span>×</span></div>
         </div>
         <div class="wd-tabs">
-          <span class="wd-tab-note">正文任意节直接按 \ 唤出，无需打开公式功能区</span>
+          <span class="wd-tab-note" id="wdTabNoteRight">正文任意节直接按 \ 唤出，无需打开公式功能区</span>
           <span class="wd-tab-wt">∑ WordTeX</span>
         </div>
         <div class="wd-wt-band">
           <div class="wd-wt-top">
-            <span class="wd-wt-pill">● 已接管正文键盘流 · 562 补全 + 104 速写宏</span>
+            <span class="wd-wt-pill" id="wtBandPill">● 已接管正文键盘流 · 562 补全 + 104 速写宏</span>
             <button type="button" class="wd-mini-btn" id="btnRightInvoke">在当前节按 \ 唤出</button>
           </div>
-          <div class="wd-wt-macros" title="点击填入当前节试打">
+          <div class="wd-wt-macros" id="wtChipsBar" title="点击填入当前节试打">
             <button type="button" class="wt-chip-mini" data-try="\aa"><code>\aa</code>→α</button>
             <button type="button" class="wt-chip-mini" data-try="\fr"><code>\fr</code>+Tab</button>
             <button type="button" class="wt-chip-mini" data-try="\bmat22"><code>\bmat22</code></button>
-            <button type="button" class="wt-chip-mini" id="chipFavBtn" title="打开收藏列表 (\fav)">★ 收藏 <span id="favCountTxt">(0)</span></button>
-            <button type="button" class="wt-chip-mini" id="chipHistBtn" title="回溯上次插入公式 (Alt+↑)">↻ 历史 <span id="histCountTxt">(0)</span></button>
-            <button type="button" class="wt-chip-mini" data-try="\ref" title="交叉引用已编号公式 (\ref)"><code>\ref</code></button>
+            <button type="button" class="wt-chip-mini" id="chipFavBtn" title="打开收藏列表 (\fav)"><span id="chipFavLbl">★ 收藏</span> <span id="favCountTxt">(0)</span></button>
+            <button type="button" class="wt-chip-mini" id="chipHistBtn" title="回溯上次插入公式 (Alt+↑)"><span id="chipHistLbl">↻ 历史</span> <span id="histCountTxt">(0)</span></button>
+            <button type="button" class="wt-chip-mini" id="chipRefBtn" data-try="\ref" title="交叉引用已编号公式 (\ref)"><code>\ref</code></button>
           </div>
         </div>
       </div>
@@ -872,31 +875,31 @@
 
   <div class="foot-row">
     <div></div>
-    <div class="pane-bot-card"><div class="wd-statusbar"><span>共 7 节连续练习 · Cambria Math</span><span>中文（中国）</span></div></div>
+    <div class="pane-bot-card"><div class="wd-statusbar"><span id="statusLeft">共 7 节连续练习 · Cambria Math</span><span id="statusLocaleLeft">中文（中国）</span></div></div>
     <div></div>
-    <div class="pane-bot-card wt"><div class="wd-statusbar"><span>共 7 节连续练习 · Latin Modern Math</span><span>中文（中国）</span></div></div>
+    <div class="pane-bot-card wt"><div class="wd-statusbar"><span id="statusRight">共 7 节连续练习 · Latin Modern Math</span><span id="statusLocaleRight">中文（中国）</span></div></div>
   </div>
 </main>
 
 <footer>
-  WordTeX v0.3.1 · 开源 GPL-3.0-or-later · Windows 10/11（Microsoft Word 与 WPS 文字通用） ·
-  <a href="https://github.com/QTH1225/WordTeX" target="_blank" rel="noopener">GitHub 源码</a> ·
-  <a href="https://github.com/QTH1225/WordTeX/releases/download/v0.3.1/WordTeX-0.3.1-Setup.exe">下载 v0.3.1</a>
+  <span id="footerPrefix">WordTeX v0.3.1 · 开源 GPL-3.0-or-later · Windows 10/11（Microsoft Word 与 WPS 文字通用） ·</span>
+  <a id="footerSrcLink" href="https://github.com/QTH1225/WordTeX" target="_blank" rel="noopener">GitHub 源码</a> ·
+  <a id="footerDownloadLink" href="https://github.com/QTH1225/WordTeX/releases/download/v0.3.1/WordTeX-0.3.1-Setup.exe">下载 v0.3.1</a>
 </footer>
 
 <!-- Single shared Word equation box & WordTeX floating popup (dynamically mounted into the active lesson row!) -->
 <div style="display:none;">
   <div class="wd-eq-box" id="leftEqBox">
-    <div class="wd-eq-grip" title="公式拖拽柄">⋮</div>
+    <div class="wd-eq-grip" id="leftEqGrip" title="公式拖拽柄">⋮</div>
     <div class="wd-eq-body">
       <input class="wd-eq-input" id="leftInput" autocomplete="off" spellcheck="false" placeholder="在此处键入公式，也可点顶部固定「公式」栏符号 / 结构" />
       <div class="wd-eq-preview math-cambria" id="leftPreview"></div>
       <div class="wd-eq-actions">
-        <span>Enter 插入正文 · Esc 取消</span>
+        <span id="leftEqActionsHint">Enter 插入正文 · Esc 取消</span>
         <button class="btn" type="button" id="btnLeftCommit" style="padding:2px 9px;font-size:11px;">完成插入</button>
       </div>
     </div>
-    <div class="wd-eq-caret" title="公式选项">▾</div>
+    <div class="wd-eq-caret" id="leftEqCaret" title="公式选项">▾</div>
   </div>
 
   <div class="wt-popup" id="wtPopup">
@@ -909,7 +912,7 @@
     <div class="wt-compl" id="complList"></div>
     <div class="wt-foot">
       <span id="wtFootLeft">Enter 行内 · Ctrl+Enter 行间 · Ctrl+Shift+Enter 编号</span>
-      <span>Ctrl+D 收藏 · Alt+↑ 历史 · Tab 补全</span>
+      <span id="wtFootRight">Ctrl+D 收藏 · Alt+↑ 历史 · Tab 补全</span>
     </div>
   </div>
 </div>
@@ -918,7 +921,7 @@
 <div class="modal-backdrop" id="cheatModal" role="dialog" aria-modal="true" aria-label="WordTeX 速查与练习册">
   <div class="modal-card">
     <div class="modal-hdr">
-      <span class="modal-title">WordTeX 速查练习册（来自真实内置 104 速写宏与语法糖）</span>
+      <span class="modal-title" id="cheatTitle">WordTeX 速查练习册（来自真实内置 104 速写宏与语法糖）</span>
       <button class="btn" id="btnCloseCheat" type="button" style="padding:4px 10px;">关闭 ×</button>
     </div>
     <div class="modal-tools">
@@ -932,9 +935,42 @@
 <script>
 (function () {
   const DATA = window.WORDTEX_DEMO_DATA || { skins: [], macros: {}, items: [] };
+  const I18N = window.WORDTEX_DEMO_I18N;
   const MACROS = DATA.macros || {};
   const ITEMS = DATA.items || [];
   const SKINS = DATA.skins || [];
+  let currentLang = I18N.detectInitialLang();
+  function tr(key, vars) { return I18N.t(currentLang, key, vars); }
+  function lessonNum(l) {
+    return currentLang === "en_US" && I18N.LESSONS_EN[l.id] ? I18N.LESSONS_EN[l.id].num : l.num;
+  }
+  function lessonLabel(l) {
+    return currentLang === "en_US" && I18N.LESSONS_EN[l.id] ? I18N.LESSONS_EN[l.id].label : l.label;
+  }
+  function lessonStepTip(l, side, idx, fallback) {
+    const en = I18N.LESSONS_EN[l.id];
+    if (currentLang === "en_US" && en) {
+      const arr = side === "left" ? en.leftSteps : en.rightSteps;
+      if (arr && arr[idx] != null) return arr[idx];
+    }
+    return fallback;
+  }
+  function symCatLabel(c) { return currentLang === "en_US" ? (I18N.SYM_CATS_EN[c] || c) : c; }
+  function builtinEqLabel(n) { return currentLang === "en_US" ? (I18N.BUILTIN_EQS_EN[n] || n) : n; }
+  function structLbl(st) {
+    return currentLang === "en_US" && I18N.STRUCT_LABELS_EN[st.id] ? I18N.STRUCT_LABELS_EN[st.id][0] : st.l;
+  }
+  function structTitle(st) {
+    return currentLang === "en_US" && I18N.STRUCT_LABELS_EN[st.id] ? I18N.STRUCT_LABELS_EN[st.id][1] : st.title;
+  }
+  function structItemName(n) { return currentLang === "en_US" ? (I18N.STRUCT_ITEMS_EN[n] || n) : n; }
+  function cheatCatLabel(c) { return currentLang === "en_US" ? (I18N.CHEAT_CATS_EN[c] || c) : c; }
+  function cheatDesc(it) {
+    if (currentLang !== "en_US") return it.d;
+    if (I18N.CHEAT_DESC_EN[it.k]) return I18N.CHEAT_DESC_EN[it.k];
+    if (it.d === "内置速写宏（空格展开）") return tr("cheatMacroDesc");
+    return it.d;
+  }
 
   const LESSONS = [
     {
@@ -1169,7 +1205,7 @@
   }
   function renderMathML(el, tex, displayMode, placeholderText) {
     const clean = preprocessTeX(tex);
-    if (!clean.trim()) { el.innerHTML = `<span style="opacity:0.46;font-size:12.5px;font-family:var(--sans);">${escHtml(placeholderText || "等待输入…")}</span>`; return; }
+    if (!clean.trim()) { el.innerHTML = `<span style="opacity:0.46;font-size:12.5px;font-family:var(--sans);">${escHtml(placeholderText || tr("waitInput"))}</span>`; return; }
     if (window.katex) {
       try {
         const str = katex.renderToString(clean, { displayMode: !!displayMode, output: "mathml", throwOnError: false, strict: false });
@@ -1192,28 +1228,29 @@
     let m = token.match(/^\\(b|p|v|V|B)?mat(?:rix)?([1-8])(?:[xX*])?([1-8])$/);
     if (m) {
       const [env, sym, label] = DYN_MATRIX_META[m[1] || ""];
+      const dispLabel = currentLang === "en_US" ? (I18N.DYN_MATRIX_EN[m[1] || ""] || label) : label;
       const r = parseInt(m[2], 10), c = parseInt(m[3], 10);
       let idx = 1; const rows = [];
       for (let i = 0; i < r; i++) { const cols = []; for (let j = 0; j < c; j++) cols.push("$" + idx++); rows.push(cols.join(" & ")); }
-      return { t: token, s: `\\begin{${env}} ${rows.join(" \\\\ ")} \\end{${env}}$0`, g: sym, d: `${r}×${c} ${label}（${env} 快捷生成）`, p: 108 };
+      return { t: token, s: `\\begin{${env}} ${rows.join(" \\\\ ")} \\end{${env}}$0`, g: sym, d: tr("dynMatDetail", { r, c, label: dispLabel, env }), p: 108 };
     }
     m = token.match(/^\\cases([2-8])$/);
     if (m) {
       const rows = parseInt(m[1], 10); let idx = 1; const branches = [];
       for (let i = 0; i < rows; i++) { branches.push(`$${idx}, & $${idx + 1}`); idx += 2; }
-      return { t: token, s: `\\begin{cases} ${branches.join(" \\\\ ")} \\end{cases}$0`, g: "{=", d: `${rows} 分支分段函数（cases 快捷生成）`, p: 106 };
+      return { t: token, s: `\\begin{cases} ${branches.join(" \\\\ ")} \\end{cases}$0`, g: "{=", d: tr("dynCasesDetail", { r: rows }), p: 106 };
     }
     m = token.match(/^\\align(?:ed)?([2-8])$/);
     if (m) {
       const rows = parseInt(m[1], 10); let idx = 1; const lines = [];
       for (let i = 0; i < rows; i++) { lines.push(`$${idx} &= $${idx + 1}`); idx += 2; }
-      return { t: token, s: `\\begin{aligned} ${lines.join(" \\\\ ")} \\end{aligned}$0`, g: "≡", d: `${rows} 行等号对齐公式组（aligned 快捷生成）`, p: 106 };
+      return { t: token, s: `\\begin{aligned} ${lines.join(" \\\\ ")} \\end{aligned}$0`, g: "≡", d: tr("dynAlignedDetail", { r: rows }), p: 106 };
     }
     m = token.match(/^\\iden([2-8])$/);
     if (m) {
       const n = parseInt(m[1], 10), rows = [];
       for (let i = 0; i < n; i++) { const cols = []; for (let j = 0; j < n; j++) cols.push(i === j ? "1" : "0"); rows.push(cols.join(" & ")); }
-      return { t: token, s: `\\begin{pmatrix} ${rows.join(" \\\\ ")} \\end{pmatrix}$0`, g: `I${n}`, d: `${n}×${n} 单位矩阵（identity 快捷生成）`, p: 107 };
+      return { t: token, s: `\\begin{pmatrix} ${rows.join(" \\\\ ")} \\end{pmatrix}$0`, g: `I${n}`, d: tr("dynIdenDetail", { n }), p: 107 };
     }
     return null;
   }
@@ -1225,26 +1262,26 @@
     return m ? { tok: m[1], start: pos - m[1].length, end: pos } : null;
   }
   function getCompletions(tok) {
-    if (!tok || tok === "\\") return ITEMS.slice(0, 6);
+    if (!tok || tok === "\\") return ITEMS.slice(0, 6).map(it => ({ ...it, d: I18N.completionDetail(it.d, currentLang) }));
     const low = tok.toLowerCase();
     // Signature WordTeX feature: \fav lists saved favorite formulas!
     if (low === "\\fav" || (low.length >= 2 && "\\fav".startsWith(low) && favFormulas.length)) {
-      const favs = favFormulas.map(tex => ({ t: "\\fav", s: tex, g: "★", d: "收藏公式（Tab 插入）", p: 200 }));
-      if (low === "\\fav") return favs.length ? favs : [{ t: "\\fav", s: "", g: "☆", d: "暂无收藏，按 Ctrl+D 添加", p: 200 }];
+      const favs = favFormulas.map(tex => ({ t: "\\fav", s: tex, g: "★", d: tr("favDetail"), p: 200 }));
+      if (low === "\\fav") return favs.length ? favs : [{ t: "\\fav", s: "", g: "☆", d: tr("favEmpty"), p: 200 }];
     }
     // Signature WordTeX feature: \ref lists numbered equations inserted in this document!
     if (low === "\\ref") {
       return numberedRefs.length
-        ? numberedRefs.map(r => ({ t: r.label, s: `式 ${r.label} `, g: "§", d: r.tex.slice(0, 22), p: 200 }))
-        : [{ t: "\\ref", s: "", g: "§", d: "暂无编号公式，按 Ctrl+Shift+Enter 插入", p: 200 }];
+        ? numberedRefs.map(r => ({ t: r.label, s: tr("refPrefix", { label: r.label }), g: "§", d: r.tex.slice(0, 22), p: 200 }))
+        : [{ t: "\\ref", s: "", g: "§", d: tr("refEmpty"), p: 200 }];
     }
     const out = [], dyn = buildDynamicItem(tok);
     if (dyn) out.push(dyn);
-    for (const [k, v] of Object.entries(MACROS)) if (k.toLowerCase().startsWith(low)) out.push({ t:k, s:v, g:"宏", d:`速写 → ${v}`, p:k.toLowerCase()===low?110:95 });
-    for (const it of ITEMS) if (it.t.toLowerCase().startsWith(low)) out.push(it);
+    for (const [k, v] of Object.entries(MACROS)) if (k.toLowerCase().startsWith(low)) out.push({ t:k, s:v, g:tr("macroGlyph"), d:tr("macroDetail", { v }), p:k.toLowerCase()===low?110:95 });
+    for (const it of ITEMS) if (it.t.toLowerCase().startsWith(low)) out.push({ ...it, d: I18N.completionDetail(it.d, currentLang) });
     if (out.length < 4) {
       const q = low.slice(1);
-      for (const it of ITEMS) if (!it.t.toLowerCase().startsWith(low) && it.t.toLowerCase().includes(q)) { out.push(it); if (out.length >= 8) break; }
+      for (const it of ITEMS) if (!it.t.toLowerCase().startsWith(low) && it.t.toLowerCase().includes(q)) { out.push({ ...it, d: I18N.completionDetail(it.d, currentLang) }); if (out.length >= 8) break; }
     }
     out.sort((a,b) => (b.p||0)-(a.p||0) || a.t.length-b.t.length);
     const seen = new Set();
@@ -1279,21 +1316,21 @@
     if (!elWtFootLeft) return;
     elWtFootLeft.innerHTML = `<span class="wt-toast">${escHtml(msg)}</span>`;
     clearTimeout(elWtFootLeft._t);
-    elWtFootLeft._t = setTimeout(() => { elWtFootLeft.textContent = "Enter 行内 · Ctrl+Enter 行间 · Ctrl+Shift+Enter 编号"; }, 2200);
+    elWtFootLeft._t = setTimeout(() => { elWtFootLeft.textContent = tr("wtFootLeft"); }, 2200);
   }
   function toggleFavoriteCurrent(forceAdd) {
     const tex = elRightIn.value.trim();
-    if (!tex) { showWtToast("请先输入公式再收藏"); return; }
+    if (!tex) { showWtToast(tr("toastNeedFormula")); return; }
     const idx = favFormulas.indexOf(tex);
     if (idx >= 0 && !forceAdd) {
       favFormulas.splice(idx, 1);
-      showWtToast("已取消收藏");
+      showWtToast(tr("toastUnpinned"));
     } else if (idx < 0) {
       favFormulas.unshift(tex);
       if (favFormulas.length > 20) favFormulas.pop();
-      showWtToast("★ 已收藏（输入 \\fav 随时复用）");
+      showWtToast(tr("toastPinned"));
     } else {
-      showWtToast("★ 已在收藏列表中");
+      showWtToast(tr("toastAlreadyPinned"));
     }
     try { localStorage.setItem("wtx_demo_favs", JSON.stringify(favFormulas)); } catch (e) {}
     syncFavHistBadges();
@@ -1307,13 +1344,13 @@
     syncFavHistBadges();
   }
   function recallHistory(dir) {
-    if (!formulaHistory.length) { showWtToast("暂无历史记录，先插入一条公式试试"); return; }
+    if (!formulaHistory.length) { showWtToast(tr("toastNoHist")); return; }
     histCursor = dir > 0 ? Math.min(formulaHistory.length - 1, histCursor + 1) : Math.max(0, histCursor - 1);
     elRightIn.value = formulaHistory[histCursor];
     elRightIn.setSelectionRange(elRightIn.value.length, elRightIn.value.length);
     updateRightPreview(); renderCompl(); syncFavHistBadges();
     pushKey(dir > 0 ? "Alt+↑" : "Alt+↓", `历史 ${histCursor + 1}/${formulaHistory.length}`);
-    showWtToast(`已回溯历史 #${histCursor + 1}/${formulaHistory.length}`);
+    showWtToast(tr("toastHistRecalled", { i: histCursor + 1, n: formulaHistory.length }));
   }
   elStarBtn.addEventListener("click", () => toggleFavoriteCurrent(false));
   document.getElementById("chipFavBtn").addEventListener("click", () => {
@@ -1382,9 +1419,13 @@
       const ji = document.getElementById(`jpidx-r-${l.id}`);
       const ok = mastered.has(l.id);
       if (b && PRACTICE_IDS.includes(l.id)) {
-        b.textContent = ok ? "已掌握 ✓" : l.num;
+        b.textContent = ok ? tr("masteredBadge") : lessonNum(l);
         b.classList.toggle("done", ok);
+      } else if (b) {
+        b.textContent = lessonNum(l);
       }
+      const bl = document.getElementById(`badge-l-${l.id}`);
+      if (bl) bl.textContent = lessonNum(l);
       if (ji && PRACTICE_IDS.includes(l.id)) {
         ji.textContent = ok ? "✓" : `[${l.num.split("/")[0]}]`;
         ji.classList.toggle("done", ok);
@@ -1408,18 +1449,18 @@
     const rp = document.getElementById(`rstat-${id}`);
     if (lp) {
       const cls = s.lDone ? "done" : (s.lRunSince != null ? "running" : (s.lElapsed > 0 ? "paused" : ""));
-      const lTxt = s.lClicks > 0 ? `${s.lKeys}键+${s.lClicks}点` : `${s.lKeys} 键`;
-      const state = s.lDone ? "✓ 总用时" : (s.lRunSince != null ? "● 输入中" : (s.lElapsed > 0 ? "⏸ 已暂停" : "待开始"));
+      const lTxt = s.lClicks > 0 ? tr("statKeysClicks", { k: s.lKeys, c: s.lClicks }) : tr("statKeys", { k: s.lKeys });
+      const state = s.lDone ? tr("statDone") : (s.lRunSince != null ? tr("statRun") : (s.lElapsed > 0 ? tr("statPause") : tr("statIdle")));
       const timeHtml = s.lDone ? `<span class="ss-time">${getElapsedSec(id, "left")}s</span>` : "";
       lp.className = `sec-side-stat ${cls}`;
-      lp.innerHTML = `<span class="ss-state">${state}</span>${timeHtml}<span class="ss-meta">${lTxt}<br>0 展开</span>`;
+      lp.innerHTML = `<span class="ss-state">${state}</span>${timeHtml}<span class="ss-meta">${lTxt}<br>${tr("statExpands", { n: 0 })}</span>`;
     }
     if (rp) {
       const cls = s.rDone ? "done" : (s.rRunSince != null ? "running" : (s.rElapsed > 0 ? "paused" : ""));
-      const state = s.rDone ? "✓ 总用时" : (s.rRunSince != null ? "● 输入中" : (s.rElapsed > 0 ? "⏸ 已暂停" : "待开始"));
+      const state = s.rDone ? tr("statDone") : (s.rRunSince != null ? tr("statRun") : (s.rElapsed > 0 ? tr("statPause") : tr("statIdle")));
       const timeHtml = s.rDone ? `<span class="ss-time">${getElapsedSec(id, "right")}s</span>` : "";
       rp.className = `sec-side-stat wt ${cls}`;
-      rp.innerHTML = `<span class="ss-state">${state}</span>${timeHtml}<span class="ss-meta">${s.rKeys} 键<br>${s.rExpands} 展开</span>`;
+      rp.innerHTML = `<span class="ss-state">${state}</span>${timeHtml}<span class="ss-meta">${tr("statKeys", { k: s.rKeys })}<br>${tr("statExpands", { n: s.rExpands })}</span>`;
     }
   }
   function renderActiveStats() { renderSectionStats(activeSecId); }
@@ -1430,13 +1471,13 @@
       if (leftDemoRunningId === id) stopLeftDemo();
       if (activeSecId === id) closeLeftEquation();
       s.lKeys = 0; s.lClicks = 0; s.lElapsed = 0; s.lRunSince = null; s.lLastAct = 0; s.lDone = false; s.lOpened = false; s.lStep = 0; s.lLog = []; s.lLogOpen = false; s.lIsDemo = false;
-      document.getElementById(`ldoc-${id}`).innerHTML = `<p>${l.goalTex ? '设目标表达式为：' : '自由输入正文，或点右侧插入公式：'}</p>`;
+      document.getElementById(`ldoc-${id}`).innerHTML = `<p data-default-p="${l.goalTex ? 'goal' : 'free-l'}">${escHtml(l.goalTex ? tr("starterGoal") : tr("starterFreeLeft"))}</p>`;
       const lw = document.getElementById(`lwarn-${id}`); if (lw) lw.textContent = "";
     } else {
       if (rightDemoRunningId === id) stopRightDemo();
       if (activeSecId === id) closeRightPopup();
       s.rKeys = 0; s.rElapsed = 0; s.rRunSince = null; s.rLastAct = 0; s.rDone = false; s.rExpands = 0; s.rStep = 0; s.rLog = []; s.rLastExp = ""; s.rLogOpen = false; s.rIsDemo = false;
-      document.getElementById(`rdoc-${id}`).innerHTML = `<p>${l.goalTex ? '设目标表达式为：' : '直接按 \\ 唤出浮窗，双击公式可无损再编辑：'}</p>`;
+      document.getElementById(`rdoc-${id}`).innerHTML = `<p data-default-p="${l.goalTex ? 'goal' : 'free-r'}">${escHtml(l.goalTex ? tr("starterGoal") : tr("starterFreeRight"))}</p>`;
     }
     const sm = document.getElementById(`sum-${id}`); if (sm) sm.classList.remove("show");
     renderGuidesFor(id); renderSectionStats(id); renderSectionKeylog(id, side);
@@ -1469,24 +1510,24 @@
       row.innerHTML = `
         <div class="jupyter-gutter left">
           <span class="jp-idx" id="jpidx-l-${l.id}">${idxTxt}</span>
-          ${l.leftDemo ? `<button type="button" class="jp-btn play left" data-play-left="${l.id}" title="独立播放左侧 Word 原生输入演示（人类速度）">▶</button>` : ''}
-          <button type="button" class="jp-btn reset" data-reset-left="${l.id}" title="重置左侧本节">↺</button>
+          ${l.leftDemo ? `<button type="button" class="jp-btn play left" data-play-left="${l.id}" title="${escHtml(tr("playLeftTitle"))}">▶</button>` : ''}
+          <button type="button" class="jp-btn reset" data-reset-left="${l.id}" title="${escHtml(tr("resetLeftTitle"))}">↺</button>
         </div>
         <div class="doc-desk-cell">
           <div class="paper-seg left-seg" data-sec="${l.id}" id="lseg-${l.id}">
             ${isFirst ? '<span class="crop tl"></span><span class="crop tr"></span>' : ''}
             ${isLast ? '<span class="crop bl"></span><span class="crop br"></span>' : ''}
             <div class="sec-head">
-              <h3 class="sec-title"><span class="sec-badge">${l.num}</span>${escHtml(l.label)}</h3>
+              <h3 class="sec-title"><span class="sec-badge" id="badge-l-${l.id}">${escHtml(lessonNum(l))}</span><span id="ltitle-${l.id}">${escHtml(lessonLabel(l))}</span></h3>
               <div class="sec-head-right">
                 <span class="sec-font-tag">Cambria Math</span>
               </div>
             </div>
-            ${l.goalTex ? `<div class="target-box"><div class="target-lbl"><strong>目标公式</strong>Word 默认字体</div><div class="target-math math-cambria" id="ltgt-${l.id}"></div></div>` : ''}
+            ${l.goalTex ? `<div class="target-box"><div class="target-lbl" data-target-lbl="left"><strong>${escHtml(tr("targetLbl"))}</strong>${escHtml(tr("targetSubLeft"))}</div><div class="target-math math-cambria" id="ltgt-${l.id}"></div></div>` : ''}
             ${l.leftSteps.length ? `<div class="vim-guide" id="lguide-${l.id}"></div>` : ''}
             <div class="sec-editor-row">
-              <div class="doc-editor" id="ldoc-${l.id}" contenteditable="true" spellcheck="false"><p>${l.goalTex ? '设目标表达式为：' : '自由输入正文，或点右侧插入公式：'}</p></div>
-              <button type="button" class="sec-action-btn" data-open-left="${l.id}">插入公式</button>
+              <div class="doc-editor" id="ldoc-${l.id}" contenteditable="true" spellcheck="false"><p data-default-p="${l.goalTex ? 'goal' : 'free-l'}">${escHtml(l.goalTex ? tr("starterGoal") : tr("starterFreeLeft"))}</p></div>
+              <button type="button" class="sec-action-btn" data-open-left="${l.id}">${escHtml(tr("btnOpenLeft"))}</button>
             </div>
             <div class="plain-warn" id="lwarn-${l.id}"></div>
             <div id="lmount-${l.id}"></div>
@@ -1494,30 +1535,30 @@
               <div class="sec-bottom-main">
                 <div class="sec-keys-wrap" id="lkeys-${l.id}"></div>
               </div>
-              <div class="sec-side-stat" id="lstat-${l.id}" title="静默计时（输入完成后显示总用时，无操作 5 秒或收起自动暂停）"></div>
+              <div class="sec-side-stat" id="lstat-${l.id}" title="${escHtml(tr("statTitle"))}"></div>
             </div>
           </div>
         </div>
         <div class="jupyter-gutter right">
           <span class="jp-idx" id="jpidx-r-${l.id}">${idxTxt}</span>
-          ${l.rightDemoSteps.length ? `<button type="button" class="jp-btn play right" data-play-right="${l.id}" title="独立播放右侧 WordTeX 输入演示（人类速度）">▶</button>` : ''}
-          <button type="button" class="jp-btn reset" data-reset-right="${l.id}" title="重置右侧本节">↺</button>
+          ${l.rightDemoSteps.length ? `<button type="button" class="jp-btn play right" data-play-right="${l.id}" title="${escHtml(tr("playRightTitle"))}">▶</button>` : ''}
+          <button type="button" class="jp-btn reset" data-reset-right="${l.id}" title="${escHtml(tr("resetRightTitle"))}">↺</button>
         </div>
         <div class="doc-desk-cell wt">
           <div class="paper-seg right-seg" data-sec="${l.id}" id="rseg-${l.id}">
             ${isFirst ? '<span class="crop tl"></span><span class="crop tr"></span>' : ''}
             ${isLast ? '<span class="crop bl"></span><span class="crop br"></span>' : ''}
             <div class="sec-head">
-              <h3 class="sec-title"><span class="sec-badge" id="badge-r-${l.id}">${l.num}</span>${escHtml(l.label)}</h3>
+              <h3 class="sec-title"><span class="sec-badge" id="badge-r-${l.id}">${escHtml(lessonNum(l))}</span><span id="rtitle-${l.id}">${escHtml(lessonLabel(l))}</span></h3>
               <div class="sec-head-right">
                 <span class="sec-font-tag lm">Latin Modern Math</span>
               </div>
             </div>
-            ${l.goalTex ? `<div class="target-box"><div class="target-lbl"><strong>目标公式</strong>真实 OTF 字体</div><div class="target-math math-lm" id="rtgt-${l.id}"></div></div>` : ''}
+            ${l.goalTex ? `<div class="target-box"><div class="target-lbl" data-target-lbl="right"><strong>${escHtml(tr("targetLbl"))}</strong>${escHtml(tr("targetSubRight"))}</div><div class="target-math math-lm" id="rtgt-${l.id}"></div></div>` : ''}
             ${l.rightSteps.length ? `<div class="vim-guide" id="rguide-${l.id}"></div>` : ''}
             <div class="sec-editor-row">
-              <div class="doc-editor" id="rdoc-${l.id}" contenteditable="true" spellcheck="false"><p>${l.goalTex ? '设目标表达式为：' : '直接按 \\ 唤出浮窗，双击公式可无损再编辑：'}</p></div>
-              <button type="button" class="sec-action-btn wt" data-open-right="${l.id}">按 \\ 唤出</button>
+              <div class="doc-editor" id="rdoc-${l.id}" contenteditable="true" spellcheck="false"><p data-default-p="${l.goalTex ? 'goal' : 'free-r'}">${escHtml(l.goalTex ? tr("starterGoal") : tr("starterFreeRight"))}</p></div>
+              <button type="button" class="sec-action-btn wt" data-open-right="${l.id}">${escHtml(tr("btnOpenRight"))}</button>
             </div>
             <div id="rmount-${l.id}"></div>
             <div class="sec-bottom-grid">
@@ -1525,7 +1566,7 @@
                 <div class="sec-summary" id="sum-${l.id}"></div>
                 <div class="sec-keys-wrap" id="rkeys-${l.id}"></div>
               </div>
-              <div class="sec-side-stat wt" id="rstat-${l.id}" title="静默计时（输入完成后显示总用时，无操作 5 秒或收起自动暂停）"></div>
+              <div class="sec-side-stat wt" id="rstat-${l.id}" title="${escHtml(tr("statTitle"))}"></div>
             </div>
           </div>
         </div>
@@ -1587,16 +1628,16 @@
       lg.innerHTML = l.leftSteps.map((st, i) => {
         const cls = i < s.lStep ? "done" : (i === s.lStep ? "active" : "");
         const mk = i < s.lStep ? "✓" : (i === s.lStep ? ">" : String(i + 1));
-        return `<div class="vim-step ${cls}"><span class="vim-step-text"><span class="vim-marker">${mk}</span><span class="vim-step-body">第 ${i+1} 步：${st.tip}</span></span></div>`;
-      }).join("") + (s.lStep >= l.leftSteps.length ? `<div class="vim-done-row">✓ 已完成（点击公式可再编辑）</div>` : "");
+        return `<div class="vim-step ${cls}"><span class="vim-step-text"><span class="vim-marker">${mk}</span><span class="vim-step-body">${escHtml(tr("stepLabel", { n: i+1 }))}${lessonStepTip(l, "left", i, st.tip)}</span></span></div>`;
+      }).join("") + (s.lStep >= l.leftSteps.length ? `<div class="vim-done-row">${escHtml(tr("leftDoneRow"))}</div>` : "");
     }
     if (rg) {
       rg.innerHTML = l.rightSteps.map((st, i) => {
         const cls = i < s.rStep ? "done" : (i === s.rStep ? "active" : "");
         const mk = i < s.rStep ? "✓" : (i === s.rStep ? ">" : String(i + 1));
-        const fill = (i === s.rStep && st.demo) ? `<button type="button" class="vim-fill-btn" data-demo="${escHtml(st.demo)}">填入本步</button>` : "";
-        return `<div class="vim-step ${cls}"><span class="vim-step-text"><span class="vim-marker">${mk}</span><span class="vim-step-body">第 ${i+1} 步：${st.tip}</span></span>${fill}</div>`;
-      }).join("") + (s.rStep >= l.rightSteps.length ? `<div class="vim-done-row">✓ 本节已掌握！（双击公式无损再编辑，继续下滑练下一节 ↓）</div>` : "");
+        const fill = (i === s.rStep && st.demo) ? `<button type="button" class="vim-fill-btn" data-demo="${escHtml(st.demo)}">${escHtml(tr("fillStep"))}</button>` : "";
+        return `<div class="vim-step ${cls}"><span class="vim-step-text"><span class="vim-marker">${mk}</span><span class="vim-step-body">${escHtml(tr("stepLabel", { n: i+1 }))}${lessonStepTip(l, "right", i, st.tip)}</span></span>${fill}</div>`;
+      }).join("") + (s.rStep >= l.rightSteps.length ? `<div class="vim-done-row">${escHtml(tr("rightDoneRow"))}</div>` : "");
       const fb = rg.querySelector(".vim-fill-btn[data-demo]");
       if (fb) fb.addEventListener("click", () => { openRightPopup(id, fb.dataset.demo, editingRightChip); advanceRightCoach(id, "demo"); });
     }
@@ -1675,7 +1716,7 @@
       const span = document.createElement("span");
       span.className = `inline-eq-chip ${fontCls}`; span.contentEditable = "false";
       span.dataset.latex = latex; span.dataset.mode = "inline";
-      span.title = isLeft ? "点击再次编辑" : "双击无损二次编辑";
+      span.title = isLeft ? tr("chipTitleLeft") : tr("chipTitleRight");
       renderMathML(span, latex, false);
       span.addEventListener(isLeft ? "click" : "dblclick", e => { e.stopPropagation(); if (isLeft) openLeftEquation(secId, span.dataset.latex, span); else openRightPopup(secId, span.dataset.latex, span); });
       (docEl.querySelector("p:last-of-type") || docEl).appendChild(span);
@@ -1684,7 +1725,7 @@
     const box = document.createElement("div");
     box.className = "inserted-eq"; box.contentEditable = "false";
     box.dataset.latex = latex; box.dataset.mode = mode;
-    box.title = isLeft ? "点击再次编辑" : "双击无损二次编辑";
+    box.title = isLeft ? tr("chipTitleLeft") : tr("chipTitleRight");
     const mid = document.createElement("div"); mid.className = `eq-center ${fontCls}`;
     renderMathML(mid, latex, true); box.appendChild(mid);
     if (mode === "numbered") { eqCounter++; const num = document.createElement("div"); num.className = "eq-num"; num.textContent = `(1-${eqCounter})`; box.appendChild(num); }
@@ -1726,18 +1767,18 @@
     if (s.lDone && s.rDone && leftOps > 0 && s.rKeys > 0) {
       const lSec = getElapsedSec(id, "left");
       const rSec = getElapsedSec(id, "right");
-      const prefix = (s.lIsDemo && s.rIsDemo) ? "同速拟人对比" : "本节实测对比";
-      const lTxt = s.lClicks > 0 ? `${s.lKeys} 键 + ${s.lClicks} 点 / ${lSec}s` : `${s.lKeys} 键 / ${lSec}s`;
+      const prefix = (s.lIsDemo && s.rIsDemo) ? tr("sumPrefixDemo") : tr("sumPrefixLive");
+      const lTxt = s.lClicks > 0 ? tr("sumLeftKeysClicks", { k: s.lKeys, c: s.lClicks, s: lSec }) : tr("sumLeftKeys", { k: s.lKeys, s: lSec });
       let tail = "";
       if (s.rKeys < leftOps) {
         const pct = Math.round(((leftOps - s.rKeys) / leftOps) * 100);
-        tail = `少操作 <strong>${pct}%</strong>。`;
+        tail = tr("sumFewer", { pct });
       } else if (s.rKeys === leftOps) {
-        tail = `操作次数相同。`;
+        tail = tr("sumSame");
       } else {
-        tail = `多操作 <strong>${s.rKeys - leftOps} 次</strong>（可能含修正按键或左侧使用了内置模板）。`;
+        tail = tr("sumMore", { diff: s.rKeys - leftOps });
       }
-      el.innerHTML = `${prefix}：WordTeX <strong>${s.rKeys} 键 / ${rSec}s</strong>（${s.rExpands} 次展开），比原生 Word（${lTxt}）${tail}`;
+      el.innerHTML = tr("sumBody", { prefix, rk: s.rKeys, rs: rSec, re: s.rExpands, lt: lTxt, tail });
       el.classList.add("show");
     }
   }
@@ -1759,33 +1800,33 @@
   function renderSymbolPopover(cat) {
     activeSymCat = cat || activeSymCat;
     const cats = Object.keys(WORD_SYMBOL_CATS), syms = WORD_SYMBOL_CATS[activeSymCat] || [];
-    elWdPop.innerHTML = `<div class="wd-pop-hdr"><div class="wd-pop-cats"><span class="wd-pop-title" style="margin-right:4px;">符号：</span>${cats.map(c => `<button type="button" class="wd-cat-btn${c===activeSymCat?" active":""}" data-cat="${escHtml(c)}">${escHtml(c)} (${WORD_SYMBOL_CATS[c].length})</button>`).join("")}</div><button type="button" class="wd-pop-close">×</button></div><div class="wd-full-sym-grid">${syms.map(([g,ins]) => `<button type="button" class="wd-full-sym" data-ins="${escHtml(ins)}" title="${escHtml(ins.trim())}">${escHtml(g)}</button>`).join("")}</div>`;
+    elWdPop.innerHTML = `<div class="wd-pop-hdr"><div class="wd-pop-cats"><span class="wd-pop-title" style="margin-right:4px;">${escHtml(tr("popSymPrefix"))}</span>${cats.map(c => `<button type="button" class="wd-cat-btn${c===activeSymCat?" active":""}" data-cat="${escHtml(c)}">${escHtml(symCatLabel(c))} (${WORD_SYMBOL_CATS[c].length})</button>`).join("")}</div><button type="button" class="wd-pop-close">×</button></div><div class="wd-full-sym-grid">${syms.map(([g,ins]) => `<button type="button" class="wd-full-sym" data-ins="${escHtml(ins)}" title="${escHtml(ins.trim())}">${escHtml(g)}</button>`).join("")}</div>`;
     elWdPop.querySelector(".wd-pop-close").addEventListener("click", closeWdPopover);
     elWdPop.querySelectorAll(".wd-cat-btn").forEach(b => b.addEventListener("click", () => renderSymbolPopover(b.dataset.cat)));
     elWdPop.querySelectorAll(".wd-full-sym").forEach(b => b.addEventListener("click", () => insertIntoLeftAtCursor(b.dataset.ins)));
   }
   function renderStructPopover(st) {
-    elWdPop.innerHTML = `<div class="wd-pop-hdr"><span class="wd-pop-title">${escHtml(st.title)}（点选插入当前节）</span><button type="button" class="wd-pop-close">×</button></div><div class="wd-struct-grid">${st.items.map((it,i) => `<button type="button" class="wd-struct-card" data-i="${i}"><div class="wd-struct-math" data-tex="${escHtml(it.p)}"></div><div class="wd-struct-name">${escHtml(it.n)}</div><div class="wd-struct-code">${escHtml(it.ins.trim().slice(0,24))}</div></button>`).join("")}</div>`;
+    elWdPop.innerHTML = `<div class="wd-pop-hdr"><span class="wd-pop-title">${escHtml(structTitle(st))}${escHtml(tr("popStructSuffix"))}</span><button type="button" class="wd-pop-close">×</button></div><div class="wd-struct-grid">${st.items.map((it,i) => `<button type="button" class="wd-struct-card" data-i="${i}"><div class="wd-struct-math" data-tex="${escHtml(it.p)}"></div><div class="wd-struct-name">${escHtml(structItemName(it.n))}</div><div class="wd-struct-code">${escHtml(it.ins.trim().slice(0,24))}</div></button>`).join("")}</div>`;
     elWdPop.querySelector(".wd-pop-close").addEventListener("click", closeWdPopover);
     elWdPop.querySelectorAll(".wd-struct-math").forEach(n => renderMathML(n, n.dataset.tex, false));
     elWdPop.querySelectorAll(".wd-struct-card").forEach(card => card.addEventListener("click", () => { const it = st.items[parseInt(card.dataset.i,10)]; if (it) insertIntoLeftAtCursor(it.ins); closeWdPopover(); }));
   }
   function renderEqMenuPopover() {
-    elWdPop.innerHTML = `<div class="wd-pop-hdr"><span class="wd-pop-title">内置常用公式（Word 原生列表）</span><button type="button" class="wd-pop-close">×</button></div><div class="wd-struct-grid" style="grid-template-columns:repeat(auto-fill,minmax(220px,1fr));">${WORD_BUILTIN_EQS.map((eq,i) => `<button type="button" class="wd-struct-card" data-i="${i}"><div class="wd-struct-math" data-tex="${escHtml(eq.t)}"></div><div class="wd-struct-name">${escHtml(eq.n)}</div></button>`).join("")}</div>`;
+    elWdPop.innerHTML = `<div class="wd-pop-hdr"><span class="wd-pop-title">${escHtml(tr("popBuiltinTitle"))}</span><button type="button" class="wd-pop-close">×</button></div><div class="wd-struct-grid" style="grid-template-columns:repeat(auto-fill,minmax(220px,1fr));">${WORD_BUILTIN_EQS.map((eq,i) => `<button type="button" class="wd-struct-card" data-i="${i}"><div class="wd-struct-math" data-tex="${escHtml(eq.t)}"></div><div class="wd-struct-name">${escHtml(builtinEqLabel(eq.n))}</div></button>`).join("")}</div>`;
     elWdPop.querySelector(".wd-pop-close").addEventListener("click", closeWdPopover);
     elWdPop.querySelectorAll(".wd-struct-math").forEach(n => renderMathML(n, n.dataset.tex, false));
     elWdPop.querySelectorAll(".wd-struct-card").forEach(card => card.addEventListener("click", () => { const eq = WORD_BUILTIN_EQS[parseInt(card.dataset.i,10)]; if (eq) insertIntoLeftAtCursor(eq.t); closeWdPopover(); }));
   }
   function toggleWdPopover(id, btnEl, fn) { if (activePopId === id) { closeWdPopover(); return; } closeWdPopover(); activePopId = id; btnEl.classList.add("open"); fn(); elWdPop.classList.add("open"); }
   RIBBON_QUICK_SYMS.forEach(([sym, ins]) => {
-    const b = document.createElement("button"); b.type="button"; b.className="rib-sym"; b.textContent=sym; b.title=`插入 ${ins.trim()}`;
+    const b = document.createElement("button"); b.type="button"; b.className="rib-sym"; b.textContent=sym; b.dataset.ins=ins.trim(); b.title=tr("popInsertTitle", { cmd: ins.trim() });
     b.addEventListener("click", () => insertIntoLeftAtCursor(ins)); document.getElementById("ribSymGrid").appendChild(b);
   });
   elSymMoreBtn.addEventListener("click", e => { e.stopPropagation(); toggleWdPopover("syms", elSymMoreBtn, () => renderSymbolPopover(activeSymCat)); });
   elEqMenuBtn.addEventListener("click", e => { e.stopPropagation(); toggleWdPopover("eqs", elEqMenuBtn, renderEqMenuPopover); });
   RIBBON_STRUCTS.forEach(st => {
-    const b = document.createElement("button"); b.type="button"; b.className="rib-big-btn"; b.title=`${st.title}（点选展开）`;
-    b.innerHTML = `<span class="rib-glyph">${escHtml(st.g)}</span><span class="rib-lbl">${escHtml(st.l)}</span><span class="rib-arr">▾</span>`;
+    const b = document.createElement("button"); b.type="button"; b.className="rib-big-btn"; b.dataset.structId=st.id; b.title=`${structTitle(st)}${tr("popExpandSuffix")}`;
+    b.innerHTML = `<span class="rib-glyph">${escHtml(st.g)}</span><span class="rib-lbl">${escHtml(structLbl(st))}</span><span class="rib-arr">▾</span>`;
     b.addEventListener("click", e => { e.stopPropagation(); toggleWdPopover("st_"+st.id, b, () => renderStructPopover(st)); });
     document.getElementById("ribStructBar").appendChild(b);
   });
@@ -1797,14 +1838,14 @@
   // Input events
   function updateLeftPreview() {
     const val = elLeftIn.value;
-    renderMathML(elLeftPrev, val, true, "Cambria Math 实时预览（无补全 · 无宏展开）");
+    renderMathML(elLeftPrev, val, true, tr("leftPreviewEmpty"));
     const warnEl = document.getElementById(`lwarn-${activeSecId}`); if (!warnEl) return;
     const bad = Object.keys(MACROS).find(m => new RegExp(escRe(m) + "(?![A-Za-z])").test(val));
-    if (bad) warnEl.textContent = `原生 Word 无法识别速写宏 ${bad}，必须手敲完整命令（如 ${MACROS[bad]}）`;
-    else if (/\\(fr|bmat\d\d|iden\d|SI|ce)(?![A-Za-z])/.test(val)) warnEl.textContent = "原生 Word 不支持 \\fr / \\bmat / \\SI / \\ce 等快捷指令";
+    if (bad) warnEl.textContent = tr("warnMacro", { m: bad, exp: MACROS[bad] });
+    else if (/\\(fr|bmat\d\d|iden\d|SI|ce)(?![A-Za-z])/.test(val)) warnEl.textContent = tr("warnSugar");
     else warnEl.textContent = "";
   }
-  function updateRightPreview() { renderMathML(elRightPrev, elRightIn.value, true, "Latin Modern Math 实时预览"); syncFavHistBadges(); }
+  function updateRightPreview() { renderMathML(elRightPrev, elRightIn.value, true, tr("rightPreviewEmpty")); syncFavHistBadges(); }
   elLeftIn.addEventListener("keydown", e => {
     const s = SEC[activeSecId]; touchTimer(activeSecId, "left");
     if (e.key === "Enter") { e.preventDefault(); if (elLeftIn.value.trim()) s.lKeys++; commitLeftEquation(); return; }
@@ -1891,26 +1932,31 @@
     const open = isLeft ? s.lLogOpen : s.rLogOpen;
     const done = isLeft ? s.lDone : s.rDone;
     if (!log.length) {
-      wrap.innerHTML = `<div class="sec-keys-row"><span class="key-label">${isLeft ? "本节按键记录" : "本节实时按键"}：等待输入…</span></div>`;
+      wrap.innerHTML = `<div class="sec-keys-row"><span class="key-label">${escHtml(isLeft ? tr("keylogIdleLeft") : tr("keylogIdleRight"))}</span></div>`;
       return;
     }
     const tail = log.slice(-10);
     const capsHtml = (items, markLatest) => items.map((it, i) => {
       const cls = it.kind === "click" ? " click" : (it.kind === "exp" ? " exp" : (it.k === "Tab" ? " tab" : ""));
       const latest = markLatest && i === items.length - 1 ? " latest" : "";
-      return `<span class="keycap${cls}${latest}">${escHtml(it.k)}</span>`;
+      const txt = (it.kind === "exp" || it.kind === "click" || it.k === "试打") ? I18N.localizeExp(it.k, currentLang) : it.k;
+      const disp = (it.k === "试打" && currentLang === "en_US") ? tr("keyTry") : txt;
+      return `<span class="keycap${cls}${latest}">${escHtml(disp)}</span>`;
     }).join("");
-    const totalKeys = isLeft ? `${s.lKeys} 键${s.lClicks ? ` + ${s.lClicks} 点` : ""}` : `${s.rKeys} 键 · ${s.rExpands} 次展开`;
+    const totalKeys = isLeft
+      ? (s.lClicks ? tr("keylogTotalLeftClicks", { k: s.lKeys, c: s.lClicks }) : tr("keylogTotalLeft", { k: s.lKeys }))
+      : tr("keylogTotalRight", { k: s.rKeys, e: s.rExpands });
     const tailHasLastExp = !isLeft && s.rLastExp && tail.some(it => it.kind === "exp" && it.k === s.rLastExp);
-    const expBadge = (!open && !isLeft && s.rLastExp && !tailHasLastExp) ? `<span class="expand-pill">${escHtml(s.rLastExp)}</span>` : "";
+    const expBadge = (!open && !isLeft && s.rLastExp && !tailHasLastExp) ? `<span class="expand-pill">${escHtml(I18N.localizeExp(s.rLastExp, currentLang))}</span>` : "";
+    const statusTxt = done ? tr("keylogDone") : tr("keylogRun");
     wrap.innerHTML = `
       <div class="sec-keys-row">
-        <div class="keys-wrap">${open ? `<span class="key-label">${done ? "✓ 已完成" : "进行中"} · 全部 ${log.length} 项操作</span>` : `<span class="key-label">${done ? "末尾按键" : "实时按键"}</span>${capsHtml(tail, !done)}`}</div>
+        <div class="keys-wrap">${open ? `<span class="key-label">${escHtml(statusTxt)} · ${escHtml(tr("keylogAllOps", { n: log.length }))}</span>` : `<span class="key-label">${escHtml(done ? tr("keylogTailDone") : tr("keylogTailRun"))}</span>${capsHtml(tail, !done)}`}</div>
         ${expBadge}
-        <button type="button" class="keys-toggle" data-toggle-log="${id}:${side}">${open ? "收起总览" : `键入总览 (${log.length})`}</button>
+        <button type="button" class="keys-toggle" data-toggle-log="${id}:${side}">${escHtml(open ? tr("keylogCollapse") : tr("keylogExpand", { n: log.length }))}</button>
       </div>
       <div class="sec-keylog-full${open ? " open" : ""}">
-        <div class="sec-keylog-hdr"><span>本节完整键入总览（共 ${totalKeys}）</span><span>${done ? "✓ 已完成" : "进行中"}</span></div>
+        <div class="sec-keylog-hdr"><span>${escHtml(tr("keylogFullHdr", { total: totalKeys }))}</span><span>${escHtml(statusTxt)}</span></div>
         <div class="sec-keylog-caps">${capsHtml(log, false)}</div>
       </div>
     `;
@@ -2061,15 +2107,16 @@
   const ALL_CHEAT = [...CHEAT_CURATED, ...Object.entries(MACROS).map(([k,v]) => ({ c:classifyMacro(k,v), k, v, d:"内置速写宏（空格展开）", tryVal:k }))];
   const CHEAT_CATS = ["推荐必背","希腊字母","微积分","上下标","常用符号","全部"];
   function renderCheatModal() {
-    elCheatCats.innerHTML = CHEAT_CATS.map(c => `<button type="button" class="wd-cat-btn${c===activeCheatCat?" active":""}" data-cat="${escHtml(c)}">${escHtml(c)}</button>`).join("");
+    elCheatCats.innerHTML = CHEAT_CATS.map(c => `<button type="button" class="wd-cat-btn${c===activeCheatCat?" active":""}" data-cat="${escHtml(c)}">${escHtml(cheatCatLabel(c))}</button>`).join("");
     elCheatCats.querySelectorAll(".wd-cat-btn").forEach(b => b.addEventListener("click", () => { activeCheatCat=b.dataset.cat; renderCheatModal(); }));
     const q = (elCheatSearch.value||"").trim().toLowerCase(), seen = new Set();
     const list = ALL_CHEAT.filter(it => {
+      const desc = cheatDesc(it);
       if (!q && activeCheatCat!=="全部" && it.c!==activeCheatCat) return false;
-      if (q && !(it.k.toLowerCase().includes(q)||it.v.toLowerCase().includes(q)||it.d.toLowerCase().includes(q))) return false;
+      if (q && !(it.k.toLowerCase().includes(q)||it.v.toLowerCase().includes(q)||desc.toLowerCase().includes(q)||it.d.toLowerCase().includes(q))) return false;
       if (seen.has(it.k)) return false; seen.add(it.k); return true;
     }).slice(0, 80);
-    elCheatGrid.innerHTML = list.map(it => `<div class="cheat-row"><div class="cheat-math math-lm" data-tex="${escHtml(it.v)}"></div><div class="cheat-info" style="flex:1;"><span class="cheat-key">${escHtml(it.k)}</span><span class="cheat-exp">${escHtml(it.v)}</span><span class="cheat-desc">${escHtml(it.d)}</span></div><button class="cheat-try" type="button" data-try="${escHtml(it.tryVal)}">去试打</button></div>`).join("") || '<div style="color:var(--ink-3);font-size:13px;">没有匹配的指令。</div>';
+    elCheatGrid.innerHTML = list.map(it => `<div class="cheat-row"><div class="cheat-math math-lm" data-tex="${escHtml(it.v)}"></div><div class="cheat-info" style="flex:1;"><span class="cheat-key">${escHtml(it.k)}</span><span class="cheat-exp">${escHtml(it.v)}</span><span class="cheat-desc">${escHtml(cheatDesc(it))}</span></div><button class="cheat-try" type="button" data-try="${escHtml(it.tryVal)}">${escHtml(tr("cheatTry"))}</button></div>`).join("") || `<div style="color:var(--ink-3);font-size:13px;">${escHtml(tr("cheatEmpty"))}</div>`;
     elCheatGrid.querySelectorAll(".cheat-math").forEach(n => renderMathML(n, n.dataset.tex, false));
     elCheatGrid.querySelectorAll(".cheat-try").forEach(b => b.addEventListener("click", () => { elCheatModal.classList.remove("open"); openRightPopup(activeSecId, b.dataset.try, null); pushKey("试打", `填入 ${b.dataset.try}，按空格或 Tab 展开`); }));
   }
@@ -2084,7 +2131,7 @@
       <button type="button" class="skin-opt${s.id === currentSkinId ? " active" : ""}" data-skin="${escHtml(s.id)}">
         <span class="skin-opt-left">
           <span class="skin-dot" style="background:linear-gradient(135deg, ${escHtml(s.bgCard)} 55%, ${escHtml(s.accent)} 55%);"></span>
-          <span>${escHtml(s.name)}</span>
+          <span>${escHtml(I18N.skinName(s, currentLang, false))}</span>
         </span>
         <span class="skin-check">✓</span>
       </button>
@@ -2105,7 +2152,7 @@
     elPopup.style.setProperty("--wt-text", s.text); elPopup.style.setProperty("--wt-muted", s.muted);
     elPopup.style.setProperty("--wt-accent", s.accent); elPopup.style.setProperty("--wt-accent-fg", s.accentFg);
     elSkinDot.style.background = `linear-gradient(135deg, ${s.bgCard} 55%, ${s.accent} 55%)`;
-    elSkinName.textContent = s.name.split(" · ")[0];
+    elSkinName.textContent = I18N.skinName(s, currentLang, true);
     renderSkinMenu();
   }
   elSkinBtn.addEventListener("click", e => {
@@ -2125,19 +2172,133 @@
   function applyPageTheme(theme, syncSkin) {
     const isDark = theme === "dark";
     document.documentElement.setAttribute("data-theme", isDark ? "dark" : "light");
-    elThemeBtn.textContent = isDark ? "☀ 浅色" : "☾ 深色";
+    elThemeBtn.textContent = isDark ? tr("themeLight") : tr("themeDark");
     try { localStorage.setItem("wtx_demo_theme", isDark ? "dark" : "light"); } catch (e) {}
     if (syncSkin && SKINS.length) {
       const target = isDark ? (SKINS.find(x => x.id === "obsidian_dark") || SKINS.find(x => isDarkSkinId(x.id))) : (SKINS.find(x => x.id === "mono_light") || SKINS.find(x => !isDarkSkinId(x.id)));
       if (target) applySkin(target.id);
     }
   }
+  const elLangBtn = document.getElementById("btnLangToggle");
+  function setElText(id, text) { const n = document.getElementById(id); if (n) n.textContent = text; }
+  function setElTitle(id, title) { const n = document.getElementById(id); if (n) n.title = title; }
+  function applyLanguage(lang, persist) {
+    currentLang = I18N.normalizeLang(lang);
+    if (persist) {
+      I18N.saveLangPref(currentLang);
+      try {
+        const u = new URL(window.location.href);
+        if (u.searchParams.has("lang")) {
+          u.searchParams.delete("lang");
+          history.replaceState(null, "", u.pathname + u.search + u.hash);
+        }
+      } catch (e) {}
+    }
+    document.documentElement.lang = tr("htmlLang");
+    document.title = tr("pageTitle");
+    setElText("brandVer", tr("brandVer"));
+    const tip = document.getElementById("topTip"); if (tip) tip.innerHTML = tr("topTipHtml");
+    setElText("btnCheatSheet", tr("btnCheat"));
+    if (elLangBtn) { elLangBtn.textContent = tr("langBtnLabel"); elLangBtn.title = tr("langBtnTitle"); }
+    const isDark = (document.documentElement.getAttribute("data-theme") || "light") === "dark";
+    elThemeBtn.textContent = isDark ? tr("themeLight") : tr("themeDark");
+    setElText("btnDownloadTop", tr("btnDownload"));
+    setElText("footerDownloadLink", tr("btnDownload"));
+    setElText("leftPaneTitle", tr("leftPaneTitle"));
+    setElText("leftFontBadge", tr("leftFontBadge"));
+    setElText("wdEqBanner", tr("wdEqBanner"));
+    setElText("wdDocNameLeft", tr("wdDocName"));
+    setElText("wdDocNameRight", tr("wdDocName"));
+    setElText("wdTabEq", tr("wdTabEq"));
+    setElText("wdTabNoteLeft", tr("wdTabNoteLeft"));
+    const rib = document.getElementById("wordRibbon"); if (rib) rib.setAttribute("aria-label", tr("wdRibbonAria"));
+    setElTitle("ribEqMenuBtn", tr("wdBtnEqTitle")); setElText("ribEqLbl", tr("wdBtnEqLbl"));
+    setElTitle("ribInkBtn", tr("wdBtnInkTitle")); setElText("ribInkLbl", tr("wdBtnInkLbl"));
+    setElText("wdGrpTools", tr("wdGrpTools"));
+    setElText("ribModeTextBtn", tr("wdModeText"));
+    setElTitle("ribConvertBtn", tr("wdBtnConvTitle")); setElText("ribConvLbl", tr("wdBtnConvLbl"));
+    setElText("wdGrpConv", tr("wdGrpConv"));
+    setElTitle("ribSymMoreBtn", tr("wdSymMoreTitle")); setElText("wdGrpSym", tr("wdGrpSym"));
+    setElText("wdGrpStruct", tr("wdGrpStruct"));
+    if (elWdPop) elWdPop.setAttribute("aria-label", tr("wdPopAria"));
+    setElTitle("gutterProgress", tr("gutterProgressTitle"));
+    setElText("rightPaneTitle", tr("rightPaneTitle"));
+    setElText("rightFontBadge", tr("rightFontBadge"));
+    setElTitle("skinPillBtn", tr("skinBtnTitle"));
+    setElText("wdTabNoteRight", tr("wdTabNoteRight"));
+    setElText("wtBandPill", tr("wtBandPill"));
+    setElText("btnRightInvoke", tr("btnRightInvoke"));
+    setElTitle("wtChipsBar", tr("wtChipsTitle"));
+    setElTitle("chipFavBtn", tr("chipFavTitle")); setElText("chipFavLbl", tr("chipFavLbl"));
+    setElTitle("chipHistBtn", tr("chipHistTitle")); setElText("chipHistLbl", tr("chipHistLbl"));
+    setElTitle("chipRefBtn", tr("chipRefTitle"));
+    setElText("statusLeft", tr("statusLeft")); setElText("statusRight", tr("statusRight"));
+    setElText("statusLocaleLeft", tr("statusLocale")); setElText("statusLocaleRight", tr("statusLocale"));
+    setElText("footerPrefix", tr("footerPrefix")); setElText("footerSrcLink", tr("footerSrc"));
+    setElTitle("leftEqGrip", tr("leftGripTitle")); setElTitle("leftEqCaret", tr("leftCaretTitle"));
+    elLeftIn.placeholder = tr("leftInputPlaceholder");
+    setElText("leftEqActionsHint", tr("leftEqActionsHint"));
+    setElText("btnLeftCommit", tr("btnLeftCommit"));
+    elRightIn.placeholder = tr("rightInputPlaceholder");
+    elStarBtn.title = tr("wtStarTitle");
+    if (elWtFootLeft && !elWtFootLeft.querySelector(".wt-toast")) elWtFootLeft.textContent = tr("wtFootLeft");
+    setElText("wtFootRight", tr("wtFootRight"));
+    elCheatModal.setAttribute("aria-label", tr("cheatAria"));
+    setElText("cheatTitle", tr("cheatTitle")); setElText("btnCloseCheat", tr("cheatClose"));
+    elCheatSearch.placeholder = tr("cheatSearchPlaceholder");
+    document.querySelectorAll("#ribSymGrid .rib-sym").forEach(b => { if (b.dataset.ins) b.title = tr("popInsertTitle", { cmd: b.dataset.ins }); });
+    document.querySelectorAll("#ribStructBar .rib-big-btn").forEach(b => {
+      const st = RIBBON_STRUCTS.find(x => x.id === b.dataset.structId);
+      if (st) { b.title = `${structTitle(st)}${tr("popExpandSuffix")}`; const lbl = b.querySelector(".rib-lbl"); if (lbl) lbl.textContent = structLbl(st); }
+    });
+    if (activePopId === "syms") renderSymbolPopover(activeSymCat);
+    else if (activePopId === "eqs") renderEqMenuPopover();
+    else if (activePopId && activePopId.startsWith("st_")) {
+      const st = RIBBON_STRUCTS.find(x => "st_" + x.id === activePopId);
+      if (st) renderStructPopover(st);
+    }
+    const sk = SKINS.find(x => x.id === currentSkinId) || SKINS[0];
+    if (sk) { elSkinName.textContent = I18N.skinName(sk, currentLang, true); renderSkinMenu(); }
+    // Retranslate existing lesson rows in place without losing progress or inserted equations
+    const starterSet = new Set(["设目标表达式为：", "Target expression:", "自由输入正文，或点右侧插入公式：", "Type freely, or click Insert Equation on the right:", "直接按 \\ 唤出浮窗，双击公式可无损再编辑：", "Press \\ to open popup; double-click an equation to re-edit:"]);
+    LESSONS.forEach(l => {
+      setElText(`ltitle-${l.id}`, lessonLabel(l));
+      setElText(`rtitle-${l.id}`, lessonLabel(l));
+      const row = document.getElementById(`row-${l.id}`);
+      if (!row) return;
+      const pl = row.querySelector(`[data-play-left="${l.id}"]`); if (pl) pl.title = tr("playLeftTitle");
+      const pr = row.querySelector(`[data-play-right="${l.id}"]`); if (pr) pr.title = tr("playRightTitle");
+      const rl = row.querySelector(`[data-reset-left="${l.id}"]`); if (rl) rl.title = tr("resetLeftTitle");
+      const rr = row.querySelector(`[data-reset-right="${l.id}"]`); if (rr) rr.title = tr("resetRightTitle");
+      const ol = row.querySelector(`[data-open-left="${l.id}"]`); if (ol) ol.textContent = tr("btnOpenLeft");
+      const or = row.querySelector(`[data-open-right="${l.id}"]`); if (or) or.textContent = tr("btnOpenRight");
+      const tL = row.querySelector('[data-target-lbl="left"]'); if (tL) tL.innerHTML = `<strong>${escHtml(tr("targetLbl"))}</strong>${escHtml(tr("targetSubLeft"))}`;
+      const tR = row.querySelector('[data-target-lbl="right"]'); if (tR) tR.innerHTML = `<strong>${escHtml(tr("targetLbl"))}</strong>${escHtml(tr("targetSubRight"))}`;
+      const ls = document.getElementById(`lstat-${l.id}`); if (ls) ls.title = tr("statTitle");
+      const rs = document.getElementById(`rstat-${l.id}`); if (rs) rs.title = tr("statTitle");
+      row.querySelectorAll("p[data-default-p]").forEach(p => {
+        if (!p.querySelector(".inline-eq-chip") && starterSet.has(p.textContent)) {
+          const kind = p.dataset.defaultP;
+          p.textContent = kind === "goal" ? tr("starterGoal") : (kind === "free-l" ? tr("starterFreeLeft") : tr("starterFreeRight"));
+        }
+      });
+      row.querySelectorAll(".left-seg .inline-eq-chip, .left-seg .inserted-eq").forEach(n => { n.title = tr("chipTitleLeft"); });
+      row.querySelectorAll(".right-seg .inline-eq-chip, .right-seg .inserted-eq").forEach(n => { n.title = tr("chipTitleRight"); });
+      renderGuidesFor(l.id); renderSectionStats(l.id); renderSectionKeylog(l.id, "left"); renderSectionKeylog(l.id, "right");
+      const sm = document.getElementById(`sum-${l.id}`); if (sm && sm.classList.contains("show")) checkShowSummary(l.id);
+    });
+    updateProgressUI();
+    updateLeftPreview(); updateRightPreview(); renderCompl();
+    if (elCheatModal.classList.contains("open")) renderCheatModal();
+  }
+  if (elLangBtn) elLangBtn.addEventListener("click", () => applyLanguage(currentLang === "en_US" ? "zh_CN" : "en_US", true));
   elThemeBtn.addEventListener("click", () => { const cur = document.documentElement.getAttribute("data-theme") || "light"; applyPageTheme(cur==="dark"?"light":"dark", true); });
   let initTheme = "light";
   try { const saved = localStorage.getItem("wtx_demo_theme"); if (saved==="dark"||saved==="light") initTheme = saved; } catch (e) {}
   applyPageTheme(initTheme, true);
+  applyLanguage(currentLang, false);
 
-  window.addEventListener("load", () => { buildDocument(); syncFavHistBadges(); });
+  window.addEventListener("load", () => { buildDocument(); syncFavHistBadges(); applyLanguage(currentLang, false); });
 })();
 </script>
 </body>
