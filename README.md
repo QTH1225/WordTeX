@@ -4,6 +4,10 @@
 </h1>
 
 <p align="center">
+  <strong>简体中文</strong> · <a href="README.en.md">English</a>
+</p>
+
+<p align="center">
   <a href="https://github.com/QTH1225/WordTeX/releases"><img src="https://img.shields.io/github/v/release/QTH1225/WordTeX?style=flat&amp;color=111111&amp;label=version" alt="Version"></a>
   <a href="https://github.com/QTH1225/WordTeX/actions/workflows/ci.yml"><img src="https://github.com/QTH1225/WordTeX/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://github.com/QTH1225/WordTeX/actions/workflows/codeql.yml"><img src="https://github.com/QTH1225/WordTeX/actions/workflows/codeql.yml/badge.svg" alt="CodeQL"></a>
@@ -15,6 +19,7 @@
 </p>
 
 <p align="center">
+  <a href="https://qth1225.github.io/WordTeX/">在线体验</a> ·
   <a href="#实机演示">实机演示</a> ·
   <a href="#与常见公式编辑器对比">方案对比</a> ·
   <a href="#界面展示">界面展示</a> ·
@@ -27,15 +32,17 @@
   <a href="#star-history">Star History</a>
 </p>
 
-在桌面版 Microsoft Word 或 WPS 文字正文中直接按 `\`，即可在光标旁唤出极简公式框，通过 560+ 命令补全、`Tab` 空位跳格与实时预览编写 LaTeX，回车直接写入绑定 OpenType 数学字体的原生公式（OMML）；无 Microsoft Office 环境时自动启用内置纯 Python MathML→OMML 引擎。
+在桌面版 Microsoft Word 或 WPS 文字正文中直接按 `\`，即可在光标旁唤出极简公式框，通过 600+ 命令补全、`Tab` 空位跳格与实时预览编写 LaTeX，回车直接写入绑定 OpenType 数学字体的原生公式（OMML）；无 Microsoft Office 环境时自动启用内置纯 Python MathML→OMML 引擎。
 
-- **原生 TeX 出版级排版**：行内（`Enter`）默认采用紧凑 `\textstyle`，行间/编号公式（`Ctrl + Enter` / `Ctrl + Shift + Enter`）采用展式 `\displaystyle`；内置开源 `Latin Modern Math` 字体，可切换 `STIX Two Math` 等。
-- **高效键盘流与学科语法糖**：竖向输入法式光标跟随、自动切换输入法英文模式；内置 104 个分类速写宏（支持无前缀冲突宏**即打即展开**、矩阵内免 `Tab` 展开，与实时符号预览）、`\bmat34` / `\iden3` 动态矩阵、`\SI` 单位与 `\ce` 化学式。
+- **原生 TeX 出版级排版**：行内（`Enter`）默认采用紧凑 `\textstyle`，行间/编号公式（`Ctrl + Enter` / `Ctrl + Shift + Enter`）采用展式 `\displaystyle`；内置开源 `Latin Modern Math` 字体，可切换 `STIX Two Math` 等（未安装字体亦支持矢量字形预览）。
+- **高效键盘流与学科语法糖**：竖向输入法式光标跟随、自动切换输入法英文模式；内置 104 个分类速写宏（支持无前缀冲突宏**即打即展开**、矩阵内免 `Tab` 展开，与实时符号预览）、`\bmat34` / `\biden3` / `\smat22` 动态矩阵、`\SI` 单位与 `\ce` 化学式。
 - **编号引用与无损双向流转**：自适应单双栏与表格列宽的右编号（`(1)` / `(1-1)` 等）、`\ref` 原生 `REF` 引用域、二次编辑保编号书签；支持选区 `$...$` / `$$...$$` 批量转原生公式（未选中文本时会先显示文档名，确认后才转换全文），也可一键反向复制为标准 LaTeX。
-- **极简轻量与实时设置**：零 `matplotlib` / `numpy` / `Pillow` 依赖，空闲约 **25 MB**，打开 Word 并预热后约 **40 MB**（私有内存，开发环境测得）；8 套公式框经典皮肤，设置中心明暗双色且修改实时生效，支持软件内检查并一键原地升级。
+- **极简轻量与实时设置**：零 `matplotlib` / `numpy` / `Pillow` 依赖，空闲约 **25 MB**，打开 Word 并预热后约 **40 MB**（私有内存，开发环境测得）；8 套公式框经典皮肤，设置中心支持**中英文切换**与明暗双色且修改实时生效，支持软件内检查并一键原地升级。
 
 > [!TIP]
 > **普通用户不需要安装 Python。** 请到 [最新版本下载页](https://github.com/QTH1225/WordTeX/releases/latest) 下载 **`WordTeX-<版本>-Setup.exe`**，双击即可安装。不要下载 `Source code (zip)`，那是给开发者的源码。
+>
+> 想先免下载感受效果？可直接打开 [在线互动对比演示](https://qth1225.github.io/WordTeX/)。
 
 > [!NOTE]
 > 插入的公式均为标准 `.docx` 原生 `OMath` 对象，未安装 WordTeX 的协作者、导师与审稿人可直接打开和双击编辑。旧的 `.doc` 格式不支持原生公式，请使用 `.docx`。
@@ -53,7 +60,7 @@
 | 维度 | **WordTeX** | Word 原生 (`Alt + =`) | MathType | AxMath |
 | --- | --- | --- | --- | --- |
 | **唤起与输入流** | **正文按 `\` 光标旁直输**，自动切英文模式 | `Alt + =` 行内框，无候选补全 | 独立弹窗，写完关闭写回 | 独立窗口/面板，需进出编辑器 |
-| **补全与速写** | **560+ 模糊补全 + `Tab` 跳格 + 分类速写宏** | 无补全与占位符跳格 | 鼠标点选面板为主 | 部分 LaTeX 语法，无动态矩阵速写 |
+| **补全与速写** | **600+ 模糊补全 + `Tab` 跳格 + 分类速写宏** | 无补全与占位符跳格 | 鼠标点选面板为主 | 部分 LaTeX 语法，无动态矩阵速写 |
 | **底层格式与协作** | **100% 原生 OMML**，免插件跨机双击可编辑 | 100% 原生 OMML | OLE 对象，无插件常为只读图 | 专属对象/图片，跨机依赖插件 |
 | **字体与排版** | **内置开源 `Latin Modern Math`**，行内 `\textstyle` / 行间 `\displaystyle` | 默认 `Cambria Math` | 需授权与字体包匹配 | 仿 TeX 字体仅限自有对象 |
 | **编号与引用** | **自适应单双栏右编号 + `\ref` 原生域**，重编保书签 | 需手工无框表排版 | 成熟（依赖专属插件域） | 成熟（依赖自有插件管理） |
@@ -86,7 +93,7 @@
   <tr>
     <td width="136" valign="middle"><strong>关于与在线升级</strong><br>GitHub Releases 检查、SHA-256 校验（缺少校验文件时拒绝自动安装）与原地升级。</td>
     <td width="250" align="center"><a href="docs/assets/settings-about.png"><img src="docs/assets/settings-about.png" alt="关于与在线升级" width="250"></a></td>
-    <td colspan="2" valign="middle"><strong>统一极简外观</strong><br>以上均为明色模式实拍；设置中心另支持沉浸暗色，升级完整保留个人配置与自定义宏。</td>
+    <td colspan="2" valign="middle"><strong>统一极简外观</strong><br>以上均为简体中文明色模式实拍；设置中心另支持英文界面（<code>en_US</code>）与沉浸暗色，升级完整保留个人配置与自定义宏。</td>
   </tr>
 </table>
 
@@ -98,7 +105,7 @@
 | --- | --- | --- |
 | **`WordTeX-<版本>-Setup.exe`** | Windows 免 Python 图形安装向导（推荐） | 已内置精简 Python 3.12 运行时与全部依赖，离线双击即装即用，支持自选安装路径、迁移旧配置并自动部署数学字体 |
 | **`WordTeX-<版本>-windows.zip`** | 免 Python 便携压缩包 | 内置运行环境，解压到固定位置后直接运行 `WordTeX.exe`；运行 `Install.cmd` 会为当前文件夹创建快捷方式与开机自启（不复制文件，移动文件夹后需重新运行），运行 `Uninstall.cmd` 卸载（删除其中的程序文件，可选保留配置） |
-| **`WordTeX-Fonts-LatinModernMath.zip`** | **独立数学字体包**（约 `476 KB`，免装主程序） | 解压后双击 **`Install-Font.cmd`** 即可免管理员一键安装（供协作者或仅需字体的电脑使用）；也可直接下载单个字体文件 [`latinmodern-math.otf`](wordtex/assets/fonts/latinmodern-math.otf) 右键安装（[GFL 许可](wordtex/assets/fonts/FONT-LICENSE.txt)） |
+| **`WordTeX-Fonts-LatinModernMath.zip`** | **独立数学字体包**（约 `475 KB`，免装主程序） | 解压后双击 **`Install-Font.cmd`** 即可免管理员一键安装（供协作者或仅需字体的电脑使用）；也可直接下载单个字体文件 [`latinmodern-math.otf`](wordtex/assets/fonts/latinmodern-math.otf) 右键安装（[GFL 许可](wordtex/assets/fonts/FONT-LICENSE.txt)） |
 
 - **环境要求**：Windows 10 / 11 x64（仅写 `HKCU` 用户目录，免管理员） · 桌面版 Microsoft Word 2016–365 或 WPS 文字（无 Office 时自动切换内置纯 Python MathML→OMML 引擎） · **无需安装 Python，无需联网配置环境**。
 - **配置与迁移**：配置默认存放在 **`<安装路径>\config\`**；可在安装向导换路径时自动迁移（旧目录默认原样保留，会询问是否清理其中的程序文件），也可在 **设置中心 → 快捷键与诊断** 一键迁至 OneDrive 等目录或随时迁回。
@@ -115,7 +122,7 @@
 | 候选列表 / 公式框 | `Tab` / `Shift + Tab` | 接受补全项，或在 `{}` 占位符与矩阵 `&` 单元格之间前后跳转 |
 | 公式框选区 | `/`、`{`、`(`、`[` | 包裹为 `\frac{选中}{}` 或成对括号 |
 | 公式框粘贴 | `Ctrl + V` | Excel / MATLAB 二维表格粘贴自动转为 `bmatrix` |
-| 动态速写 & 宏 | `\bmat34`、`\iden3`、`\aa`、`\sr` | 生成任意维矩阵 / 单位阵 / 分段函数；速写宏输入分隔符自动展开为标准 LaTeX |
+| 动态速写 & 宏 | `\bmat34`、`\biden3`、`\smat22`、`\aa`、`\sr` | 生成任意维矩阵 / 单位阵 / 分段函数；速写宏输入分隔符自动展开为标准 LaTeX |
 | 学科语法糖 | `\SI{9.8}{m/s^2}`、`\ce{H2O}` | 直立排版国际单位制与化学方程式 |
 | 收藏 / 草稿 / 历史 | `Ctrl + D` / `\fav`、`Ctrl + Z`、`Alt + ↑/↓` | 收藏常用公式、误关恢复上次草稿、翻阅最近 30 条历史 |
 | 复制 / 取消 | `Ctrl + Shift + C` / `Esc` | 复制为标准 `$...$` / `$$...$$` LaTeX / 关闭浮窗交还焦点 |
@@ -157,9 +164,12 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\package.ps1 -S
 WordTeX/
 ├─ wordtex/
 │  ├─ assets/fonts/         内置 Latin Modern Math 字体与 GFL 许可
+│  ├─ assets/font_previews/ 未安装数学字体矢量 SVG 预览与许可声明
 │  ├─ config.py             便携配置读写、目录迁移、104 个分类速写宏与词频历史
+│  ├─ host_health.py        Word/WPS UIPI 权限与钩子健康自检
+│  ├─ i18n.py               简体中文 / 英文双语界面文案
 │  ├─ keyboard_hook.py      64 位 Win32 低级键盘钩子（限定 _WwG 画布）
-│  ├─ latex_catalog.py      560+ LaTeX 补全库、动态矩阵速写与词频排序
+│  ├─ latex_catalog.py      600+ LaTeX 补全库、动态矩阵速写与词频排序
 │  ├─ mml2omml_fallback.py  零依赖纯 Python MathML → OMML 转换引擎（WPS / 无 Office 通用）
 │  ├─ omml_engine.py        LaTeX -> MathML -> Word OMML 编译器与字体注入
 │  ├─ preview_renderer.py   纯原生 QPainter OpenType 数学盒模型预览引擎
@@ -169,8 +179,9 @@ WordTeX/
 ├─ installer/               .NET 4.8 原生安装向导 Setup.cs、文件规则 InstallFiles.cs 与无黑框启动器 Launcher.cs
 ├─ scripts/                 安装、运行时准备、打包、冒烟检查与图标截图生成脚本
 ├─ docs/assets/             图标、统一明色界面截图、演示视频与封面素材
+├─ docs/demo/               浏览器在线互动对比演示站（发布至 GitHub Pages）
 ├─ tests/                   补全/UI/OMML 与隔离 Word COM 端到端测试
-└─ WordTeX.pyw、README.md、LICENSE
+└─ WordTeX.pyw、README.md、README.en.md、LICENSE
 ```
 
 </details>
