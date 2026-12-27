@@ -14,7 +14,7 @@
   <a href="https://github.com/QTH1225/WordTeX/stargazers"><img src="https://img.shields.io/github/stars/QTH1225/WordTeX?style=flat&amp;color=111111&amp;label=Stars" alt="GitHub Stars"></a>
   <a href="https://github.com/QTH1225/WordTeX/releases"><img src="https://img.shields.io/github/downloads/QTH1225/WordTeX/total?style=flat&amp;color=0078D4&amp;label=Downloads" alt="GitHub Downloads"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-blue?style=flat" alt="GPL-3.0 License"></a>
-  <a href="#installation-and-standalone-font-pack"><img src="https://img.shields.io/badge/platform-Windows%2010%20%2F%2011-0078D4?style=flat&amp;logo=windows" alt="Windows 10 / 11"></a>
+  <a href="#installation-and-standalone-font-pack"><img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-0078D4?style=flat" alt="Windows / Linux"></a>
   <a href="#configuration-and-development"><img src="https://img.shields.io/badge/Idle%20RAM-~25%20MB-2ea44f?style=flat" alt="Idle RAM"></a>
 </p>
 
@@ -29,10 +29,13 @@
   <a href="#configuration-and-development">Development</a> ·
   <a href="#license">License</a> ·
   <a href="#support">Support</a> ·
+  <a href="#linux">Linux</a> ·
   <a href="#star-history">Star&nbsp;History</a>
 </p>
 
-Press `\` directly in the body of Microsoft Word or WPS Writer (desktop) to open a minimal floating formula box right beside your caret. Write LaTeX with **600+ completions**, `Tab` placeholder jumps, and live OpenType preview, then press Enter to insert a native Word equation (OMML) bound to an OpenType math font. When Microsoft Office is not installed, WordTeX automatically falls back to its built-in pure-Python MathML-to-OMML engine.
+**[Linux setup](#linux)** for LibreOffice Writer, ONLYOFFICE and WPS Writer.
+
+On Windows, press `\` directly in the body of Microsoft Word or WPS Writer (desktop) to open a minimal floating formula box right beside your caret. Write LaTeX with **600+ completions**, `Tab` placeholder jumps, and live OpenType preview, then press Enter to insert a native Word equation (OMML) bound to an OpenType math font. When Microsoft Office is not installed, WordTeX automatically falls back to its built-in pure-Python MathML-to-OMML engine.
 
 - **Native TeX publication typography**: Inline equations (`Enter`) default to compact `\textstyle`, while display and numbered equations (`Ctrl + Enter` / `Ctrl + Shift + Enter`) use `\displaystyle`. Bundles the open-source `Latin Modern Math` font and lets you switch to `STIX Two Math` and other OpenType math fonts (with crisp vector specimen previews for uninstalled fonts).
 - **Fast keyboard-first workflow & domain shorthands**: Vertical IME-style popup following the caret with automatic switch to English input mode; **104 categorized shorthand macros** (conflict-free macros expand as you type, matrix-interior expansion without `Tab`, and live symbol preview), dynamic matrices like `\bmat34` / `\biden3` / `\smat22`, `\SI` units, and `\ce` chemical formulas.
@@ -40,7 +43,7 @@ Press `\` directly in the body of Microsoft Word or WPS Writer (desktop) to open
 - **Lightweight, bilingual & real-time settings**: Zero `matplotlib`, `numpy`, or `Pillow` dependencies — roughly **25 MB** idle and **40 MB** after Word warms up (private memory, measured in development). Includes 8 popup skins, light and dark Settings themes, **Chinese / English UI switching**, live-apply changes, and SHA-256-verified in-app upgrades.
 
 > [!TIP]
-> **No Python installation required.** Go to the [latest release page](https://github.com/QTH1225/WordTeX/releases/latest), download **`WordTeX-<version>-Setup.exe`**, and double-click to install. Do **not** download `Source code (zip)` — that is for developers.
+> **No Python installation required on Windows.** Go to the [latest release page](https://github.com/QTH1225/WordTeX/releases/latest), download **`WordTeX-<version>-Setup.exe`**, and double-click to install. Do **not** download `Source code (zip)` — that is for developers.
 >
 > Want to try it before installing? Open the [interactive online comparison demo](https://qth1225.github.io/WordTeX/?lang=en).
 
@@ -96,6 +99,31 @@ Press `\` directly in the body of Microsoft Word or WPS Writer (desktop) to open
     <td colspan="2" valign="middle"><strong>Minimalist Light &amp; Dark UI</strong><br>Screenshots show the Simplified Chinese light theme. Settings also supports English (<code>en_US</code>) and dark mode; upgrades preserve all personal settings and custom macros.</td>
   </tr>
 </table>
+
+## Linux
+
+WordTeX supports LibreOffice Writer, ONLYOFFICE Desktop Editors and WPS Writer for Linux. Run these commands in the project root. Python 3.12 is recommended.
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install .
+.venv/bin/WordTeX
+```
+
+**Automatic insertion on X11**
+Leave WordTeX running. You can minimize the main window. Place the caret in your document and press `Ctrl + \` for a new equation or `\` to start a command. The popup opens near the pointer with completion, macros, preview, favorites and history. Press `Enter` for inline math or `Ctrl + Enter` for display style. Paragraph alignment and line breaks depend on the editor. Shortcuts apply to the document window, including controls such as its search bar. You can choose shortcut-only mode in Settings or pause shortcuts in the main window.
+
+| Desktop editor | Clipboard format | Editable result |
+| --- | --- | --- |
+| LibreOffice Writer | ODT fragment with embedded MathML | LibreOffice Math object |
+| ONLYOFFICE Document Editor | HTML containing MathML | Native equation on releases with MathML paste support |
+| WPS Writer | DOCX fragment in the native WPS clipboard format | OMML equation |
+
+**Wayland and manual paste**
+Select your target editor in the main window and click New equation. Press Enter to copy, then switch to the document and press `Ctrl + V`. You can also bind the absolute path to `.venv/bin/WordTeX` with the `--popup` argument to a desktop shortcut. Automatic insertion requires X11 active window information and XTEST. Paste manually if focus does not return to the original document. Both workflows replace your clipboard contents. Keep WordTeX running until paste completes.
+
+**Compatibility**
+Use a saved `.docx` or `.odt` document for reliable detection. Older editors, sandboxes and Wayland/XWayland clipboard bridges may drop native formats. Press `Ctrl + Shift + Enter` to save an editable equation in a standalone DOCX or `Ctrl + Shift + C` to copy LaTeX. Linux does not currently support Word COM features such as re-editing at the caret, numbering, reference fields or document-wide batch actions. Settings default to `$XDG_CONFIG_HOME/WordTeX` (usually `~/.config/WordTeX`). The installer and Word-specific shortcut instructions below apply to Windows.
 
 ## Installation and Standalone Font Pack
 
@@ -175,6 +203,8 @@ WordTeX/
 │  ├─ preview_renderer.py   Native QPainter OpenType math box-model preview renderer
 │  ├─ updater.py            GitHub Releases checks, SHA-256 verification, and in-place upgrades
 │  ├─ word_bridge.py        Word COM caret placement, numbering, \ref fields, and round-trip I/O
+│  ├─ linux_office.py       Native Linux clipboard formats and DOCX export
+│  ├─ linux_x11.py          X11 document detection, shortcuts and paste
 │  └─ ui/                   Caret-following popup, completions, tray menu, and 5-page Settings
 ├─ installer/               .NET 4.8 native Setup.cs wizard, InstallFiles.cs rules, and Launcher.cs
 ├─ scripts/                 Install, runtime prep, packaging, smoke-test, and asset scripts
@@ -194,6 +224,7 @@ Copyright (C) 2026 QTH1225 · Licensed under **[GPL-3.0-or-later](LICENSE)**. Un
 | --- | --- | --- |
 | `PyQt5` | GPL-3.0 | Tray, popup, Settings UI, and native vector rendering |
 | `pywin32` | PSF | Word COM automation and Win32 interop |
+| `python-xlib` | LGPL-2.0-or-later | Document shortcuts and automatic paste on Linux X11 |
 | `lxml` | BSD-3-Clause | MathML / OpenXML tree processing |
 | `latex2mathml` | MIT | LaTeX-to-MathML conversion |
 | `latinmodern-math.otf` | [GUST Font License (GFL)](wordtex/assets/fonts/FONT-LICENSE.txt) | Bundled and standalone open-source math font |

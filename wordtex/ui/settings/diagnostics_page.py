@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import os
+import sys
 from pathlib import Path
 from typing import List
 
-from PyQt5.QtCore import Qt
-from PyQt5.QtGui import QFont
+from PyQt5.QtCore import Qt, QUrl
+from PyQt5.QtGui import QDesktopServices, QFont
 from PyQt5.QtWidgets import (
     QApplication,
     QFileDialog,
@@ -33,6 +33,14 @@ from wordtex.ui.settings.widgets import KeycapCluster, _make_card, _make_divider
 from wordtex.ui.win11_dwm import make_ui_font
 
 _log = get_logger("settings_dialog")
+
+
+def _open_local_path(path: Path) -> None:
+    if sys.platform == "win32":
+        import os
+        os.startfile(str(path))
+    elif not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
+        raise OSError(str(path))
 
 
 class DiagnosticsPageMixin:
@@ -384,7 +392,7 @@ class DiagnosticsPageMixin:
                     self._tr("diag.err_open_dir_missing", label=disp_label, path=target_dir),
                 )
                 return
-            os.startfile(str(target_dir))
+            _open_local_path(target_dir)
         except OSError as exc:
             QMessageBox.warning(
                 self,
@@ -396,14 +404,14 @@ class DiagnosticsPageMixin:
         log_path = get_log_path()
         try:
             if log_path.exists():
-                os.startfile(str(log_path))
+                _open_local_path(log_path)
                 self._diag_feedback_lbl.setText(self._tr("diag.log_opened", name=log_path.name))
             elif log_path.parent.exists():
-                os.startfile(str(log_path.parent))
+                _open_local_path(log_path.parent)
                 self._diag_feedback_lbl.setText(self._tr("diag.log_missing_parent"))
             else:
                 log_path.parent.mkdir(parents=True, exist_ok=True)
-                os.startfile(str(log_path.parent))
+                _open_local_path(log_path.parent)
                 self._diag_feedback_lbl.setText(self._tr("diag.log_missing_created"))
         except OSError as exc:
             self._diag_feedback_lbl.setText(self._tr("diag.log_open_failed", exc=exc))

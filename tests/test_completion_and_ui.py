@@ -4,6 +4,8 @@ double-backslash escape hatch, live math preview, and modern Fluent UI surfaces.
 import os
 import sys
 
+import pytest
+
 # Ensure PassThrough High-DPI policy matches __main__.py
 os.environ.setdefault("QT_ENABLE_HIGHDPI_SCALING", "1")
 os.environ.setdefault("QT_SCALE_FACTOR_ROUNDING_POLICY", "PassThrough")
@@ -124,7 +126,8 @@ def test_fluent_ui_surfaces_instantiate_cleanly():
     assert popup.completion_list.isVisible() is True
     assert popup._flipped_above_caret is False
     assert popup.input_zone.y() < popup.completion_list.y()
-    assert int(ctypes.windll.user32.GetForegroundWindow() or 0) == int(popup.winId())
+    if sys.platform == "win32":
+        assert int(ctypes.windll.user32.GetForegroundWindow() or 0) == int(popup.winId())
     assert popup.editor.hasFocus() is True
 
     # 2. Near bottom of screen -> card flips ABOVE cursor, so InputZone mirrors BELOW CompletionList!
@@ -391,14 +394,15 @@ def test_modern_editor_enhancements_diagnostics_and_zero_simsun(tmp_path):
         assert "SimSun" not in fam and "宋体" not in fam, f"SimSun leaked on label {lbl.text()!r}: {fam}"
 
     # Verify native Win32 taskbar HICON (WM_GETICON = 0x007F) & Shell AppUserModelID property store
-    import ctypes
-    WM_GETICON = 0x007F
-    hicon_big = ctypes.windll.user32.SendMessageW(int(dlg.winId()), WM_GETICON, 1, 0)
-    hicon_small = ctypes.windll.user32.SendMessageW(int(dlg.winId()), WM_GETICON, 0, 0)
-    assert hicon_big != 0 and hicon_small != 0
-    from win32com.propsys import propsys, pscon
-    pstore = propsys.SHGetPropertyStoreForWindow(int(dlg.winId()))
-    assert (pstore.GetValue(pscon.PKEY_AppUserModel_ID).GetValue() or "").lower() == "qth1225.wordtex.desktop"
+    if sys.platform == "win32":
+        import ctypes
+        WM_GETICON = 0x007F
+        hicon_big = ctypes.windll.user32.SendMessageW(int(dlg.winId()), WM_GETICON, 1, 0)
+        hicon_small = ctypes.windll.user32.SendMessageW(int(dlg.winId()), WM_GETICON, 0, 0)
+        assert hicon_big != 0 and hicon_small != 0
+        from win32com.propsys import propsys, pscon
+        pstore = propsys.SHGetPropertyStoreForWindow(int(dlg.winId()))
+        assert (pstore.GetValue(pscon.PKEY_AppUserModel_ID).GetValue() or "").lower() == "qth1225.wordtex.desktop"
 
     # Verify mouse wheel NEVER mutates any QComboBox option in SettingsDialog (including editable cmb_font)
     from PyQt5.QtCore import QPointF
@@ -493,6 +497,7 @@ def test_portable_install_config_migration_and_zero_heavy_deps(tmp_path, monkeyp
     assert WordTeXConfig.load().custom_macros[r"\myop"] == r"\mathrm{op}"
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Win32 hook and COM")
 def test_v030_bundled_fonts_dynamic_matrices_draft_guard_favorites_and_instant_apply(tmp_path, monkeypatch):
     from wordtex.config import (
         WordTeXUsageStore,
@@ -671,8 +676,12 @@ def test_clear_footer_shortcuts_and_ctrl_enter_shorthand_submission():
 
     popup = WordTeXPopup(cfg)
     assert popup.btn_inline.text() == "Enter 行内"
-    assert popup.btn_display.text() == "Ctrl+Enter 行间"
-    assert popup.btn_numbered.text() == "Ctrl+Shift+Enter 编号"
+    if sys.platform == "linux":
+        assert popup.btn_display.text() == "Ctrl+Enter 展式"
+        assert popup.btn_numbered.text() == "Ctrl+Shift+Enter DOCX"
+    else:
+        assert popup.btn_display.text() == "Ctrl+Enter 行间"
+        assert popup.btn_numbered.text() == "Ctrl+Shift+Enter 编号"
 
     submitted = []
     popup.formula_submitted.connect(lambda tex, mode, ctx: submitted.append((tex, mode)))
@@ -875,6 +884,7 @@ def test_digit_tokens_bmat22_iden3_and_categorized_mynvim_macros():
     popup.shutdown()
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Win32 hook and COM")
 def test_wps_application_detection_helper():
     from types import SimpleNamespace
     from wordtex.word_bridge import is_wps_application

@@ -1,4 +1,6 @@
-PyQt5>=5.15.0
-pywin32>=306
+PyQt5>=5.15.0; sys_platform != "linux"
+PyQt5==5.15.11; sys_platform == "linux"
+pywin32>=306; sys_platform == "win32"
+python-xlib>=0.33; sys_platform == "linux"
 lxml>=5.0.0
 latex2mathml>=3.81.1

@@ -9,6 +9,7 @@ macro categories stored in ``config.json``.
 from __future__ import annotations
 
 import re
+import sys
 from typing import Dict, List, Sequence, Tuple
 
 DEFAULT_LANGUAGE = "zh_CN"
@@ -599,6 +600,54 @@ STRINGS: Dict[str, Dict[str, str]] = {
 }
 
 
+# The Linux controller shares the editor and settings, but offers a DOCX export
+# in place of Word's numbered field and works without a COM selection.
+if sys.platform == "linux":
+    STRINGS["zh_CN"].update({
+        "general.trigger_subtitle": "仅限 X11 文档窗口，连按两次触发键（\\ 或 $）输出原字符",
+        "general.edit_hotkey_title": "新建公式快捷键",
+        "general.edit_hotkey_subtitle": "X11 下在支持的文档窗口打开公式框",
+        "typo.subtitle": "字体用于预览、WPS 和 DOCX。Writer 和 ONLYOFFICE 自行排版。",
+        "typo.font_size_subtitle": "WPS 和 DOCX 默认使用 12 pt",
+        "diag.subtitle": "查看公式快捷键、桌面环境及配置文件位置。",
+        "diag.scope.word_body": "X11 文档窗口",
+        "diag.shortcut.1": "在鼠标附近打开公式框",
+        "diag.shortcut.2": "关闭公式框并输出触发字符",
+        "diag.shortcut.3": "新建公式",
+        "diag.shortcut.8": "提交行内样式公式",
+        "diag.shortcut.9": "提交展式公式",
+        "diag.shortcut.10": "导出可编辑公式到 DOCX",
+        "about.hero_sub": "LibreOffice Writer · ONLYOFFICE · WPS 文字",
+        "about.status_idle": "Linux 版请通过 Python 包管理器升级。",
+        "popup.btn_inline_tip": "提交行内样式公式",
+        "popup.btn_display": "Ctrl+Enter 展式",
+        "popup.btn_display_tip": "使用展式排版，不自动另起一行",
+        "popup.btn_numbered": "Ctrl+Shift+Enter DOCX",
+        "popup.btn_numbered_tip": "导出包含可编辑公式的 DOCX 文件",
+    })
+    STRINGS["en_US"].update({
+        "general.trigger_subtitle": "X11 document windows only. Press \\ or $ twice to type it literally.",
+        "general.edit_hotkey_title": "New equation shortcut",
+        "general.edit_hotkey_subtitle": "Open the popup in a supported X11 document window",
+        "typo.subtitle": "Font selection applies to previews, WPS and DOCX. Writer and ONLYOFFICE use their own layout.",
+        "typo.font_size_subtitle": "WPS and DOCX default to 12 pt.",
+        "diag.subtitle": "Shortcuts, desktop environment and config location.",
+        "diag.scope.word_body": "X11 document",
+        "diag.shortcut.1": "Open the popup near the pointer",
+        "diag.shortcut.2": "Close the popup and output the trigger character",
+        "diag.shortcut.3": "New equation",
+        "diag.shortcut.8": "Submit inline style",
+        "diag.shortcut.9": "Submit display style",
+        "diag.shortcut.10": "Export an editable equation to DOCX",
+        "about.hero_sub": "LibreOffice Writer · ONLYOFFICE · WPS Writer",
+        "about.status_idle": "Use your Python package manager to upgrade the Linux version.",
+        "popup.btn_inline_tip": "Submit an inline-style equation",
+        "popup.btn_display_tip": "Use display style on the current line",
+        "popup.btn_numbered": "Ctrl+Shift+Enter DOCX",
+        "popup.btn_numbered_tip": "Export an editable equation to a DOCX file",
+    })
+
+
 def tr(key: str, lang: str = DEFAULT_LANGUAGE, **kwargs: object) -> str:
     """Translate ``key`` for ``lang`` with safe fallback to ``zh_CN`` and ``key``."""
     code = normalize_language(lang)
@@ -676,6 +725,8 @@ def macro_category_label(category: str, lang: str = DEFAULT_LANGUAGE, short: boo
 
 
 def edit_hotkey_label(spec: str, fallback: str, lang: str = DEFAULT_LANGUAGE) -> str:
+    if sys.platform == "linux":
+        return fallback.split("(")[0].strip()
     if normalize_language(lang) == "en_US":
         if spec == "Ctrl+\\":
             return r"Ctrl + \ (Recommended, conflict-free)"

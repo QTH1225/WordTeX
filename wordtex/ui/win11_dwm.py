@@ -6,7 +6,6 @@ from __future__ import annotations
 import ctypes
 import ctypes.wintypes as wintypes
 import sys
-import winreg
 from dataclasses import dataclass
 from typing import Dict, List
 
@@ -249,6 +248,8 @@ def force_foreground_focus(hwnd: int) -> bool:
 def is_windows_dark_mode() -> bool:
     """Read Windows 10/11 Personalize registry to detect system dark mode."""
     try:
+        import winreg
+
         key_path = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path, 0, winreg.KEY_READ) as key:
             val, _ = winreg.QueryValueEx(key, "AppsUseLightTheme")
@@ -688,6 +689,10 @@ def configure_font_fallbacks() -> None:
     if _FONT_FALLBACK_STATE["configured"]:
         return
     _FONT_FALLBACK_STATE["configured"] = True
+    if sys.platform == "linux":
+        _CACHED_UI_CHAIN = [QFontDatabase.systemFont(QFontDatabase.GeneralFont).family(), "Noto Sans CJK SC"]
+        _CACHED_CODE_CHAIN = [QFontDatabase.systemFont(QFontDatabase.FixedFont).family(), "Noto Sans Mono CJK SC"]
+        return
     try:
         cjk_fallbacks = ["Microsoft YaHei UI", "Microsoft YaHei"]
         for latin_fam in (

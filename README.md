@@ -14,7 +14,7 @@
   <a href="https://github.com/QTH1225/WordTeX/stargazers"><img src="https://img.shields.io/github/stars/QTH1225/WordTeX?style=flat&amp;color=111111&amp;label=Stars" alt="GitHub Stars"></a>
   <a href="https://github.com/QTH1225/WordTeX/releases"><img src="https://img.shields.io/github/downloads/QTH1225/WordTeX/total?style=flat&amp;color=0078D4&amp;label=Downloads" alt="GitHub Downloads"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-blue?style=flat" alt="GPL-3.0 License"></a>
-  <a href="#安装卸载与独立字体包"><img src="https://img.shields.io/badge/platform-Windows%2010%20%2F%2011-0078D4?style=flat&amp;logo=windows" alt="Windows 10 / 11"></a>
+  <a href="#安装卸载与独立字体包"><img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-0078D4?style=flat" alt="Windows / Linux"></a>
   <a href="#配置与开发"><img src="https://img.shields.io/badge/Idle%20RAM-~25%20MB-2ea44f?style=flat" alt="Idle RAM"></a>
 </p>
 
@@ -29,10 +29,13 @@
   <a href="#配置与开发">配置与开发</a> ·
   <a href="#许可证">许可证</a> ·
   <a href="#赞赏与支持">赞赏与支持</a> ·
+  <a href="#linux">Linux</a> ·
   <a href="#star-history">Star History</a>
 </p>
 
-在桌面版 Microsoft Word 或 WPS 文字正文中直接按 `\`，即可在光标旁唤出极简公式框，通过 600+ 命令补全、`Tab` 空位跳格与实时预览编写 LaTeX，回车直接写入绑定 OpenType 数学字体的原生公式（OMML）；无 Microsoft Office 环境时自动启用内置纯 Python MathML→OMML 引擎。
+**[Linux 用户请看这里](#linux)**，支持 LibreOffice Writer、ONLYOFFICE 和 WPS 文字。
+
+在 Windows 桌面版 Microsoft Word 或 WPS 文字正文中直接按 `\`，即可在光标旁唤出极简公式框，通过 600+ 命令补全、`Tab` 空位跳格与实时预览编写 LaTeX，回车直接写入绑定 OpenType 数学字体的原生公式（OMML）；无 Microsoft Office 环境时自动启用内置纯 Python MathML→OMML 引擎。
 
 - **原生 TeX 出版级排版**：行内（`Enter`）默认采用紧凑 `\textstyle`，行间/编号公式（`Ctrl + Enter` / `Ctrl + Shift + Enter`）采用展式 `\displaystyle`；内置开源 `Latin Modern Math` 字体，可切换 `STIX Two Math` 等（未安装字体亦支持矢量字形预览）。
 - **高效键盘流与学科语法糖**：竖向输入法式光标跟随、自动切换输入法英文模式；内置 104 个分类速写宏（支持无前缀冲突宏**即打即展开**、矩阵内免 `Tab` 展开，与实时符号预览）、`\bmat34` / `\biden3` / `\smat22` 动态矩阵、`\SI` 单位与 `\ce` 化学式。
@@ -40,7 +43,7 @@
 - **极简轻量与实时设置**：零 `matplotlib` / `numpy` / `Pillow` 依赖，空闲约 **25 MB**，打开 Word 并预热后约 **40 MB**（私有内存，开发环境测得）；8 套公式框经典皮肤，设置中心支持**中英文切换**与明暗双色且修改实时生效，支持软件内检查并一键原地升级。
 
 > [!TIP]
-> **普通用户不需要安装 Python。** 请到 [最新版本下载页](https://github.com/QTH1225/WordTeX/releases/latest) 下载 **`WordTeX-<版本>-Setup.exe`**，双击即可安装。不要下载 `Source code (zip)`，那是给开发者的源码。
+> **Windows 普通用户不需要安装 Python。** 请到 [最新版本下载页](https://github.com/QTH1225/WordTeX/releases/latest) 下载 **`WordTeX-<版本>-Setup.exe`**，双击即可安装。不要下载 `Source code (zip)`，那是给开发者的源码。
 >
 > 想先免下载感受效果？可直接打开 [在线互动对比演示](https://qth1225.github.io/WordTeX/)。
 
@@ -96,6 +99,28 @@
     <td colspan="2" valign="middle"><strong>统一极简外观</strong><br>以上均为简体中文明色模式实拍；设置中心另支持英文界面（<code>en_US</code>）与沉浸暗色，升级完整保留个人配置与自定义宏。</td>
   </tr>
 </table>
+
+## Linux
+
+支持 LibreOffice Writer、ONLYOFFICE 桌面版和 Linux 版 WPS 文字。在项目根目录运行以下命令，建议使用 Python 3.12。
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install .
+.venv/bin/WordTeX
+```
+
+**X11 自动插入**　保持 WordTeX 运行，可以最小化主窗口。在文档正文放好插入点，按 `Ctrl + \` 新建公式，或直接按 `\` 开始输入命令。公式框在鼠标附近打开，支持补全、宏、预览、收藏和历史。按 `Enter` 插入行内公式，`Ctrl + Enter` 使用展式排版，实际段落对齐和换行由办公软件决定。快捷键按窗口识别，同一窗口的搜索框等控件也可能触发，可在设置中改为仅快捷键或在主窗口暂停监听。
+
+| 桌面软件 | 粘贴内容 | 验证方式 |
+| --- | --- | --- |
+| LibreOffice Writer | 包含 MathML 的 ODT 片段 | 双击公式进入 LibreOffice Math 编辑 |
+| ONLYOFFICE 文档编辑器 | 含 MathML 的 HTML | 在支持 MathML 粘贴的版本中编辑原生公式 |
+| WPS 文字 | WPS 原生剪贴板格式中的 DOCX 片段 | 在文档中编辑 OMML 公式 |
+
+**Wayland 和手动粘贴**　在主窗口选好目标软件，点击「新建公式」，按回车复制后切回文档按 `Ctrl + V`。也可将 `.venv/bin/WordTeX --popup` 的绝对路径命令绑定到桌面快捷键。自动插入依赖 X11 的活动窗口信息和 XTEST，检测不到原文档焦点时请手动粘贴。两种方式都会替换剪贴板内容，请保持 WordTeX 运行至粘贴完成。
+
+**兼容性**　建议在已保存的 `.docx` 或 `.odt` 文档中使用。旧版软件、沙箱或跨 Wayland/XWayland 的剪贴板可能不传递原生格式。可用 `Ctrl + Shift + Enter` 将当前公式单独导出为可编辑的 DOCX，或用 `Ctrl + Shift + C` 复制 LaTeX。Linux 版暂不提供 Word COM 的光标处二次编辑、自动编号、引用域和全文批处理。配置默认保存在 `$XDG_CONFIG_HOME/WordTeX`（通常为 `~/.config/WordTeX`）。下文的安装包和 Word 专用快捷键说明适用于 Windows。
 
 ## 安装、卸载与独立字体包
 
@@ -175,6 +200,8 @@ WordTeX/
 │  ├─ preview_renderer.py   纯原生 QPainter OpenType 数学盒模型预览引擎
 │  ├─ updater.py            GitHub Releases 检查、SHA-256 校验与原地升级
 │  ├─ word_bridge.py        Word COM 光标定位、双栏右编号、\ref 域与双向转换
+│  ├─ linux_office.py       Writer、ONLYOFFICE 和 WPS 原生剪贴板格式与 DOCX 导出
+│  ├─ linux_x11.py          X11 文档窗口识别、快捷键与粘贴
 │  └─ ui/                   光标跟随公式框、补全弹窗、托盘菜单与五页设置中心
 ├─ installer/               .NET 4.8 原生安装向导 Setup.cs、文件规则 InstallFiles.cs 与无黑框启动器 Launcher.cs
 ├─ scripts/                 安装、运行时准备、打包、冒烟检查与图标截图生成脚本
@@ -194,6 +221,7 @@ Copyright (C) 2026 QTH1225 · 采用 **[GPL-3.0-or-later](LICENSE)** 开源协�
 | --- | --- | --- |
 | `PyQt5` | GPL-3.0 | 托盘、浮窗、设置中心与原生矢量渲染 |
 | `pywin32` | PSF | Word COM 自动化与 Win32 交互 |
+| `python-xlib` | LGPL-2.0-or-later | Linux X11 文档窗口快捷键和自动粘贴 |
 | `lxml` | BSD-3-Clause | MathML / OpenXML 树解析 |
 | `latex2mathml` | MIT | LaTeX 至 MathML 转换 |
 | `latinmodern-math.otf` | [GUST Font License (GFL)](wordtex/assets/fonts/FONT-LICENSE.txt) | 内置及独立分发的开源数学字体 |

@@ -8,16 +8,19 @@ import os
 import re
 import shutil
 import stat
+import subprocess
 import sys
 import threading
 import time
 import urllib.parse
 import urllib.request
 import uuid
-import winreg
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Set, Tuple
+
+if sys.platform == "win32":
+    import winreg
 
 from wordtex.i18n import DEFAULT_LANGUAGE, normalize_language
 from wordtex.logger import get_logger
@@ -583,10 +586,22 @@ _QT_BUNDLED_STATE: Dict[str, object] = {"loaded": False, "families": []}
 
 
 def detect_installed_math_fonts(force_refresh: bool = False) -> List[str]:
-    """Scan Windows system/user font folders and HKCU/HKLM font registry keys for OpenType Math fonts."""
+    """Detect math fonts with fontconfig on Linux and the registry and font folders on Windows."""
     cached = _INSTALLED_MATH_FONTS_STATE["fonts"]
     if cached is not None and not force_refresh:
         return list(cached)
+
+    if sys.platform == "linux":
+        try:
+            families = subprocess.check_output(
+                ["fc-list", "--format=%{family}\n"], text=True, errors="replace", timeout=3
+            )
+        except (OSError, subprocess.SubprocessError):
+            families = ""
+        names = {name.strip().casefold() for line in families.splitlines() for name in line.split(",")}
+        ordered = [font for font in KNOWN_MATH_FONTS if font.casefold() in names]
+        _INSTALLED_MATH_FONTS_STATE["fonts"] = ordered
+        return list(ordered)
 
     found: List[str] = []
 
@@ -717,6 +732,8 @@ def register_font_file_in_qt(font_path: Path) -> List[str]:
 def _resolve_user_fonts_dir(dest_fonts_dir: Optional[Path]) -> Optional[Path]:
     if dest_fonts_dir is not None:
         return Path(dest_fonts_dir)
+    if sys.platform == "linux":
+        return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "fonts"
     local_app = os.environ.get("LOCALAPPDATA", "").strip()
     if not local_app:
         return None
@@ -724,7 +741,9 @@ def _resolve_user_fonts_dir(dest_fonts_dir: Optional[Path]) -> Optional[Path]:
 
 
 def _register_per_user_font_file(dst: Path, reg_value_name: str, update_registry: bool = True) -> None:
-    if update_registry:
+    if update_registry and sys.platform == "linux":
+        register_font_file_in_qt(dst)
+    elif update_registry:
         import ctypes
 
         reg_path = r"Software\Microsoft\Windows NT\CurrentVersion\Fonts"
@@ -974,10 +993,14 @@ class WordTeXConfig:
     @classmethod
     def default_install_config_dir(cls) -> Path:
         """Default portable config directory directly under the installation path (`<InstallDir>/config`)."""
+        if sys.platform == "linux" and not os.environ.get("WORDTEX_APP_ROOT"):
+            return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "WordTeX"
         return cls.app_root() / "config"
 
     @classmethod
     def _pointer_file(cls) -> Path:
+        if sys.platform == "linux" and not os.environ.get("WORDTEX_APP_ROOT"):
+            return cls.default_install_config_dir() / "data_location.json"
         return cls.app_root() / "data_location.json"
 
     @staticmethod
@@ -1007,7 +1030,7 @@ class WordTeXConfig:
     def _data_dir_key() -> Tuple[str, ...]:
         return tuple(
             os.environ.get(name, "").strip()
-            for name in ("WORDTEX_CONFIG_DIR", "WORDTEX_APP_ROOT", "APPDATA")
+            for name in ("WORDTEX_CONFIG_DIR", "WORDTEX_APP_ROOT", "APPDATA", "XDG_CONFIG_HOME")
         )
 
     @classmethod
@@ -1626,6 +1649,8 @@ STARTUP_APP_NAME = "WordTeX"
 
 
 def is_autostart_enabled() -> bool:
+    if sys.platform != "win32":
+        return False
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, STARTUP_REG_KEY, 0, winreg.KEY_READ) as key:
             val, _ = winreg.QueryValueEx(key, STARTUP_APP_NAME)
@@ -1768,6 +1793,8 @@ def resolve_autostart_command() -> str:
 
 
 def set_autostart_enabled(enabled: bool, launch_command: str | None = None) -> bool:
+    if sys.platform != "win32":
+        return False
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, STARTUP_REG_KEY, 0, winreg.KEY_SET_VALUE) as key:
             if enabled:

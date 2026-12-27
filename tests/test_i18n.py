@@ -31,7 +31,7 @@ from wordtex.omml_engine import _L2M_ERROR_MESSAGES, _MSG_INCOMPLETE, _MSG_STRAY
 from wordtex.ui.floating_window import WordTeXPopup
 from wordtex.ui.settings_dialog import SettingsDialog
 from wordtex.updater import ReleaseInfo, UpdateCheckResult
-from wordtex.word_bridge import EditSessionContext
+from wordtex.edit_session import EditSessionContext
 
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 _FMT_FIELD_RE = re.compile(r"\{([a-zA-Z_][a-zA-Z0-9_]*)\}")
@@ -294,8 +294,8 @@ def test_popup_live_language_switch(qapp):
         # Default Chinese
         assert "输入 LaTeX" in popup.editor.placeholderText()
         assert popup.btn_inline.text() == "Enter 行内"
-        assert popup.btn_display.text() == "Ctrl+Enter 行间"
-        assert popup.btn_numbered.text() == "Ctrl+Shift+Enter 编号"
+        assert popup.btn_display.text() == tr("popup.btn_display", "zh_CN")
+        assert popup.btn_numbered.text() == tr("popup.btn_numbered", "zh_CN")
 
         # Switch live to English
         cfg.language = "en_US"
@@ -303,7 +303,7 @@ def test_popup_live_language_switch(qapp):
         assert "Enter LaTeX" in popup.editor.placeholderText()
         assert popup.btn_inline.text() == "Enter Inline"
         assert popup.btn_display.text() == "Ctrl+Enter Display"
-        assert popup.btn_numbered.text() == "Ctrl+Shift+Enter #"
+        assert popup.btn_numbered.text() == tr("popup.btn_numbered", "en_US")
         assert not _CJK_RE.search(popup.hint_lbl.text())
         assert not _CJK_RE.search(popup.btn_pin.toolTip())
 

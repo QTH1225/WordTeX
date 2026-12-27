@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import winreg
-
 from PyQt5.QtCore import QPoint, QRectF, QTimer, Qt, pyqtSignal
 from PyQt5.QtGui import QColor, QFont, QGuiApplication, QKeyEvent, QPainter, QPen
 from PyQt5.QtWidgets import (
@@ -28,6 +26,8 @@ from wordtex.ui.win11_dwm import (
 def _is_taskbar_dark() -> bool:
     """Detect Windows 11 taskbar/system tray dark mode (`SystemUsesLightTheme`)."""
     try:
+        import winreg
+
         key_path = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path, 0, winreg.KEY_READ) as key:
             val, _ = winreg.QueryValueEx(key, "SystemUsesLightTheme")

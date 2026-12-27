@@ -11,7 +11,6 @@ import time
 import unicodedata
 import uuid
 from contextlib import contextmanager
-from dataclasses import dataclass
 from typing import Callable, Dict, Iterator, List, NamedTuple, Optional, Tuple
 
 import lxml.etree as ET
@@ -20,6 +19,7 @@ import win32com.client
 import win32gui
 
 import wordtex._focus_tracker as _ft
+from wordtex.edit_session import EditSessionContext, WD_MAIN_TEXT_STORY
 from wordtex.host_health import _get_pid_process_name
 from wordtex.host_health import check_word_uipi_and_health as check_word_uipi_and_health  # re-exported
 from wordtex.host_health import detect_host_app_name as detect_host_app_name  # re-exported
@@ -76,7 +76,6 @@ WD_OUTLINE_LEVEL_1 = 1
 WD_STYLE_HEADING_1 = -2
 WD_LINE = 5
 WD_FIND_STOP = 0
-WD_MAIN_TEXT_STORY = 1
 WD_TEXT_FRAME_STORY = 5
 # wdFormatDocument and wdFormatTemplate: the Word 97-2003 formats, which cannot store equations
 _LEGACY_SAVE_FORMATS = frozenset((0, 1))
@@ -853,25 +852,6 @@ def get_win32_caret_screen_pos() -> Optional[Tuple[int, int, int]]:
         height = max(16, gti.rcCaret.bottom - gti.rcCaret.top)
         return (pt.x, pt.y, height)
     return None
-
-
-@dataclass
-class EditSessionContext:
-    """Tracks an existing Word equation range being re-edited so pressing Enter
-    replaces it cleanly in place without disturbing adjacent text, tabs, or SEQ cross-references."""
-    doc_name: str
-    range_start: int
-    range_end: int
-    original_latex: str
-    was_display: bool = False
-    bookmark_name: Optional[str] = None
-    was_numbered: bool = False
-    story_type: int = WD_MAIN_TEXT_STORY
-    source_text: Optional[str] = None  # text of the range when inspected; checked again on insert
-    number_label: str = ""
-    # The equation holds content added in Word that could not be read: replacing it would lose that
-    has_unread_content: bool = False
-    doc_id: str = ""
 
 
 class NumberedLine(NamedTuple):

@@ -19,7 +19,7 @@ from wordtex.ui.completion_popup import CompletionItemDelegate
 from wordtex.ui.floating_window import WordTeXPopup
 from wordtex.ui.tray_flyout import TrayFlyoutMenu
 from wordtex.ui.win11_dwm import get_skin_palette
-from wordtex.word_bridge import EditSessionContext
+from wordtex.edit_session import EditSessionContext
 
 _app = QApplication.instance() or QApplication(sys.argv)
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]")

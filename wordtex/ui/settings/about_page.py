@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import sys
+
 from PyQt5.QtCore import QSize, Qt, QTimer, QUrl
 from PyQt5.QtGui import QDesktopServices, QFont, QPixmap
 from PyQt5.QtWidgets import (
@@ -310,9 +312,10 @@ class AboutPageMixin:
                 read_license_document("FONT-LICENSE.txt"),
             )
         )
+        desktop_lib = "python-xlib (LGPL)" if sys.platform == "linux" else "pywin32 (PSF)"
         self._row_font_lic = _make_setting_row(
             self._tr("about.font_lic_title"),
-            "PyQt5 (GPL-3.0) · pywin32 (PSF) · lxml (BSD-3) · latex2mathml (MIT) · Latin Modern Math (GFL / LPPL 1.3c+)",
+            f"PyQt5 (GPL-3.0) · {desktop_lib} · lxml (BSD-3) · latex2mathml (MIT) · Latin Modern Math (GFL / LPPL 1.3c+)",
             self._btn_view_font_lic,
         )
         cl_v.addWidget(self._row_font_lic)

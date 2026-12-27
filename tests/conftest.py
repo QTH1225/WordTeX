@@ -2,9 +2,21 @@
 
 from __future__ import annotations
 
+import os
+import sys
+
 import pytest
 
 from wordtex import config
+
+if sys.platform == "linux":
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    # These modules require the Windows installer/runtime, COM or native hooks.
+    collect_ignore = [
+        "test_installer_scripts.py", "test_keyboard_hook.py", "test_p2_ui_hook.py",
+        "test_tray_app.py", "test_updater.py", "test_word_com_e2e.py",
+        "test_word_bridge_fake_com.py", "test_p0_p1_word.py", "test_p2_word.py", "test_ux_word.py",
+    ]
 
 
 @pytest.fixture(autouse=True)

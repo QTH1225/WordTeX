@@ -70,7 +70,7 @@ def test_report_hides_user_folder_and_name(report):
         config_dir=Path(FAKE_HOME) / "cfg",
     )
     assert "li.lei" not in text.lower() and "lilei" not in text.lower()
-    assert "Config Dir: %USERPROFILE%\\cfg" in text
+    assert f"Config Dir: %USERPROFILE%{os.sep}cfg" in text
     assert "%USERPROFILE%\\cfg\\config.json" in text and "<用户名>" in text
 
 
@@ -118,6 +118,7 @@ print("OK")
 """
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Win32 mutex")
 def test_single_instance_detection(isolated_user_dirs):
     """In its own process with its own mutex name: importing the entry point changes process state."""
     done = subprocess.run(

@@ -836,7 +836,14 @@ def test_release_requirements_are_fully_pinned():
     locked = (REPO / "requirements-release.txt").read_text(encoding="utf-8")
     entries = re.findall(r"^[A-Za-z0-9_-]+==\S+ \\\n    --hash=sha256:[0-9a-f]{64}$", locked, re.M)
     assert len(entries) == len(names(locked))
-    assert names((REPO / "requirements.txt").read_text(encoding="utf-8")) <= names(locked)
+    # The bundled release is a Windows runtime. Evaluate platform markers even on Linux CI.
+    from packaging.requirements import Requirement
+
+    lines = (REPO / "requirements.txt").read_text(encoding="utf-8").splitlines()
+    requirements = [Requirement(line) for line in lines if line.strip() and not line.startswith("#")]
+    windows = {req.name.lower() for req in requirements
+               if req.marker is None or req.marker.evaluate({"sys_platform": "win32"})}
+    assert windows <= names(locked)
 
 
 def test_workflow_actions_are_pinned_to_commits():

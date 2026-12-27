@@ -35,6 +35,7 @@ from PyQt5.QtWidgets import (
 )
 
 from wordtex.config import WordTeXConfig, WordTeXUsageStore
+from wordtex.edit_session import EditSessionContext
 from wordtex.i18n import DEFAULT_LANGUAGE, localize_preview_error, normalize_language, tr
 from wordtex.latex_catalog import BUILTIN_ITEMS, CompletionItem, build_catalog, search_completions
 from wordtex.logger import get_logger
@@ -52,7 +53,6 @@ from wordtex.ui.win11_dwm import (
     make_code_font,
     make_ui_font,
 )
-from wordtex.word_bridge import EditSessionContext
 
 _log = get_logger("floating_window")
 

@@ -299,6 +299,8 @@ class TypographyPageMixin:
             self._tr("typo.subtitle"),
             [card1, card2],
         )
+        if self._on_batch_font_cb is None:
+            card2.hide()
         return self._page_typography
 
     def _retranslate_typography_page(self) -> None:
@@ -313,6 +315,7 @@ class TypographyPageMixin:
                 suffix = suffix_txt if fname in self._installed_math_fonts else ""
                 self.cmb_font.setItemText(i, f"{fname}{suffix}")
         self._fp_tag.setText(self._tr("typo.font_preview_tag"))
+        self.font_install_badge.setText(self._tr("typo.font_installed_badge"))
         self.btn_install_font.setText(self._tr("typo.font_install_btn"))
         self.btn_refresh_fonts.setToolTip(self._tr("typo.font_refresh_tip"))
         self.btn_refresh_fonts.setAccessibleName(self._tr("typo.font_refresh_tip"))
@@ -690,6 +693,8 @@ class TypographyPageMixin:
         return text or "Latin Modern Math"
 
     def _on_click_unify_font(self) -> None:
+        if self._on_batch_font_cb is None:
+            return
         font_name = self._selected_font_name()
         ok, msg, _cnt = self._on_batch_font_cb(font_name)
         self._set_label_color(self.batch_result_lbl, "primary")

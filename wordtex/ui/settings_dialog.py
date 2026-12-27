@@ -6,6 +6,7 @@ live in `wordtex.ui.settings`."""
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
@@ -90,7 +91,7 @@ class SettingsDialog(
         self,
         config: WordTeXConfig,
         on_save_cb: Callable[[WordTeXConfig], None],
-        on_batch_font_cb: Callable[[str], tuple[bool, str, int]],
+        on_batch_font_cb: Optional[Callable[[str], tuple[bool, str, int]]],
         parent: QWidget | None = None,
         on_convert_selection_cb: Optional[Callable[[], tuple[bool, str, int]]] = None,
         on_export_selection_cb: Optional[Callable[[], tuple[bool, str, int]]] = None,
@@ -167,6 +168,11 @@ class SettingsDialog(
         self._sync_native_backing_palette(self._pal)
 
         self._build_ui()
+        if sys.platform == "linux":
+            self._row_autostart.hide()
+            self._row_numbering.hide()
+            self._row_auto_update.hide()
+            self.btn_update_action.hide()
         self._load_values()
         self._loading_ui = False
         self._wire_instant_apply_signals()

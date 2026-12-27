@@ -93,8 +93,12 @@ if hasattr(QApplication, "setHighDpiScaleFactorRoundingPolicy"):
 try:
     from wordtex.config import ensure_bundled_fonts_loaded_in_qt
     from wordtex.ui.icons import create_wordtex_icon
-    from wordtex.ui.tray_app import WordTeXTrayApp
     from wordtex.ui.win11_dwm import configure_font_fallbacks, make_ui_font
+
+    if sys.platform == "linux":
+        from wordtex.ui.linux_app import run_linux
+    else:
+        from wordtex.ui.tray_app import WordTeXTrayApp
 except Exception as _mod_exc:
     if _EARLY_LOG is not None:
         _EARLY_LOG.exception("Failed to import WordTeX modules")
@@ -112,12 +116,13 @@ IPC_SERVER_NAME = "WordTeX_IPC_v1"
 ERROR_ACCESS_DENIED = 5
 ERROR_ALREADY_EXISTS = 183
 
-# `use_last_error` keeps the code of our own call; a separate `GetLastError()` may read a later one
-_kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-_kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_wchar_p]
-_kernel32.CreateMutexW.restype = ctypes.c_void_p
-_kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
-_kernel32.CloseHandle.restype = ctypes.c_int
+if sys.platform == "win32":
+    # `use_last_error` keeps the code of our own call; a separate `GetLastError()` may read a later one
+    _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_wchar_p]
+    _kernel32.CreateMutexW.restype = ctypes.c_void_p
+    _kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    _kernel32.CloseHandle.restype = ctypes.c_int
 
 
 def _acquire_single_instance_mutex() -> tuple[int | None, bool]:
@@ -148,6 +153,11 @@ def _notify_existing_instance() -> bool:
 
 
 def main() -> int:
+    if sys.platform == "linux" and not any(
+        os.environ.get(key) for key in ("DISPLAY", "WAYLAND_DISPLAY", "QT_QPA_PLATFORM")
+    ):
+        _show_fatal_startup_dialog("WordTeX", "请在图形桌面启动 WordTeX (X11 / Wayland)。")
+        return 1
     app = QApplication(sys.argv)
     app.setApplicationName("WordTeX")
     log = _EARLY_LOG if _EARLY_LOG is not None else get_logger("main")
@@ -157,6 +167,9 @@ def main() -> int:
     configure_font_fallbacks()
     ensure_bundled_fonts_loaded_in_qt()
     app.setFont(make_ui_font(13))
+
+    if sys.platform == "linux":
+        return run_linux(app, popup="--popup" in sys.argv)
 
     mutex, already_running = _acquire_single_instance_mutex()
     if already_running:

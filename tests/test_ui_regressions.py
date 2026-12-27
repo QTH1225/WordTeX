@@ -392,6 +392,8 @@ class _FakeHook(QObject):
 
 @pytest.fixture
 def tray(monkeypatch):
+    if sys.platform != "win32":
+        pytest.skip("Windows tray and hook")
     from wordtex.ui import tray_app
 
     monkeypatch.setattr(tray_app, "WordKeyboardHook", _FakeHook)
@@ -491,6 +493,7 @@ def test_failed_favourite_save_is_reported(make_popup, monkeypatch):
     assert "未能保存" in popup.hint_lbl.text()
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows working set")
 def test_trim_process_working_set_is_accepted_by_windows():
     assert win11_dwm.trim_process_working_set() is True
 

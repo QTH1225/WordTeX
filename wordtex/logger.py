@@ -169,6 +169,8 @@ _SHIELD_REDACT_RE = re.compile(
 
 def _redact_user(text: str) -> str:
     """Hide the user folder and the user name, whatever slashes or upper / lower case they appear in."""
+    if sys.platform == "linux":
+        text = text.replace(str(Path.home()) + "/", "$HOME/")
     home = os.environ.get("USERPROFILE", "").strip().rstrip("\\/")
     parts = [p for p in re.split(r"[\\/]+", home) if p]
     if len(parts) > 1:
@@ -253,8 +255,10 @@ def format_diagnostic_report(
     if host_name:
         lines.append(f"Active Host: {host_name}")
     if isinstance(diag, dict):
-        lines.append(f"XSL Available: {diag.get('xsl_ok')}")
-        lines.append(f"UIPI OK: {diag.get('uipi_ok')}")
+        if "xsl_ok" in diag:
+            lines.append(f"XSL Available: {diag.get('xsl_ok')}")
+        if "uipi_ok" in diag:
+            lines.append(f"UIPI OK: {diag.get('uipi_ok')}")
         if "self_elevated" in diag:
             lines.append(f"Self Elevated: {diag.get('self_elevated')}")
         if "word_elevated" in diag:
