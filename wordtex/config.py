@@ -599,9 +599,16 @@ def detect_installed_math_fonts(force_refresh: bool = False) -> List[str]:
             continue
         try:
             for p in d.iterdir():
+                if p.suffix.lower() not in {".otf", ".ttf", ".ttc", ".otc"}:
+                    continue
                 canonical = _match_canonical_math_font(p.stem)
-                if canonical and canonical not in found:
-                    found.append(canonical)
+                if not canonical or canonical in found:
+                    continue
+                try:
+                    if p.is_file():
+                        found.append(canonical)
+                except OSError:
+                    continue
         except OSError:
             continue
 
@@ -1676,10 +1683,18 @@ def migrate_config_data(
             return False, f"为避免覆盖原有数据，请选择直接加载该目录中的已有配置，或重启 WordTeX：{dest}", old_dir
         if not adopting and any(_path_key(old_dir / name) in _BLOCKED_FILES for name in CONFIG_DATA_FILES):
             return False, "本次启动时未能读取现有配置，请重启 WordTeX 后再迁移。", old_dir
+        # Never move files we haven't loaded. The dialog retries unsaved defaults after a move.
+        has_source = not state.block_reason and old_dir.is_dir()
+        source_files = set(CONFIG_DATA_FILES) if has_source else set()
+        if has_source and not adopting:
+            for name in CONFIG_DATA_FILES:
+                if _path_key(state.path / name) in _ABSENT_FILES:
+                    if (old_dir / name).exists():
+                        return False, f"{name} 在启动后才同步到原目录，请重启 WordTeX 加载后再迁移。", old_dir
+                    source_files.discard(name)  # A sync can also finish during the copy.
     except OSError as exc:
         return False, f"迁移配置数据失败：{exc}", old_dir
 
-    has_source = not state.block_reason and old_dir.is_dir()
     copied_files: List[str] = []
     originals: Dict[str, Optional[bytes]] = {}
     backups: List[str] = []
@@ -1693,7 +1708,7 @@ def migrate_config_data(
                 if bak is None:
                     raise OSError(f"无法备份目标目录中已有的 {name}")
                 backups.append(bak.name)
-            incoming = _read_bytes_with_retry(old_dir / name) if has_source else None
+            incoming = _read_bytes_with_retry(old_dir / name) if name in source_files else None
             if incoming is not None:
                 originals[name] = existing
                 _atomic_write_bytes(dest / name, incoming)

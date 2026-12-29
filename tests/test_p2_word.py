@@ -237,7 +237,7 @@ def test_export_marks_unreadable_equations_with_placeholder_and_warns(bridge, mo
 
     def _partial_extract(d, om):
         if om.Range.Text == "y":
-            return ""
+            return "", False
         return real_extract(d, om)
 
     monkeypatch.setattr(bridge, "_extract_omath_latex", _partial_extract)

@@ -123,7 +123,7 @@ Download release assets from [GitHub Releases](https://github.com/QTH1225/WordTe
 | Selected text in box | `/`、`{`、`(`、`[` | Wrap selection in `\frac{selection}{}` or matching delimiters |
 | Paste in box | `Ctrl + V` | Automatically convert 2D Excel / MATLAB tabular data into a `bmatrix` |
 | Dynamic shorthands & macros | `\bmat34`、`\biden3`、`\smat22`、`\aa`、`\sr` | Generate arbitrary-size matrices/identities/small matrices; expand shorthand macros into standard LaTeX |
-| Domain syntax | `\SI{9.8}{m/s^2}`、`\ce{H2O}` | Upright SI units and chemical equations |
+| Domain syntax | `\SI{9.8}{m/s^2}`, `\unit{\square\N\per\m}`, `\ce{H2O}` | In the second example, `\N` means newtons and the result is N²/m. Custom macros with digits such as `\m2` and macros inside formatting groups such as `\mathrm{...}` expand normally. |
 | Favorites / draft / history | `Ctrl + D` / `\fav`, `Ctrl + Z`, `Alt + ↑/↓` | Pin favorite formulas, recover discarded drafts, browse the last 30 formulas |
 | Copy / cancel | `Ctrl + Shift + C` / `Esc` | Copy as standard `$...$` / `$$...$$` LaTeX, or dismiss popup and restore focus |
 | **Insert** | **`Enter`** / **`Ctrl + Enter`** / **`Ctrl + Shift + Enter`** | Insert **inline** (`\textstyle`), **centered display** (`\displaystyle`), or **numbered equation** (`(1)`, `(1-1)`, etc.) |
@@ -134,6 +134,8 @@ Download release assets from [GitHub Releases](https://github.com/QTH1225/WordTe
 
 | Issue | Solution |
 | --- | --- |
+| Migration stops because a file synced after startup | Wait for syncing to finish, restart WordTeX, then check your macros and favorites before migrating again. The synced files stay in the original folder. |
+| Copying a selection warns about unreadable edits | The exported LaTeX may omit parts added in Word. Compare it with the original document, which remains unchanged. |
 | Word warns that equations will be converted to images on save | The document is being saved in the legacy `.doc` format, which does not support native equations. Click **Cancel**, then use **File → Save As** and choose **Word Document (\*.docx)**. |
 | Error saying Python was not found | You launched a source checkout. Regular users should download `Setup.exe` from the [releases page](https://github.com/QTH1225/WordTeX/releases/latest) instead. |
 | Pressing `\` does not open the popup | Check that WordTeX is not paused in the tray; the hook only fires inside the document body canvas (`_WwG`). If Word runs as Administrator, WordTeX must run with the same elevation. |

@@ -495,7 +495,7 @@ class SettingsDialog(
         Returns whether everything, including the macros, was accepted and written."""
         if self._loading_ui:
             return False
-        problems = self._macro_row_problems()
+        macros, cats, problems = self._read_macro_rows()
         self._mark_macro_problems(problems)
         macro_error = problems[0][1] if problems else ""
 
@@ -514,8 +514,7 @@ class SettingsDialog(
         self.config.auto_pair_braces = self.sw_autopair.isChecked()
         self.config.auto_check_updates = self.sw_auto_update.isChecked()
         if not problems:
-            macros, cats, _err = self._collect_table_macros_with_categories()
-            self.config.custom_macros = macros or {}
+            self.config.custom_macros = macros
             self.config.macro_categories = cats
             self._update_macro_category_counts()
 

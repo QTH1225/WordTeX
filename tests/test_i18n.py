@@ -18,6 +18,7 @@ from wordtex.i18n import (
     STRINGS,
     SUPPORTED_LANGUAGES,
     concise_completion_detail,
+    localize_config_message,
     localize_diag_rows,
     localize_preview_error,
     localize_updater_message,
@@ -449,3 +450,16 @@ def test_word_action_messages_and_newcm_alias():
         en = localize_word_action_message(msg, "en_US")
         assert en and not _CJK_RE.search(en), f"CJK leaked in word action msg: {msg!r} -> {en!r}"
         assert localize_word_action_message(msg, "zh_CN") == msg
+
+
+def test_late_sync_and_incomplete_export_warnings():
+    msg = "usage.json 在启动后才同步到原目录，请重启 WordTeX 加载后再迁移。"
+    assert "Restart WordTeX" in localize_config_message(msg, "en_US")
+    msg = (
+        "已将选区内容（含 3 个公式）复制为 LaTeX / Markdown 文本"
+        "（另有 2 个公式未能导出，已用占位符标记）"
+        "（警告：1 个公式含有在 Word 中新增的无法读取内容，请核对）"
+    )
+    en = localize_word_action_message(msg, "en_US")
+    assert "placeholders for 2" in en and "Check 1" in en
+    assert localize_word_action_message(msg, "zh_CN") == msg

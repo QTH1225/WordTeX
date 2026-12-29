@@ -877,7 +877,7 @@ class EditSessionContext:
 class NumberedLine(NamedTuple):
     """A paragraph holding nothing but one equation and its right-hand number."""
     label: str
-    is_managed: bool  # the number is a `SEQ` field or carries a `_WTXREF_*` bookmark
+    is_managed: bool  # the number is a `SEQ` field
     xref_bookmark: str
     label_start: int
     label_end: int
@@ -1242,8 +1242,8 @@ class WordBridge:
         """Recognize a right-numbered equation line (`\\t <OMath> \\t (1-1)`).
 
         The paragraph may contain nothing else, so prose that merely ends in `(J)` never matches.
-        A typed number needs a digit; it is reported with `is_managed=False` and must be treated
-        as the user's own text. Hidden bookmarks have to be visible (`_hidden_bookmarks`)."""
+        A typed label needs a digit or an existing reference bookmark. Only a SEQ field
+        makes it managed. Hidden bookmarks have to be visible (`_hidden_bookmarks`)."""
         try:
             p_rng = para.Range
             if "\t" not in (p_rng.Text or "") or p_rng.OMaths.Count != 1:
@@ -1275,8 +1275,8 @@ class WordBridge:
                 if re.match(r"\s*SEQ\b", str(fields.Item(i).Code.Text or ""), re.IGNORECASE):
                     has_seq = True
                     break
-            is_managed = bool(xref_bm) or has_seq
-            if not is_managed and not re.search(r"\d", label):
+            # Referencing a typed label also creates a bookmark. It remains user text.
+            if not (xref_bm or has_seq) and not re.search(r"\d", label):
                 return None
             if not xref_bm:
                 # The number runs from its opening bracket to the paragraph mark, fields included
@@ -1284,14 +1284,13 @@ class WordBridge:
                 if not WordBridge._exec_word_find(opening, label[0]):
                     return None
                 label_start, label_end = int(opening.Start), int(tail_rng.End)
-            return NumberedLine(label, is_managed, xref_bm, label_start, label_end)
+            return NumberedLine(label, has_seq, xref_bm, label_start, label_end)
         except Exception:
             _log.debug("Could not inspect a paragraph for an equation number", exc_info=True)
             return None
 
-    def _extract_omath_latex(self, doc, omath) -> str:
-        """Recover 100% lossless LaTeX for a Word `OMath` object (checking `_WTX_*` bookmark
-        variables first, then `<w:sdt>` / OpenXML metadata, then `omml_to_latex_fallback`)."""
+    def _extract_omath_latex(self, doc, omath) -> Tuple[str, bool]:
+        """Return (LaTeX, complete), including the bookmark's manual-edit status."""
         om_rng = omath.Range
         try:
             bms = om_rng.Bookmarks
@@ -1299,21 +1298,20 @@ class WordBridge:
                 bm = bms.Item(b_i)
                 if str(bm.Name or "").startswith(WTX_BOOKMARK_PREFIX):
                     val, complete = self._latex_from_bookmark(doc, bm, om_rng)
-                    if not complete:
-                        _log.warning("Exported an equation without the part added in Word")
                     if val:
-                        return val
+                        return val, complete
         except Exception:
             pass
         try:
             xml = om_rng.WordOpenXML
-            return (
+            latex = (
                 OMMLEngine.extract_latex_from_openxml(xml)
                 or self.engine.omml_to_latex_fallback(xml)
                 or ""
             ).strip()
+            return latex, bool(latex)
         except Exception:
-            return ""
+            return "", False
 
     def inspect_equation_for_reedit(self, target_doc=None) -> Optional[EditSessionContext]:
         """Check if the Word cursor is inside or adjacent to an equation.
@@ -2461,10 +2459,11 @@ class WordBridge:
                 bookmark, label_rng = self._resolve_xref_target(doc, str(xref_bookmark_name))
             label_start, label_end = int(label_rng.Start), int(label_rng.End)
             if (
-                story == WD_MAIN_TEXT_STORY
-                and _story_type(label_rng) == WD_MAIN_TEXT_STORY
+                story == _story_type(label_rng)
                 and int(sel.Start) < label_end
                 and int(sel.End) > label_start
+                # Unlinked text frames have independent offsets even within one document.
+                and (story != WD_TEXT_FRAME_STORY or sel.Range.InStory(label_rng))
             ):
                 raise BridgeError("光标或选区位于被引用的编号上，请移到别处后再插入引用")
             edit = _DocEdit(app, doc, sel.Range, "WordTeX 插入公式交叉引用").open()
@@ -2813,7 +2812,15 @@ class WordBridge:
         para_lines: List[str] = []
         eq_total = 0
         skipped_eq = 0
+        incomplete_eq = 0
         placeholder = "[公式导出失败]"
+
+        def _extract(omath) -> str:
+            nonlocal incomplete_eq
+            latex, complete = self._extract_omath_latex(doc, omath)
+            if latex and not complete:
+                incomplete_eq += 1
+            return latex
 
         for p_idx in range(1, paras.Count + 1):
             para = paras.Item(p_idx)
@@ -2828,7 +2835,7 @@ class WordBridge:
             if number is not None:
                 om = para.Range.OMaths.Item(1)
                 if p_s <= int(om.Range.Start) and p_e >= int(om.Range.End):
-                    eq_tex = self._extract_omath_latex(doc, om)
+                    eq_tex = _extract(om)
                     if eq_tex:
                         tag_val = number.label.strip("()[]")
                         tag_part = f" \\tag{{{tag_val}}}" if tag_val else ""
@@ -2855,7 +2862,7 @@ class WordBridge:
                 lead_txt = self._clean_word_plain_text(_sub_range(anchor, p_s, om0_s).Text or "").strip() if om0_s > p_s else ""
                 tail_txt = self._clean_word_plain_text(_sub_range(anchor, om0_e, p_e).Text or "").strip() if p_e > om0_e else ""
                 if not lead_txt and not tail_txt and om0.Type == WD_OMATH_DISPLAY:
-                    eq_tex = self._extract_omath_latex(doc, om0)
+                    eq_tex = _extract(om0)
                     if eq_tex:
                         para_lines.append(f"$$\n{eq_tex}\n$$")
                         eq_total += 1
@@ -2871,7 +2878,7 @@ class WordBridge:
                 om_e = min(p_e, int(om.Range.End))
                 if om_s > cur:
                     seg_parts.append(self._clean_word_plain_text(_sub_range(anchor, cur, om_s).Text or ""))
-                eq_tex = self._extract_omath_latex(doc, om)
+                eq_tex = _extract(om)
                 if eq_tex:
                     seg_parts.append(f"${eq_tex}$")
                     eq_total += 1
@@ -2887,6 +2894,8 @@ class WordBridge:
         if not exported:
             return False, f"当前{scope_label}内没有可导出的文本或公式内容", "", 0
         skip_note = f"（另有 {skipped_eq} 个公式未能导出，已用占位符标记）" if skipped_eq else ""
+        if incomplete_eq:
+            skip_note += f"（警告：{incomplete_eq} 个公式含有在 Word 中新增的无法读取内容，请核对）"
         return _deliver(f"已将{scope_label}内容（含 {eq_total} 个公式）复制为 LaTeX / Markdown 文本{skip_note}", exported, eq_total)
 
     @staticmethod

@@ -301,6 +301,20 @@ def _compute_edit_interval(old_text: str, new_text: str, cursor_after: int) -> T
     return p, old_end, delta
 
 
+def _python_index(text: str, qt_pos: int) -> int:
+    """Convert Qt's UTF-16 position to the code point index used by snippets and regexes."""
+    if qt_pos <= 0 or text.isascii():
+        return qt_pos
+    prefix = text.encode("utf-16-le", "surrogatepass")[:qt_pos * 2]
+    return len(prefix.decode("utf-16-le", "surrogatepass"))
+
+
+def _qt_position(text: str, index: int) -> int:
+    if text.isascii():
+        return index
+    return len(text[:index].encode("utf-16-le", "surrogatepass")) // 2
+
+
 class SnippetLineEdit(QLineEdit):
     """Single-line LaTeX code input supporting nested VS Code autocomplete & structural Tab navigation."""
 
@@ -336,6 +350,18 @@ class SnippetLineEdit(QLineEdit):
         self.cursorPositionChanged.connect(self._on_cursor_moved)
         self.textChanged.connect(lambda _t: self.update())
 
+    def cursor_index(self) -> int:
+        """Cursor position in Python string indices, like get_active_backslash_token()."""
+        return _python_index(self.text(), self.cursorPosition())
+
+    def _set_cursor_index(self, index: int) -> None:
+        self.setCursorPosition(_qt_position(self.text(), index))
+
+    def _select_range(self, start: int, length: int) -> None:
+        text = self.text()
+        qt_start = _qt_position(text, start)
+        self.setSelection(qt_start, _qt_position(text, start + length) - qt_start)
+
     def set_brace_highlight_color(self, hex_color: str) -> None:
         col = QColor(hex_color)
         if col.isValid():
@@ -343,7 +369,7 @@ class SnippetLineEdit(QLineEdit):
             self.update()
 
     def matched_bracket_pair(self) -> Optional[Tuple[int, int]]:
-        return find_matched_bracket_pair(self.text(), self.cursorPosition())
+        return find_matched_bracket_pair(self.text(), self.cursor_index())
 
     def paintEvent(self, event: QPaintEvent) -> None:
         super().paintEvent(event)
@@ -353,7 +379,7 @@ class SnippetLineEdit(QLineEdit):
         if pair is None:
             return
         txt = self.text()
-        cpos = self.cursorPosition()
+        cpos = self.cursor_index()
         cr = self.cursorRect()
         caret_x = float(cr.center().x())
         fm = QFontMetricsF(self.font())
@@ -425,7 +451,7 @@ class SnippetLineEdit(QLineEdit):
         if select_all and initial_text:
             self.selectAll()
         else:
-            self.setCursorPosition(len(initial_text))
+            self._set_cursor_index(len(initial_text))
         self._internal_change = False
         self._disable_win32_ime()
         self._emit_tabstop_hint()
@@ -436,17 +462,17 @@ class SnippetLineEdit(QLineEdit):
         so nudge it one character and back (callers hold `_internal_change`)."""
         if not self.text():
             return
-        pos = self.cursorPosition()
-        self.setCursorPosition(pos - 1 if pos > 0 else 1)
-        self.setCursorPosition(pos)
+        pos = self.cursor_index()
+        self._set_cursor_index(pos - 1 if pos > 0 else 1)
+        self._set_cursor_index(pos)
 
     def _replace_range(self, start: int, end: int, replacement: str) -> None:
         """Replace `[start:end]` as one undoable step (`setText` would wipe the undo stack).
         Callers hold `_internal_change` and reposition the cursor / tabstops afterwards."""
-        self.setCursorPosition(end)
+        self._set_cursor_index(end)
         self._separate_undo_step()
         if end > start:
-            self.setSelection(start, end - start)
+            self._select_range(start, end - start)
         self.insert(replacement)
         self._separate_undo_step()
         self._prev_text = self.text()
@@ -495,7 +521,7 @@ class SnippetLineEdit(QLineEdit):
         self._tabstops.clear()
         self._active_stop_idx = -1
         self._replace_range(0, len(self.text()), chosen)
-        self.setCursorPosition(len(chosen))
+        self._set_cursor_index(len(chosen))
         self._internal_change = False
         self._emit_tabstop_hint()
         self._clear_backslash_query()
@@ -601,9 +627,9 @@ class SnippetLineEdit(QLineEdit):
                 self._active_stop_idx = -1
 
         if target_len > 0:
-            self.setSelection(target_pos, target_len)
+            self._select_range(target_pos, target_len)
         else:
-            self.setCursorPosition(target_pos)
+            self._set_cursor_index(target_pos)
         self._internal_change = False
         self._emit_tabstop_hint()
         self._clear_backslash_query()
@@ -615,7 +641,7 @@ class SnippetLineEdit(QLineEdit):
         txt = self.text()
         if not txt:
             return None
-        cpos = self.cursorPosition()
+        cpos = self.cursor_index()
         spans = _parse_group_spans(txt)
 
         if forward:
@@ -692,7 +718,7 @@ class SnippetLineEdit(QLineEdit):
                 if nxt < len(self._tabstops):
                     # Update current stop's position before leaving so Shift+Tab returns accurately
                     if 0 <= self._active_stop_idx < len(self._tabstops):
-                        self._tabstops[self._active_stop_idx].pos = self.cursorPosition()
+                        self._tabstops[self._active_stop_idx].pos = self.cursor_index()
                         self._tabstops[self._active_stop_idx].length = 0
 
                     self._active_stop_idx = nxt
@@ -700,9 +726,9 @@ class SnippetLineEdit(QLineEdit):
                     pos = max(0, min(len(self.text()), stop.pos))
                     self._internal_change = True
                     if stop.length > 0 and pos + stop.length <= len(self.text()):
-                        self.setSelection(pos, stop.length)
+                        self._select_range(pos, stop.length)
                     else:
-                        self.setCursorPosition(pos)
+                        self._set_cursor_index(pos)
                     self._internal_change = False
 
                     if (stop.is_final_exit or stop.index == 0) and nxt == len(self._tabstops) - 1:
@@ -718,12 +744,12 @@ class SnippetLineEdit(QLineEdit):
             else:
                 prev = self._active_stop_idx - 1
                 if prev >= 0:
-                    self._tabstops[self._active_stop_idx].pos = self.cursorPosition()
+                    self._tabstops[self._active_stop_idx].pos = self.cursor_index()
                     self._tabstops[self._active_stop_idx].length = 0
                     self._active_stop_idx = prev
                     pos = max(0, min(len(self.text()), self._tabstops[prev].pos))
                     self._internal_change = True
-                    self.setCursorPosition(pos)
+                    self._set_cursor_index(pos)
                     self._internal_change = False
                     self._emit_tabstop_hint()
                     self._update_backslash_query()
@@ -731,7 +757,7 @@ class SnippetLineEdit(QLineEdit):
 
         target = self._find_structural_jump_target(forward=forward)
         if target is not None:
-            self.setCursorPosition(target)
+            self._set_cursor_index(target)
             return True
         return False
 
@@ -739,7 +765,7 @@ class SnippetLineEdit(QLineEdit):
         """Inspect text left of cursor for an active `\\command` token.
         Returns `(token, start_idx, cursor_idx)` or `("", -1, -1)`."""
         txt = self.text()
-        cpos = self.cursorPosition()
+        cpos = self.cursor_index()
         prefix = txt[:cpos]
         m_ref = _XREF_TOKEN_RE.search(prefix)
         if m_ref:
@@ -767,13 +793,13 @@ class SnippetLineEdit(QLineEdit):
             if self._tabstops:
                 self.clear_tabstops()
             token, tok_start, tok_end = self.get_active_backslash_token()
-            if token and self.selectedText() == token and self.selectionStart() == tok_start:
+            if token and self.selectedText() == token and _python_index(new_text, self.selectionStart()) == tok_start:
                 # Undoing a completion re-selects the typed prefix; the next key must extend it.
                 self._internal_change = True
-                self.setCursorPosition(tok_end)
+                self._set_cursor_index(tok_end)
                 self._internal_change = False
 
-        cpos = self.cursorPosition()
+        cpos = self.cursor_index()
         change_start, old_change_end, delta = _compute_edit_interval(self._prev_text, new_text, cpos)
 
         if self._tabstops:
@@ -829,7 +855,7 @@ class SnippetLineEdit(QLineEdit):
         self.update()
         if self._internal_change:
             return
-        self._sync_active_stop_to_cursor(new_pos)
+        self._sync_active_stop_to_cursor(_python_index(self.text(), new_pos))
         self._update_backslash_query()
 
     def _update_backslash_query(self) -> None:
@@ -915,7 +941,7 @@ class SnippetLineEdit(QLineEdit):
 
         # 4a. Selection Surround & `/` Fraction Builder (`a+b` + `/` -> `\frac{a+b}{|}`)
         if self.auto_pair_braces and self.hasSelectedText() and not (mods & (Qt.ControlModifier | Qt.AltModifier)):
-            sel_start = self.selectionStart()
+            sel_start = _python_index(self.text(), self.selectionStart())
             sel_txt = self.selectedText()
             sel_end = sel_start + len(sel_txt)
 
@@ -927,7 +953,7 @@ class SnippetLineEdit(QLineEdit):
                 self._untouched_since_open = False
                 self._replace_range(sel_start, sel_end, wrapped)
                 new_cpos = sel_start + len(wrapped)
-                self.setCursorPosition(new_cpos)
+                self._set_cursor_index(new_cpos)
                 if self._tabstops:
                     for idx, stop in enumerate(self._tabstops):
                         if idx == self._active_stop_idx:
@@ -958,7 +984,7 @@ class SnippetLineEdit(QLineEdit):
         # 4b. Smart brace auto-pairing `{` -> `{}` and step-over `}` (skip when escaped `\{` / `\}`)
         if self.auto_pair_braces and not self.hasSelectedText():
             txt = self.text()
-            cpos = self.cursorPosition()
+            cpos = self.cursor_index()
             is_escaped = _is_char_escaped(txt, cpos)
 
             if ch == "{" and not is_escaped:
@@ -966,10 +992,10 @@ class SnippetLineEdit(QLineEdit):
                 self._separate_undo_step()  # so one undo removes `{}` but keeps earlier typing
                 self._internal_change = False
                 super().keyPressEvent(event)
-                p = self.cursorPosition()
+                p = self.cursor_index()
                 self._internal_change = True
                 self.insert("}")
-                self.setCursorPosition(p)
+                self._set_cursor_index(p)
                 if self._tabstops:
                     for idx, stop in enumerate(self._tabstops):
                         if idx != self._active_stop_idx and stop.pos >= p:
@@ -979,7 +1005,7 @@ class SnippetLineEdit(QLineEdit):
                 return
 
             if ch == "}" and not is_escaped and cpos < len(txt) and txt[cpos] == "}":
-                self.setCursorPosition(cpos + 1)
+                self._set_cursor_index(cpos + 1)
                 event.accept()
                 return
 
@@ -994,7 +1020,7 @@ class SnippetLineEdit(QLineEdit):
             ):
                 self._internal_change = True
                 self._replace_range(cpos - 1, cpos + 1, "")
-                self.setCursorPosition(cpos - 1)
+                self._set_cursor_index(cpos - 1)
                 if self._tabstops:
                     for idx, stop in enumerate(self._tabstops):
                         if idx == self._active_stop_idx:

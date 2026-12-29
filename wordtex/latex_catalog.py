@@ -786,6 +786,17 @@ _DYN_MATRIX_META = {
 }
 
 
+_DYNAMIC_STEMS = (
+    *(prefix + stem for prefix in _DYN_MATRIX_META for stem in ("mat", "matrix")),
+    "iden", "biden", "piden", "Biden", "cases", "align", "aligned",
+)
+
+
+def is_dynamic_completion_prefix(needle: str) -> bool:
+    """A square shorthand can still gain a column count, e.g. bmat3 -> bmat34 or bmat3x4."""
+    return any(stem.startswith(needle) for stem in _DYNAMIC_STEMS) or bool(_DYN_MATRIX_RE.fullmatch(needle + "1"))
+
+
 def synthesize_dynamic_completions(needle: str) -> List[CompletionItem]:
     """Synthesize on-the-fly dynamic dimension snippets such as `\\bmat34` -> 3×4 bmatrix,
     `\\bmat3` -> 3×3 bmatrix, `\\smat23` -> 2×3 smallmatrix, `\\biden3`, `\\cases3`, or `\\aligned3`."""

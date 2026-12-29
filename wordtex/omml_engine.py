@@ -605,14 +605,59 @@ def _insert_macro_body(body: str, m: re.Match) -> str:
     return f"{body} " if glued else body
 
 
+_SI_ARG_RE = re.compile(r"\\\\|\\(SI|qty|unit)(?![A-Za-z])")
+_SI_TOKEN_RE = re.compile(r"\\([A-Za-z]+|.)")
+_SI_COMMANDS = _SI_UNITS.keys() | _SI_PREFIXES.keys() | {"square", "cubic", "squared", "cubed", "per", "tothe"}
+_SI_FORMAT_GROUPS = {"mathrm", "text", "mathbf"}
+_STEM_EXPANSION_PASSES = 4
+
+
+def si_unit_command_spans(s: str) -> set[tuple[int, int]]:
+    """Protect exact SI commands, not longer macros sharing the same prefix."""
+    spans: set[tuple[int, int]] = set()
+    _collect_si_commands(s, 0, len(s), spans, _STEM_EXPANSION_PASSES)
+    return spans
+
+
+def _collect_si_commands(s: str, pos: int, end: int, spans: set[tuple[int, int]], passes: int) -> None:
+    while m := _SI_ARG_RE.search(s, pos, end):
+        pos = m.end()
+        if not m.group(1):
+            continue
+        opt = extract_group(s, pos, "[]")
+        if opt:
+            pos = opt[1]
+        if m.group(1) != "unit":
+            value = extract_group(s, pos)
+            if not value:
+                continue
+            pos = value[1]
+        unit = extract_group(s, pos)
+        if unit:
+            while token := _SI_TOKEN_RE.search(s, pos, unit[1]):
+                pos = token.end()
+                name = token.group(1)
+                if name in _SI_COMMANDS:
+                    spans.add(token.span())
+                elif name in _SI_FORMAT_GROUPS:
+                    # Formatting restores ordinary macros. Only explicit SI calls inside it start a new unit.
+                    group = extract_group(s, pos)
+                    if group:
+                        if passes > 1:
+                            _collect_si_commands(s, pos, group[1], spans, passes - 1)
+                        pos = group[1]
+            pos = unit[1]
+
+
 def _replace_macros(pattern: re.Pattern, s: str, body_of: Callable[[re.Match], Optional[str]]) -> str:
     """Replace the macros in `s` until the result passes the length limit. The rest is then left as written:
     the text is already too long, so `normalize_latex` rejects it with a clear message."""
     size = len(s)
+    unit_commands = si_unit_command_spans(s)
 
     def _sub(m: re.Match) -> str:
         nonlocal size
-        body = body_of(m) if size <= _FORMULA_LENGTH_LIMIT else None
+        body = body_of(m) if size <= _FORMULA_LENGTH_LIMIT and m.span() not in unit_commands else None
         if body is None:
             return m.group(0)
         body = _insert_macro_body(body, m)
@@ -838,9 +883,11 @@ class OMMLEngine:
             elif name == "tothe":
                 pieces.append("^")
             elif name == "per":
+                if pending_power:
+                    raise LatexSyntaxError(_MSG_INCOMPLETE)
                 pieces.append("/")
                 after_unit = False
-            elif name in ("mathrm", "text", "mathbf"):
+            elif name in _SI_FORMAT_GROUPS:
                 grp = extract_group(u, last)
                 if grp is not None:
                     pieces.append(rf"\{name}{{{grp[0]}}}")
@@ -877,7 +924,7 @@ class OMMLEngine:
                     while j < n and u[j].isalpha():
                         j += 1
                     cmd = u[i:j]
-                    if cmd in (r"\mathrm", r"\text", r"\mathbf"):
+                    if cmd[1:] in _SI_FORMAT_GROUPS:
                         grp = extract_group(u, j)
                         if grp is not None:
                             out.append(f"{cmd}{{{grp[0]}}}")
@@ -1185,7 +1232,7 @@ class OMMLEngine:
             return s
 
         cmd_re = re.compile(r"\\(SI|qty|unit|num|ce)(?![A-Za-z])")
-        for _pass in range(4):
+        for _pass in range(_STEM_EXPANSION_PASSES):
             m = cmd_re.search(s)
             if not m:
                 break

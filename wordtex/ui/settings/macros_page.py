@@ -330,27 +330,34 @@ class MacrosPageMixin:
         return "自定义"
 
     def _macro_row_problems(self) -> List[tuple[int, str]]:
-        """Rows that cannot be saved. A completely empty row counts as unused."""
+        return self._read_macro_rows()[2]
+
+    def _read_macro_rows(self) -> tuple[Dict[str, str], Dict[str, str], List[tuple[int, str]]]:
+        """Apply the same validation to instant saves, imports and exports."""
+        macros: Dict[str, str] = {}
+        cats: Dict[str, str] = {}
         problems: List[tuple[int, str]] = []
-        seen: Dict[str, int] = {}
         for r in range(self.tbl_macros.rowCount()):
             k_item, v_item = self.tbl_macros.item(r, 0), self.tbl_macros.item(r, 1)
             k = (k_item.text() if k_item else "").strip()
             v = (v_item.text() if v_item else "").strip()
-            if not k and not v:
+            if not k:
+                if v and not (k_item and k_item.data(Qt.UserRole)):
+                    problems.append((r, self._tr("macros.err_empty_name", row=r + 1)))
                 continue
-            if k and not k.startswith("\\"):
+            if not k.startswith("\\"):
                 problems.append((r, self._tr("macros.err_prefix", cmd=k)))
                 continue
-            if k and not v:
+            if not v:
                 problems.append((r, self._tr("macros.err_empty_exp", cmd=k)))
                 continue
-            if k and k in seen:
+            if k in macros:
                 problems.append((r, self._tr("macros.err_duplicate", cmd=k)))
                 continue
-            if k:
-                seen[k] = r
-        return problems
+            macros[k] = v
+            c_item = self.tbl_macros.item(r, 3)
+            cats[k] = self._canonical_cat_for_item(c_item) if c_item is not None else infer_macro_category(k, v)
+        return macros, cats, problems
 
     def _mark_macro_problems(self, problems: List[tuple[int, str]]) -> None:
         bad = dict(problems)
@@ -389,38 +396,25 @@ class MacrosPageMixin:
     def _on_macro_table_item_changed(self, item: QTableWidgetItem) -> None:
         if self._loading_ui:
             return
-        if item.column() == 1:
-            row = item.row()
-            self._loading_ui = True
-            self.tbl_macros.setItem(row, 2, self._make_preview_table_item(item.text()))
+        row = item.row()
+        self._loading_ui = True
+        try:
+            cmd = self.tbl_macros.item(row, 0)
+            if cmd and cmd.data(Qt.UserRole) and item.column() in (0, 1):
+                cmd.setData(Qt.UserRole, None)
+            if item.column() == 1:
+                self.tbl_macros.setItem(row, 2, self._make_preview_table_item(item.text()))
+                self.tbl_macros.viewport().update()
+        finally:
             self._loading_ui = False
-            self.tbl_macros.viewport().update()
         self._instant_apply_settings(silent_macro_error=True)
 
     def _collect_table_macros_with_categories(
         self,
     ) -> tuple[Optional[Dict[str, str]], Dict[str, str], Optional[str]]:
-        macros: Dict[str, str] = {}
-        cats: Dict[str, str] = {}
-        for r in range(self.tbl_macros.rowCount()):
-            k_item = self.tbl_macros.item(r, 0)
-            v_item = self.tbl_macros.item(r, 1)
-            c_item = self.tbl_macros.item(r, 3)
-            k = (k_item.text() if k_item else "").strip()
-            v = (v_item.text() if v_item else "").strip()
-            if not k and not v:
-                continue
-            if k and not k.startswith("\\"):
-                return None, {}, self._tr("macros.err_prefix", cmd=k)
-            if k and not v:
-                return None, {}, self._tr("macros.err_empty_exp", cmd=k)
-            if not k:
-                continue
-            if k in macros:
-                return None, {}, self._tr("macros.err_duplicate", cmd=k)
-            macros[k] = v
-            raw_cat = self._canonical_cat_for_item(c_item) if c_item is not None else ""
-            cats[k] = raw_cat if raw_cat in MACRO_CATEGORIES else infer_macro_category(k, v)
+        macros, cats, problems = self._read_macro_rows()
+        if problems:
+            return None, {}, problems[0][1]
         return macros, cats, None
 
     def _make_category_table_item(self, category: str) -> QTableWidgetItem:
@@ -491,7 +485,9 @@ class MacrosPageMixin:
         r = self.tbl_macros.rowCount()
         self.tbl_macros.insertRow(r)
         # Keep the command blank and defer persistence until the user edits the row
-        self.tbl_macros.setItem(r, 0, QTableWidgetItem(""))
+        cmd = QTableWidgetItem("")
+        cmd.setData(Qt.UserRole, True)  # Untouched placeholder, cleared on the first name or expansion edit.
+        self.tbl_macros.setItem(r, 0, cmd)
         self.tbl_macros.setItem(r, 1, QTableWidgetItem("\\mathrm{mycmd}"))
         self.tbl_macros.setItem(r, 2, self._make_preview_table_item("\\mathrm{mycmd}"))
         self.tbl_macros.setItem(r, 3, self._make_category_table_item(new_cat))
