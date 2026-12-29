@@ -5,6 +5,7 @@ from __future__ import annotations
 import lxml.etree as ET
 import pytest
 
+from wordtex.config import DEFAULT_MACROS
 from wordtex.latex_catalog import BUILTIN_ITEMS, build_catalog, suggest_closest_command
 from wordtex.omml_engine import LatexSyntaxError, M_NS, OMMLEngine, W_NS, find_mml2omml_xsl
 
@@ -50,6 +51,48 @@ def test_array_preserves_alignments_beyond_first_row(use_fallback_only):
 # ---------------------------------------------------------------------------
 # 2. SI/qty/unit/num optional [...] options and short unit macros
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("use_fallback_only", ENGINE_MODES)
+def test_si_newton_power_with_default_macros(use_fallback_only):
+    for tex in (
+        r"\unit{\square\N}", r"\unit{\square\N\per\m}",
+        r"\unit{\mathrm{\unit{\square\N\per\m}}}",
+        r"\SI{2}{\square\N\per\m}", r"\qty[mode=text]{2}{\square\N\per\m}",
+    ):
+        root = _omml(use_fallback_only, tex, macros=DEFAULT_MACROS)
+        power = root.find(f".//{{{M_NS}}}sSup")
+        assert power is not None
+        assert _text(power.find(f"{{{M_NS}}}e")) == "N"
+        assert _text(power.find(f"{{{M_NS}}}sup")) == "2"
+    assert OMMLEngine.expand_macros(r"\SI{\N}{\N}+\N", DEFAULT_MACROS) == r"\SI{\mathbb{N}}{\N}+\mathbb{N}"
+    with pytest.raises(LatexSyntaxError):
+        _omml(use_fallback_only, r"\unit{\square\per\m}", macros=DEFAULT_MACROS)
+
+
+@pytest.mark.parametrize("use_fallback_only", ENGINE_MODES)
+@pytest.mark.parametrize("unit", ["m", "mV"])
+def test_si_digit_macro_keeps_superscript(use_fallback_only, unit):
+    key = "\\" + unit + "2"
+    macros = {key: "\\" + unit + r"\squared"}
+    root = _omml(use_fallback_only, rf"\unit{{{key}}}", macros=macros)
+    power = root.find(f".//{{{M_NS}}}sSup")
+    assert power is not None
+    assert _text(power.find(f"{{{M_NS}}}e")) == unit
+    assert _text(power.find(f"{{{M_NS}}}sup")) == "2"
+
+
+@pytest.mark.parametrize("use_fallback_only", ENGINE_MODES)
+def test_si_macros_inside_formatted_groups(use_fallback_only):
+    macros = {**DEFAULT_MACROS, r"\m": "m"}
+    tex = r"\SI{2}{\mathrm{\N}\per\m}"
+    assert OMMLEngine.expand_macros(tex, macros) == r"\SI{2}{\mathrm{\mathbb{N}}\per\m}"
+    assert "m" in _text(_omml(use_fallback_only, tex, macros=macros))
+    for group in ("mathrm", "mathbf", "text"):
+        formatted = rf"\unit{{\{group}{{\m}}}}"
+        literal = rf"\unit{{\{group}{{m}}}}"
+        assert OMMLEngine.expand_macros(formatted, macros) == literal
+        assert _text(_omml(use_fallback_only, formatted, macros=macros)) == _text(_omml(use_fallback_only, literal))
 
 
 @pytest.mark.parametrize("use_fallback_only", ENGINE_MODES)

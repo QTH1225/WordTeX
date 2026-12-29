@@ -146,6 +146,7 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "macros.col_preview": "预览",
         "macros.col_cat": "分类 (双击修改)",
         "macros.err_prefix": "自定义宏名 `{cmd}` 必须以反斜杠 `\\` 开头。",
+        "macros.err_empty_name": "第 {row} 行已填写展开内容，请补全宏名。",
         "macros.err_empty_exp": "自定义宏 `{cmd}` 的展开内容不能为空。",
         "macros.err_duplicate": "自定义宏名 `{cmd}` 重复，请修改或删除重复行。",
         "macros.dlg_fmt_title": "宏格式提示",
@@ -429,6 +430,7 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "macros.col_preview": "Preview",
         "macros.col_cat": "Category (dbl-click)",
         "macros.err_prefix": "Macro name `{cmd}` must start with a backslash `\\`.",
+        "macros.err_empty_name": "Row {row} has an expansion but no macro name.",
         "macros.err_empty_exp": "Expansion for macro `{cmd}` cannot be empty.",
         "macros.err_duplicate": "Duplicate macro name `{cmd}`. Rename or delete the duplicate row.",
         "macros.dlg_fmt_title": "Macro Format",
@@ -1034,13 +1036,17 @@ def localize_font_message(msg: str, lang: str = DEFAULT_LANGUAGE) -> str:
 
 
 def localize_config_message(msg: str, lang: str = DEFAULT_LANGUAGE) -> str:
-    """Translate ``WordTeXConfig.load_warning()`` lines for English UI."""
+    """Translate configuration and migration warnings for English UI."""
     text = (msg or "").strip()
     if not text or normalize_language(lang) != "en_US":
         return text
     out_lines: List[str] = []
     for line in text.splitlines():
         s = line.strip()
+        m_sync = re.match(r"^(\w+\.json) 在启动后才同步到原目录", s)
+        if m_sync:
+            out_lines.append(f"{m_sync.group(1)} synced after startup. Restart WordTeX to load it before migrating.")
+            continue
         m_ro = re.match(r"^自定义配置目录不可写：(.+?)。可以读取现有配置，但更改无法保存。$", s)
         if m_ro:
             out_lines.append(f"Custom config directory is read-only: {m_ro.group(1)}. Existing settings can be read, but changes cannot be saved.")
@@ -1070,6 +1076,7 @@ def localize_config_message(msg: str, lang: str = DEFAULT_LANGUAGE) -> str:
 
 
 _WORD_SCOPE_EN: Dict[str, str] = {
+    "当前段落": "current paragraph",
     "选中文本": "selection",
     "选区": "selection",
     "选中": "selection",
@@ -1127,10 +1134,19 @@ def localize_word_action_message(msg: str, lang: str = DEFAULT_LANGUAGE) -> str:
         scope = _WORD_SCOPE_EN.get(m_no_exp.group(1), m_no_exp.group(1))
         return f"No text or equations to export in the {scope}."
 
-    m_exp = re.match(r"^已将(.+?)内容（含 (\d+) 个公式）复制为 LaTeX / Markdown 文本$", text)
+    m_exp = re.match(
+        r"^已将(.+?)内容（含 (\d+) 个公式）复制为 LaTeX / Markdown 文本"
+        r"(?:（另有 (\d+) 个公式未能导出，已用占位符标记）)?"
+        r"(?:（警告：(\d+) 个公式含有在 Word 中新增的无法读取内容，请核对）)?$", text
+    )
     if m_exp:
         scope = _WORD_SCOPE_EN.get(m_exp.group(1), m_exp.group(1))
-        return f"Copied {scope} ({m_exp.group(2)} equation(s)) as LaTeX / Markdown."
+        result = f"Copied {scope} ({m_exp.group(2)} equation(s)) as LaTeX / Markdown."
+        if m_exp.group(3):
+            result += f" Used placeholders for {m_exp.group(3)} equation(s) that could not be exported."
+        if m_exp.group(4):
+            result += f" Warning: Check {m_exp.group(4)} equation(s) with unreadable edits made in Word."
+        return result
 
     m_unify_ok = re.match(r"^已将文档中全部 (\d+) 个公式统一设置为 (.+)$", text)
     if m_unify_ok:

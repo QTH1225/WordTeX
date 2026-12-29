@@ -213,6 +213,27 @@ def test_add_macro_row_defers_persist_and_highlights_problems_inline(make_dialog
     assert dlg.tbl_macros.item(before_rows, 1).background().color().isValid()
 
 
+@pytest.mark.parametrize("lang, hint", [("zh_CN", "宏名"), ("en_US", "name")])
+def test_missing_macro_name_keeps_saved_table(make_dialog, lang, hint):
+    original = {r"\aa": r"\alpha"}
+    cfg = WordTeXConfig(language=lang, custom_macros=dict(original))
+    dlg = make_dialog(cfg)
+    dlg.tbl_macros.item(0, 0).setText("")
+    assert cfg.custom_macros == original
+    assert WordTeXConfig.load().custom_macros == original
+    assert hint in dlg.tbl_macros.item(0, 0).toolTip()
+    assert dlg._collect_table_macros_with_categories()[0] is None
+
+    dlg.tbl_macros.item(0, 0).setText(r"\aa")
+    dlg._add_macro_row()
+    assert not dlg._macro_row_problems()
+    dlg.tbl_macros.item(1, 1).setText(r"\beta")
+    assert hint in dict(dlg._macro_row_problems())[1]
+    dlg.tbl_macros.item(1, 0).setText(r"\bb")
+    assert not dlg._macro_row_problems()
+    assert cfg.custom_macros == {**original, r"\bb": r"\beta"}
+
+
 def test_diagnostics_warning_banner_and_enriched_report(make_dialog, monkeypatch):
     warn_zh = "自定义配置目录不可写：C:\\Users\\info\\cfg。可以读取现有配置，但更改无法保存。"
     assert not _CJK_RE.search(localize_config_message(warn_zh, "en_US"))

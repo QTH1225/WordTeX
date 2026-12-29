@@ -295,7 +295,7 @@ class DiagnosticsPageMixin:
             remove_old_files=not adopt_existing,
         )
         if not ok:
-            QMessageBox.warning(self, error_title, msg)
+            QMessageBox.warning(self, error_title, localize_config_message(msg, self._lang))
             return
 
         problem = ""

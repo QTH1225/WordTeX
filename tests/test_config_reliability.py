@@ -223,6 +223,30 @@ def test_files_synced_after_start_are_not_overwritten(custom):
     assert _snapshot(custom) == real
 
 
+@pytest.mark.parametrize("name", config.CONFIG_DATA_FILES)
+def test_migration_refuses_files_synced_after_start(app, custom, tmp_path, name):
+    target = custom / name
+    data = target.read_bytes()
+    target.unlink()
+    cfg, store = WordTeXConfig.load(), WordTeXUsageStore.load()
+    target.write_bytes(data)
+    before = _snapshot(custom)
+    pointer = (app / "data_location.json").read_bytes()
+    dest = tmp_path / "new"
+    dest.mkdir()
+
+    ok, msg, active = migrate_config_data(dest)
+
+    assert not ok and name in msg and active == custom
+    assert (app / "data_location.json").read_bytes() == pointer
+    assert _snapshot(custom) == before and not list(dest.iterdir())
+    if name == "config.json":
+        with pytest.raises(ConfigWriteBlockedError):
+            cfg.save()
+    else:
+        assert store.save() is False
+
+
 def test_empty_custom_dir_can_still_be_initialised(custom):
     for p in list(custom.iterdir()):
         p.unlink()

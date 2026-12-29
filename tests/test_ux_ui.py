@@ -65,6 +65,65 @@ def make_popup():
         popup.deleteLater()
 
 
+def test_unit_commands_survive_auto_macro_expansion(make_popup):
+    popup = make_popup()
+    popup.summon(200, 180, initial_text="\\", opened_via_backslash=True)
+    _type_chars(popup.editor, r"unit{\square\N\per\m}+\N+")
+    assert popup.editor.text() == r"\unit{\square\N\per\m}+\mathbb{N}+"
+
+
+def test_unit_macro_boundaries_in_editor(make_popup):
+    popup = make_popup(WordTeXConfig(custom_macros={r"\m2": r"\metre\squared", r"\m": "m"}))
+    popup.summon(200, 180, initial_text="\\", opened_via_backslash=True)
+    _type_chars(popup.editor, r"unit{\m2\per\m}+\unit{\mathrm{\m}}")
+    assert popup.editor.text() == r"\unit{\metre\squared\per\m}+\unit{\mathrm{m}}"
+
+
+def test_unit_separator_inserted_inside_existing_command(make_popup):
+    popup = make_popup(WordTeXConfig(custom_macros={r"\m": r"\minute"}))
+    popup.summon(200, 180, initial_text=r"\unit{\mV}", opened_via_backslash=False)
+    popup.editor.setCursorPosition(len(r"\unit{\m"))
+    _type_chars(popup.editor, "\\")
+    assert popup.editor.text() == r"\unit{\m\V}"
+
+
+@pytest.mark.parametrize("initial,expected", [
+    (r"\int\nolimits", r"\int\nolimits_{}^{} "),
+    (r"\sum\limits", r"\sum\limits_{}^{} "),
+    (r"\limits", r"\sum\limits_{}^{} "),
+    (r"\bigl(x\bigr", r"\bigl(x\bigr)"),
+    (r"\Bigl[x\Bigr", r"\Bigl[x\Bigr]"),
+    (r"\bigl[\bigl(x\bigr)\bigr", r"\bigl[\bigl(x\bigr)\bigr]"),
+    (r"\left(x\middle", r"\left(x\middle|"),
+])
+def test_modifier_completion_preserves_context(make_popup, initial, expected):
+    popup = make_popup()
+    popup.summon(200, 180, initial_text=initial[:-1], opened_via_backslash=False)
+    _type_chars(popup.editor, initial[-1])
+    _send_key(popup.editor, Qt.Key_Tab, "\t")
+    assert popup.editor.text() == expected
+
+
+@pytest.mark.parametrize("macro,command,env", [
+    (r"\bid", "biden3", "bmatrix"),
+    (r"\smat", "smat22", "smallmatrix"),
+    (r"\bmat3", "bmat34", "bmatrix"),
+    (r"\piden", "piden2", "pmatrix"),
+    (r"\Bide", "Biden2", "Bmatrix"),
+])
+def test_dynamic_completion_takes_precedence_over_short_macro(make_popup, macro, command, env):
+    popup = make_popup(WordTeXConfig(custom_macros={macro: r"\alpha"}))
+    popup.summon(200, 180, initial_text="\\", opened_via_backslash=True)
+    _type_chars(popup.editor, command)
+    assert popup.editor.text() == "\\" + command
+    _send_key(popup.editor, Qt.Key_Tab, "\t")
+    assert popup.editor.text().startswith(r"\begin{" + env + "}")
+
+    popup.summon(200, 180, initial_text="\\", opened_via_backslash=True)
+    _type_chars(popup.editor, macro[1:] + "+")
+    assert popup.editor.text() == r"\alpha+"
+
+
 # --- 1. Re-edit btn_inline label & tooltip ---------------------------------------------------
 
 

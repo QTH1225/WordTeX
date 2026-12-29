@@ -68,6 +68,39 @@ def test_snippet_tabstop_dynamic_shifting():
     assert ed.cursorPosition() == len(ed.text())
 
 
+def test_math_unicode_before_completion_and_tabstops():
+    ed = SnippetLineEdit()
+    ed.insert(r"𝑥+\frac")
+    token, start, end = ed.get_active_backslash_token()
+    assert (token, start, end) == (r"\frac", 2, 7)
+    ed.apply_completion_snippet(start, end, r"\frac{$1}{$2}$0")
+    ed.insert("𝑦")
+    assert ed.jump_tabstop()
+    ed.insert("𝑧")
+    assert ed.jump_tabstop()
+    ed.insert("+1")
+    assert ed.text() == r"𝑥+\frac{𝑦}{𝑧}+1"
+
+
+def test_math_unicode_keypress_and_selection():
+    ed = SnippetLineEdit()
+    ed.insert("𝑥")
+    ed.keyPressEvent(QKeyEvent(QKeyEvent.KeyPress, Qt.Key_Plus, Qt.NoModifier, "+"))
+    assert ed.text() == "𝑥+"
+    ed.keyPressEvent(QKeyEvent(QKeyEvent.KeyPress, Qt.Key_Backspace, Qt.NoModifier))
+    assert ed.text() == "𝑥"
+    ed.keyPressEvent(QKeyEvent(QKeyEvent.KeyPress, Qt.Key_Backspace, Qt.NoModifier))
+    assert ed.text() == ""
+    ed.insert("𝑥+𝑦")
+    ed.setSelection(3, 2)  # Qt UTF-16 offsets for 𝑦
+    _send_key(ed, Qt.Key_ParenLeft, "(")
+    assert ed.text() == "𝑥+(𝑦)"
+    ed.setSelection(3, 4)
+    _send_key(ed, Qt.Key_Slash, "/")
+    ed.insert("2")
+    assert ed.text() == r"𝑥+\frac{(𝑦)}{2}"
+
+
 def test_double_backslash_escape_signal():
     ed = SnippetLineEdit()
     ed.reset_for_session("\\", opened_via_backslash=True)

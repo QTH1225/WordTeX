@@ -19,6 +19,47 @@ FONT_FILE = config.DOWNLOADABLE_MATH_FONTS[FONT_NAME][0]
 VALID_FONT_BYTES = b"OTTO" + b"\x00" * 40000
 
 
+@pytest.fixture
+def font_dir(isolated_user_dirs, monkeypatch):
+    monkeypatch.setenv("WINDIR", str(isolated_user_dirs))
+    monkeypatch.setattr(config, "_INSTALLED_MATH_FONTS_STATE", {"fonts": None})
+
+    def no_registry(*args):
+        raise FileNotFoundError
+
+    monkeypatch.setattr(config.winreg, "OpenKey", no_registry)
+    fonts = isolated_user_dirs / "Fonts"
+    fonts.mkdir()
+    return fonts
+
+
+def test_font_scan_ignores_partial_downloads_and_directories(font_dir):
+    (font_dir / f".{FONT_FILE}.deadbeef.part").touch()
+    (font_dir / "FiraMath-Regular.otf").mkdir()
+    (font_dir / "STIXTwoMath-Regular.OTF").write_bytes(VALID_FONT_BYTES)
+
+    installed = config.detect_installed_math_fonts(force_refresh=True)
+    assert FONT_NAME not in installed and "Fira Math" not in installed
+    assert "STIX Two Math" in installed
+
+
+def test_font_scan_continues_after_permission_error(font_dir, monkeypatch):
+    locked = font_dir / "FiraMath-Regular.otf"
+    valid = font_dir / "STIXTwoMath-Regular.otf"
+    valid.write_bytes(VALID_FONT_BYTES)
+    real_is_file = Path.is_file
+
+    def is_file(path):
+        if path == locked:
+            raise PermissionError(path)
+        return real_is_file(path)
+
+    monkeypatch.setattr(Path, "iterdir", lambda path: iter((locked, valid)) if path == font_dir else iter(()))
+    monkeypatch.setattr(Path, "is_file", is_file)
+    installed = config.detect_installed_math_fonts(force_refresh=True)
+    assert "Fira Math" not in installed and "STIX Two Math" in installed
+
+
 class _FakeResponse:
     def __init__(
         self,

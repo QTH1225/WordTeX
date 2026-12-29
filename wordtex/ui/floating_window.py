@@ -36,8 +36,11 @@ from PyQt5.QtWidgets import (
 
 from wordtex.config import WordTeXConfig, WordTeXUsageStore
 from wordtex.i18n import DEFAULT_LANGUAGE, localize_preview_error, normalize_language, tr
-from wordtex.latex_catalog import BUILTIN_ITEMS, CompletionItem, build_catalog, search_completions
+from wordtex.latex_catalog import (
+    BUILTIN_ITEMS, CompletionItem, build_catalog, is_dynamic_completion_prefix, search_completions,
+)
 from wordtex.logger import get_logger
+from wordtex.omml_engine import si_unit_command_spans
 from wordtex.preview_renderer import LivePreviewController
 from wordtex.ui.completion_popup import EmbeddedCompletionList
 from wordtex.ui.snippet_editor import SnippetLineEdit, force_english_input_for_hwnd, parse_snippet_template
@@ -903,10 +906,7 @@ class WordTeXPopup(QWidget):
         instantly on the final typed character (even inside matrix cells with zero Tab)."""
         builtin_triggers = {item.trigger for item in BUILTIN_ITEMS}
         all_triggers = set(builtin_triggers) | set(custom_macros.keys())
-        dyn_prefixes = (
-            "\\bmat", "\\pmat", "\\vmat", "\\Vmat", "\\Bmat", "\\mat",
-            "\\cases", "\\align", "\\iden", "\\ref", "\\eqref", "\\fav", "\\draft",
-        )
+        special_prefixes = (r"\ref", r"\eqref", r"\fav", r"\draft")
         safe: set[str] = set()
         for cmd, exp in custom_macros.items():
             if not cmd or not cmd.startswith("\\") or cmd == "\\" or cmd in builtin_triggers:
@@ -915,7 +915,7 @@ class WordTeXPopup(QWidget):
                 continue
             if any(t != cmd and t.startswith(cmd) for t in all_triggers):
                 continue
-            if any(p.startswith(cmd) for p in dyn_prefixes):
+            if is_dynamic_completion_prefix(cmd[1:]) or any(p.startswith(cmd) for p in special_prefixes):
                 continue
             safe.add(cmd)
         return frozenset(safe)
@@ -944,6 +944,9 @@ class WordTeXPopup(QWidget):
             return None
         expansion = self.config.custom_macros.get(token)
         if not expansion or expansion == token:
+            return None
+        # The pending key separates this token from any letters to the right of the caret.
+        if (start_idx, end_idx) in si_unit_command_spans(self.editor.text()[:end_idx]):
             return None
         has_inner_stop = self._macro_has_snippet_placeholder(expansion)
         if has_inner_stop and ch != " ":
@@ -1214,7 +1217,10 @@ class WordTeXPopup(QWidget):
         allow_instant = self._allow_instant_macro_expand
         self._allow_instant_macro_expand = False
         self._active_token_start = start_idx
-        if not token or start_idx < 0:
+        if not token or start_idx < 0 or (
+            token in self.config.custom_macros
+            and (start_idx, start_idx + len(token)) in si_unit_command_spans(self.editor.text())
+        ):
             self._set_completion_visible([])
             self._sync_card_height_and_position()
             return
@@ -1263,7 +1269,7 @@ class WordTeXPopup(QWidget):
         self._set_completion_visible([])
         _token, start_idx, end_idx = self.editor.get_active_backslash_token()
         if start_idx < 0:
-            start_idx = self.editor.cursorPosition()
+            start_idx = self.editor.cursor_index()
             end_idx = start_idx
 
         if item.action_kind == "xref" and item.action_payload:
@@ -1290,7 +1296,35 @@ class WordTeXPopup(QWidget):
         if item.action_kind in ("fav", "draft"):
             self.editor.insert_literal_text(start_idx, end_idx, item.snippet)
         else:
-            self.editor.apply_completion_snippet(start_idx, end_idx, item.snippet)
+            snippet = self._contextual_snippet(item, start_idx, end_idx)
+            self.editor.apply_completion_snippet(start_idx, end_idx, snippet)
+
+    def _contextual_snippet(self, item: CompletionItem, start: int, end: int) -> str:
+        """Keep standalone templates, but don't repeat an operator or delimiter the user already typed."""
+        trigger = item.trigger
+        if trigger not in (r"\limits", r"\nolimits", r"\middle", r"\bigr", r"\Bigr"):
+            return item.snippet
+        text = self.editor.text()
+        before = text[:start].rstrip()
+        if trigger in (r"\limits", r"\nolimits"):
+            op = re.search(r"\\[A-Za-z]+$", before)
+            if op and (op.group() in self._BARE_VALID_OPERATORS or op.group() in (r"\oiint", r"\oiiint")):
+                return item.snippet.removeprefix(r"\sum")
+            return item.snippet
+
+        # Match the unclosed pair even when a nested pair has already been completed.
+        opening, closing = (r"\left", r"\right") if trigger == r"\middle" else (trigger[:-1] + "l", trigger)
+        pairs = []
+        for command in re.finditer(r"\\(?:[A-Za-z]+|.)", before):
+            if command.group() == opening:
+                pairs.append(command.end())
+            elif command.group() == closing and pairs:
+                pairs.pop()
+        if not pairs:
+            return item.snippet
+        delimiter = before[pairs[-1]:].lstrip()[:1]
+        close = "|" if trigger == r"\middle" else {"(": ")", "[": "]", "|": "|"}.get(delimiter, "")
+        return trigger if text.startswith(close, end) else trigger + close
 
     def _on_text_changed(self, _text: str) -> None:
         # Read the editor: after an instant macro expansion Qt still reports the pre-expansion text

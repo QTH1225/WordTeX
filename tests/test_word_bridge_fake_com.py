@@ -200,6 +200,9 @@ class Rng:
     def WholeStory(self):
         self.SetRange(0, len(self._s.chars))
 
+    def InStory(self, other):
+        return self._s is other._s
+
     def Select(self):
         self._s.doc.sel._set(self._s, self.Start, self.End)
 
@@ -693,6 +696,47 @@ def test_typed_number_is_user_text_and_always_kept(bridge, mode):
     assert doc.stories[0].chars[-1].para["indent"] == props["indent"]
 
 
+def test_referenced_typed_number_survives_display_reedit(bridge):
+    doc = Doc("\t#\t[2-3]\r见\r")
+    pos = doc.put(0, "#", "E")
+    ref = bridge.list_numbered_equations(target_doc=doc)[0][1]
+    doc.cursor(0, len(doc.text()) - 1)
+    assert bridge.insert_equation_cross_reference(ref, target_doc=doc)[0]
+    (name,) = doc.marks
+    doc.cursor(0, pos)
+    ctx = bridge.inspect_equation_for_reedit(target_doc=doc)
+    assert not ctx.was_numbered and ctx.number_label == "[2-3]"
+    ok, msg = bridge.insert_equation("F", mode="display", edit_ctx=ctx, target_doc=doc)
+    assert ok, msg
+    assert doc.text() == "\tF\t[2-3]\r见[2-3]\r"
+    assert doc.Bookmarks(name).Range.Text == "[2-3]"
+
+
+def test_referenced_label_changed_to_letter_stays_user_text(bridge):
+    doc = Doc("\t#\t(2)\r见\r")
+    pos = doc.put(0, "#", "E")
+    ref = bridge.list_numbered_equations(target_doc=doc)[0][1]
+    doc.cursor(0, len(doc.text()) - 1)
+    assert bridge.insert_equation_cross_reference(ref, target_doc=doc)[0]
+    (name,) = doc.marks
+    doc.stories[0].splice(4, 5, [Ch("A")])  # Edit inside the bookmark.
+    doc.cursor(0, pos)
+    assert bridge.list_numbered_equations(target_doc=doc)[0][:2] == ("(A)", name)
+    ctx = bridge.inspect_equation_for_reedit(target_doc=doc)
+    assert not ctx.was_numbered and ctx.number_label == "(A)"
+    exported = bridge.export_selection_to_latex_markdown(target_doc=doc, copy_to_clipboard=False)
+    assert r"\tag{A}" in exported[2]
+    assert bridge.insert_equation("F", mode="numbered", edit_ctx=ctx, target_doc=doc)[0]
+    assert doc.text().split("\r")[0] == "\tF\t(A)"
+    assert doc.Bookmarks(name).Range.Text == "(A)"
+
+
+def test_unbookmarked_letter_is_not_an_equation_number(bridge):
+    doc = Doc("\t#\t(J)\r")
+    doc.put(0, "#", "E")
+    assert not bridge.list_numbered_equations(target_doc=doc)
+
+
 # --- 3. Batch conversion -----------------------------------------------------------------------------
 
 
@@ -899,6 +943,31 @@ def test_listing_is_read_only_and_reference_creates_the_bookmark(bridge):
     assert name.startswith("_WTXREF_") and doc.Bookmarks(name).Range.Text == "(2)"
     assert doc.text().endswith("见(2)\r") and len(doc.undo_stack) == 1
     assert bridge.list_numbered_equations(target_doc=doc)[1][1] == name
+
+
+@pytest.mark.parametrize("story_type", [2, 3, 5])
+def test_reference_cannot_overwrite_its_own_label(bridge, story_type):
+    doc = Doc()
+    doc.add_story(story_type, "\t#\t(2)\r")
+    doc.put(1, "#", "x")
+    ref = bridge.list_numbered_equations(target_doc=doc)[0][1]
+    for start, end in [(4, 4), (3, 6)]:
+        doc.cursor(1, start, end)
+        ok, msg = bridge.insert_equation_cross_reference(ref, target_doc=doc)
+        assert not ok and "被引用的编号" in msg
+        assert doc.text(1) == "\tx\t(2)\r" and not doc.marks and not doc.undo_stack
+
+
+def test_reference_same_offsets_in_separate_text_frames(bridge):
+    doc = Doc()
+    first = doc.add_story(5, "\t#\t(2)\r")
+    doc.add_story(5, "引用如下\r", after=first)
+    doc.put(1, "#", "x")
+    ref = bridge.list_numbered_equations(target_doc=doc)[0][1]
+    doc.cursor(2, 4)
+    ok, msg = bridge.insert_equation_cross_reference(ref, target_doc=doc)
+    assert ok, msg
+    assert doc.text(1) == "\tx\t(2)\r" and doc.text(2) == "引用如下(2)\r"
 
 
 def test_stale_reference_never_hits_another_equation(bridge):
@@ -1309,6 +1378,15 @@ def test_appended_content_is_kept_without_a_fingerprint(bridge, fingerprint):
     ok, msg = bridge.insert_equation(ctx.original_latex, edit_ctx=ctx, target_doc=doc)
     assert ok, msg
     assert doc.text() == "甲x+z乙\r"
+
+
+def test_selection_export_warns_about_unread_word_edits(bridge):
+    doc = _appended_equation()
+    doc.no_xml_export = True
+    doc.cursor(0, 0, len(doc.text()) - 1)
+    ok, msg, exported, count = bridge.export_selection_to_latex_markdown(target_doc=doc, copy_to_clipboard=False)
+    assert (ok, count, exported) == (True, 1, "甲$x$乙")
+    assert "警告" in msg and "1 个公式" in msg and "无法读取" in msg
 
 
 @pytest.mark.parametrize("fault", ["decompiler", "export"])
